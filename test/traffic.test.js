@@ -152,6 +152,20 @@ const UA = {
             assert.match(page.text, />Germany</);
         });
 
+        await check('a long list or table folds into a second one of its own: a list holds only items, a table only rows (11-29, axe)', async () => {
+            const { folded } = require('../server/views/traffic');
+            const rows = Array.from({ length: 14 }, (_, i) => `<div role="listitem">${i}</div>`);
+            const html = folded('<div class="tf-bars" role="list">', '', rows, 10);
+            const lists = html.split('<div class="tf-bars" role="list">').slice(1);
+            assert.strictEqual(lists.length, 2, 'two lists: the first ten, then the rest');
+            for (const l of lists) assert.ok(!l.slice(0, l.indexOf('</div></')).includes('<details'), 'no <details> inside a list');
+            assert.match(html, /^<div class="tf-fold"><div class="tf-bars" role="list">(<div role="listitem">\d+<\/div>){10}<\/div><details class="tf-more"><summary>Show all 14<\/summary><div class="tf-bars" role="list">(<div role="listitem">\d+<\/div>){4}<\/div><\/details><\/div>$/);
+            const table = folded('<div class="rp-table" role="table" aria-label="Bots">', '<div role="row">head</div>', Array.from({ length: 13 }, () => '<div role="row">r</div>'));
+            assert.strictEqual((table.match(/role="table"/g) || []).length, 2);
+            assert.strictEqual((table.match(/head/g) || []).length, 2, 'the rest keeps the column names');
+            assert.strictEqual(folded('<div role="list">', '', ['<div role="listitem">a</div>']), '<div role="list"><div role="listitem">a</div></div>', 'short: one list, no fold');
+        });
+
         await check('the pages: the network, a site and a bot, people and bots apart; the API answers the same', async () => {
             const page = await t.get('/traffic');
             assert.strictEqual(page.status, 200, page.text.slice(0, 200));

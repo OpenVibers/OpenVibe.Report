@@ -53,10 +53,12 @@ ${tile('AI', fmt(t.ai), 'crawlers and assistants')}
 ${extra}</section>`;
 }
 
-/** Rows of a table: the first `n` shown, the rest folded behind "Show all" (never cut). */
-function fold(rows, n = 12) {
-    if (rows.length <= n) return rows.join('');
-    return rows.slice(0, n).join('') + `<details class="tf-more"><summary>Show all ${rows.length}</summary>${rows.slice(n).join('')}</details>`;
+/** Rows in their container (a list or a table), folded after n: the rest open in a second container under "Show all".
+ *  11-29: the <details> sat inside role=list / role=table, which may hold only items / rows (the release check's axe:
+ *  aria-required-children, critical). The second table repeats the header so its columns still have names. */
+function folded(open, head, rows, n = 12) {
+    if (rows.length <= n) return `${open}${head}${rows.join('')}</div>`;
+    return `<div class="tf-fold">${open}${head}${rows.slice(0, n).join('')}</div><details class="tf-more"><summary>Show all ${rows.length}</summary>${open}${head}${rows.slice(n).join('')}</div></details></div>`;
 }
 
 const REGION = (() => { try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; } })();
@@ -67,7 +69,7 @@ function barList(items, label, value, extra = () => '') {
     if (!items.length) return '';
     const max = Math.max(1, ...items.map(value));
     const total = items.reduce((a, x) => a + value(x), 0);
-    return `<div class="tf-bars" role="list">${fold(items.map((x) => `<div class="tf-brow" role="listitem"><span class="tf-bar" style="--w:${((value(x) / max) * 100).toFixed(1)}%"></span><span class="tf-bl">${label(x)}</span><span class="tf-bv">${exact(value(x))} <span class="tf-muted">${share(value(x), total)}</span>${extra(x)}</span></div>`), 10)}</div>`;
+    return folded('<div class="tf-bars" role="list">', '', items.map((x) => `<div class="tf-brow" role="listitem"><span class="tf-bar" style="--w:${((value(x) / max) * 100).toFixed(1)}%"></span><span class="tf-bl">${label(x)}</span><span class="tf-bv">${exact(value(x))} <span class="tf-muted">${share(value(x), total)}</span>${extra(x)}</span></div>`), 10);
 }
 function arrivals(d) {
     const sources = (d.sources || []).filter((x) => x.requests > 0);
@@ -90,12 +92,12 @@ const problems = (r) => {
 
 function botsTable(bots, { sites = true } = {}) {
     if (!bots.length) return '<p class="rp-fine">No bots in this window.</p>';
-    return `<div class="rp-table" role="table" aria-label="Bots"><div class="rp-tr rp-th" role="row"><span role="columnheader">Bot</span><span role="columnheader">Requests</span><span role="columnheader">${sites ? 'Sites' : 'Answered'}</span><span role="columnheader">Files for machines</span><span role="columnheader">Who it is</span></div>`
-        + fold(bots.map((b) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(botHref(b.agent))}">${esc(b.agent || 'Unnamed')}</a><small>${whoChip(b.who)}</small></span>`
+    return folded('<div class="rp-table" role="table" aria-label="Bots">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">Bot</span><span role="columnheader">Requests</span><span role="columnheader">${sites ? 'Sites' : 'Answered'}</span><span role="columnheader">Files for machines</span><span role="columnheader">Who it is</span></div>`,
+        bots.map((b) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(botHref(b.agent))}">${esc(b.agent || 'Unnamed')}</a><small>${whoChip(b.who)}</small></span>`
             + `<span role="cell" data-l="Requests">${exact(b.requests)} ${problems(b)}</span>`
             + `<span role="cell" data-l="${sites ? 'Sites' : 'Answered'}">${sites ? exact(b.sites) : share(b.ok, b.requests)}</span>`
             + `<span role="cell" data-l="Files for machines">${b.files != null ? exact(b.files) : '—'}</span>`
-            + `<span role="cell" data-l="Who it is">${checked(b)}</span></div>`)) + '</div>';
+            + `<span role="cell" data-l="Who it is">${checked(b)}</span></div>`));
 }
 
 const readerChips = (readers) => (readers || []).slice(0, 4).map((r) => `<a class="tf-chip" href="${esc(botHref(r.agent))}">${esc(r.agent || 'Unnamed')} <b>${fmt(r.requests)}</b></a>`).join('');
@@ -108,16 +110,16 @@ function overview({ data: d = null, days = 7 } = {}) {
             body: `${head}<p class="rp-fine">Counting started on 28 November 2026; the numbers appear within a minute of the first requests.</p>` });
     }
     const t = d.totals;
-    const files = d.files.length ? `<div class="rp-table" role="table" aria-label="Files for machines"><div class="rp-tr rp-th" role="row"><span role="columnheader">File</span><span role="columnheader">Requests</span><span role="columnheader">People</span><span role="columnheader">Read most by</span><span role="columnheader">Last read</span></div>`
-        + fold(d.files.map((f) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><code>${esc(f.path)}</code><small>on ${exact(f.sites)} ${f.sites === 1 ? 'site' : 'sites'}</small></span>`
+    const files = d.files.length ? folded('<div class="rp-table" role="table" aria-label="Files for machines">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">File</span><span role="columnheader">Requests</span><span role="columnheader">People</span><span role="columnheader">Read most by</span><span role="columnheader">Last read</span></div>`,
+        d.files.map((f) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><code>${esc(f.path)}</code><small>on ${exact(f.sites)} ${f.sites === 1 ? 'site' : 'sites'}</small></span>`
             + `<span role="cell" data-l="Requests">${exact(f.requests)} ${problems(f)}</span><span role="cell" data-l="People">${exact(f.people)}</span>`
             + `<span role="cell" data-l="Read most by" class="tf-chips">${readerChips(f.readers) || '<span class="tf-muted">—</span>'}</span>`
-            + `<span role="cell" data-l="Last read">${f.last_at ? whenTag(f.last_at) : '—'}</span></div>`)) + '</div>'
+            + `<span role="cell" data-l="Last read">${f.last_at ? whenTag(f.last_at) : '—'}</span></div>`))
         : '<p class="rp-fine">No file for machines was asked for in this window.</p>';
-    const sites = `<div class="rp-table" role="table" aria-label="Sites"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">People</span><span role="columnheader">Bots</span><span role="columnheader">AI</span></div>`
-        + fold(d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a><small>${exact(s.people_pages)} pages opened by people</small></span>`
+    const sites = folded('<div class="rp-table" role="table" aria-label="Sites">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">People</span><span role="columnheader">Bots</span><span role="columnheader">AI</span></div>`,
+        d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a><small>${exact(s.people_pages)} pages opened by people</small></span>`
             + `<span role="cell" data-l="Requests">${exact(s.requests)}</span><span role="cell" data-l="People">${exact(s.people)}</span>`
-            + `<span role="cell" data-l="Bots">${exact(s.bots)} <span class="tf-muted">${share(s.bots, s.requests)}</span></span><span role="cell" data-l="AI">${exact(s.ai)}</span></div>`)) + '</div>';
+            + `<span role="cell" data-l="Bots">${exact(s.bots)} <span class="tf-muted">${share(s.bots, s.requests)}</span></span><span role="cell" data-l="AI">${exact(s.ai)}</span></div>`));
     const kinds = d.kinds.map((k) => `<li><b>${esc(KIND[k.kind] || k.kind)}</b> ${exact(k.requests)} <span class="tf-muted">(${share(k.people, k.requests)} people)</span></li>`).join('');
     const body = `${head}
 ${tilesOf(t, `${tile('Bots seen', exact(d.bots.length))}${tile('Files for machines', fmt(d.files.reduce((a, f) => a + f.requests, 0)), 'llms.txt, robots.txt, sitemaps …')}`)}
@@ -152,8 +154,8 @@ ${pages ? `<section aria-labelledby="tf-pages-h"><h2 id="tf-pages-h">${glyph('li
 function botView({ data: d, days = 7 }) {
     const base = botHref(d.agent);
     const t = d.totals;
-    const sites = `<div class="rp-table" role="table" aria-label="Sites"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">Answered</span><span role="columnheader">Not found</span><span role="columnheader">Last</span></div>`
-        + fold(d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a></span><span role="cell" data-l="Requests">${exact(s.requests)}</span><span role="cell" data-l="Answered">${share(s.ok, s.requests)}</span><span role="cell" data-l="Not found">${exact(s.missing)}</span><span role="cell" data-l="Last">${s.last_at ? whenTag(s.last_at) : '—'}</span></div>`)) + '</div>';
+    const sites = folded('<div class="rp-table" role="table" aria-label="Sites">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">Answered</span><span role="columnheader">Not found</span><span role="columnheader">Last</span></div>`,
+        d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a></span><span role="cell" data-l="Requests">${exact(s.requests)}</span><span role="cell" data-l="Answered">${share(s.ok, s.requests)}</span><span role="cell" data-l="Not found">${exact(s.missing)}</span><span role="cell" data-l="Last">${s.last_at ? whenTag(s.last_at) : '—'}</span></div>`));
     const reads = d.reads.length ? `<div class="rp-table" role="table" aria-label="What it reads"><div class="rp-tr rp-th" role="row"><span role="columnheader">What</span><span role="columnheader">Requests</span><span role="columnheader">Kind</span><span role="columnheader">Answered</span><span role="columnheader">Last</span></div>`
         + d.reads.map((r) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><code>${esc(r.path || '—')}</code></span><span role="cell" data-l="Requests">${exact(r.requests)}</span><span role="cell" data-l="Kind">${esc(KIND[r.kind] || r.kind)}</span><span role="cell" data-l="Answered">${share(r.ok, r.requests)}</span><span role="cell" data-l="Last">${r.last_at ? whenTag(r.last_at) : '—'}</span></div>`).join('') + '</div>' : '';
     const verified = t.verified_no ? `${tile('Not really', exact(t.verified_no), `requests using the name from elsewhere`)}` : t.verified_yes ? tile('Checked', exact(t.verified_yes), 'from its own machines') : '';
@@ -167,4 +169,4 @@ ${reads ? `<section aria-labelledby="tf-reads-h"><h2 id="tf-reads-h">${glyph('fi
     return layout({ title: `${d.agent} on OpenVibe`, description: `What ${d.agent} asks OpenVibe's sites for, and how often.`, body, active: '/traffic', path: `${base}${days === 7 ? '' : `?days=${days}`}` });
 }
 
-module.exports = { overview, siteView, botView, stacked };
+module.exports = { overview, siteView, botView, stacked, folded };
