@@ -25,4 +25,13 @@ assert.match(page, /Videos<small>desktop<\/small>[\s\S]*?<span class="rp-fine">f
 assert.ok(!/0 ms <span class="rp-pill/.test(page), 'never "0 ms good"');
 assert.ok(!page.includes('<script>') || !page.includes('channel|desktop<script>'), 'only known pages and devices are drawn');
 assert.ok(!String(views.stats({ stats: base, days: 7 }).html || views.stats({ stats: base, days: 7 })).includes('How fast OpenVibe.Live feels'), 'no summary, no section');
-console.log('stats-live-speed: /stats shows what real visitors felt on Live, graded, per page and device');
+// The last day leads (11-29, Live's ?since): its value graded, the newest visits overall under it; a row with too few
+// visits today keeps the overall value alone.
+const day = { generated_at: '2026-11-29T09:00:00.000Z', since: '2026-11-28T09:00:00.000Z', pages: { 'home|phone': { lcp: { p75: 2700, n: 30 }, inp: { p75: 96, n: 31 }, cls: { p75: 0.02, n: 31 } } } };
+const both = String(views.stats({ stats: base, days: 7, speed, speedDay: day }).html || views.stats({ stats: base, days: 7, speed, speedDay: day }));
+assert.match(both, /Home<small>phone<\/small>[\s\S]*?2\.7 s <span class="rp-pill is-flat">needs work<\/span><small class="rp-fine rp-all">all 400: 1\.4 s<\/small>/);
+assert.match(both, /data-l="Visits">31 <small class="rp-fine rp-all">of 400<\/small>/);
+assert.match(both, /Home<small>tablet<\/small>[\s\S]*?4\.1 s <span class="rp-pill is-down">slow<\/span><\/span>/, 'too few today: the overall value alone');
+assert.match(both, /the last 24 hours first/);
+assert.ok(!String(views.stats({ stats: base, days: 7, speed, speedDay: { pages: day.pages } }).html || '').includes('the last 24 hours first'), 'a summary without since (an older Live) is not taken for the last day');
+console.log('stats-live-speed: /stats shows what real visitors felt on Live, graded, per page and device, the last day first');

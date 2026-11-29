@@ -72,6 +72,12 @@ function createLiveClient({ config = {}, fetchImpl = globalThis.fetch, log = con
         return cached('rum:summary', '/api/rum/summary', TTL.speed, 'live speed');
     }
 
+    /** The same for the last 24 hours only (Live's ?since, 11-29), from the top of the hour so the answer caches. */
+    function speedDay() {
+        const since = new Date(Math.floor((Date.now() - 86400000) / 3600000) * 3600000).toISOString();
+        return cached('rum:summary:day', `/api/rum/summary?since=${encodeURIComponent(since)}`, TTL.speed, 'live speed day');
+    }
+
     function topic(slug) {
         if (!isSlug(slug)) return null;
         return cached(`rundown:topic:${slug}`, `/api/rundown/t/${encodeURIComponent(slug)}`, TTL.topic, 'live topic');
@@ -125,7 +131,7 @@ function createLiveClient({ config = {}, fetchImpl = globalThis.fetch, log = con
         return sharedRecap(`recaps:channel:${key}`, `/api/recap/channel/${encodeURIComponent(username)}`, TTL.channelRecaps, 'live channel recaps');
     }
 
-    return { rundown, topics, speed, topic, episode, speaker, recap, channelRecaps, cache, baseUrl, ttlMs: TTL, settled: () => Promise.all([...refreshing.values()]) };
+    return { rundown, topics, speed, speedDay, topic, episode, speaker, recap, channelRecaps, cache, baseUrl, ttlMs: TTL, settled: () => Promise.all([...refreshing.values()]) };
 }
 
 module.exports = { createLiveClient, TTL };
