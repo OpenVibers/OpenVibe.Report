@@ -100,14 +100,27 @@ function botsTable(bots, { sites = true } = {}) {
             + `<span role="cell" data-l="Who it is">${checked(b)}</span></div>`));
 }
 
+/** The last ten minutes (server/traffic/now.js): the busiest bots on each site, a heavy one marked. */
+function rightNow(now) {
+    const list = Array.isArray(now) ? now : [];
+    const intro = '<p class="rp-fine">The busiest bots on each site in the last ten minutes, in requests a minute. Every bot is welcome; one asking for more than 600 a minute for ten minutes tells the people who run the sites.</p>';
+    if (!list.length) return `${intro}<p class="rp-fine">No bot has asked for anything in the last ten minutes.</p>`;
+    const rows = list.map((b) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(botHref(b.agent))}">${esc(b.agent || 'Unnamed')}</a><small>${whoChip(b.who)}</small></span>`
+        + `<span role="cell" data-l="Site"><a href="${esc(siteHref(b.host))}">${esc(b.host)}</a></span>`
+        + `<span role="cell" data-l="A minute">${fmt(b.rpm)}${b.heavy ? ' <span class="tf-flag is-bad">Heavy</span>' : ''}</span>`
+        + `<span role="cell" data-l="Not answered">${problems(b) || '<span class="tf-muted">—</span>'}</span></div>`);
+    return `${intro}<div class="rp-table" role="table" aria-label="Bots right now"><div class="rp-tr rp-th" role="row"><span role="columnheader">Bot</span><span role="columnheader">Site</span><span role="columnheader">A minute</span><span role="columnheader">Not answered</span></div>${rows.join('')}</div>`;
+}
+
 const readerChips = (readers) => (readers || []).slice(0, 4).map((r) => `<a class="tf-chip" href="${esc(botHref(r.agent))}">${esc(r.agent || 'Unnamed')} <b>${fmt(r.requests)}</b></a>`).join('');
 
-function overview({ data: d = null, days = 7 } = {}) {
+function overview({ data: d = null, days = 7, now = [] } = {}) {
     const head = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Who visits OpenVibe</h1>
 <p class="rp-lede">Every request any OpenVibe site answered, people and bots apart: search engines, AI crawlers, the assistants fetching for someone, link previews and the rest, with the files sites publish for machines (llms.txt, robots.txt, sitemaps, agent cards) on their own.</p>${tabs('/traffic', days)}</header>`;
     if (!d || !d.totals || !d.totals.total) {
         return layout({ title: 'Who visits OpenVibe', description: 'People and bots on every OpenVibe site.', active: '/traffic', path: '/traffic',
-            body: `${head}<p class="rp-fine">Counting started on 28 November 2026; the numbers appear within a minute of the first requests.</p>` });
+            body: `${head}<p class="rp-fine">Counting started on 28 November 2026; the numbers appear within a minute of the first requests.</p>
+<section aria-labelledby="tf-now-h"><h2 id="tf-now-h">${glyph('clock')}Right now</h2>${rightNow(now)}</section>` });
     }
     const t = d.totals;
     const files = d.files.length ? folded('<div class="rp-table" role="table" aria-label="Files for machines">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">File</span><span role="columnheader">Requests</span><span role="columnheader">People</span><span role="columnheader">Read most by</span><span role="columnheader">Last read</span></div>`,
@@ -125,6 +138,7 @@ function overview({ data: d = null, days = 7 } = {}) {
 ${tilesOf(t, `${tile('Bots seen', exact(d.bots.length))}${tile('Files for machines', fmt(d.files.reduce((a, f) => a + f.requests, 0)), 'llms.txt, robots.txt, sitemaps …')}`)}
 <section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}People and bots ${d.hourly ? 'by the hour (UTC)' : 'a day'}</h2>${stacked(d.hourly || d.daily, t)}</section>
 ${arrivals(d)}
+<section aria-labelledby="tf-now-h"><h2 id="tf-now-h">${glyph('clock')}Right now</h2>${rightNow(now)}</section>
 <section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots</h2><p class="rp-fine">Every bot and program that asked for something, most requests first. Search engines that publish how to check are checked: "not really" counts requests that use a crawler's name from somewhere else.</p>${botsTable(d.bots)}</section>
 <section aria-labelledby="tf-files-h"><h2 id="tf-files-h">${glyph('file')}Files for machines</h2><p class="rp-fine">What sites publish for search engines and AI: llms.txt and llms-full.txt, robots.txt, sitemaps, agent cards, the OpenAPI documents and each page's Markdown twin.</p>${files}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Every site</h2>${sites}</section>
@@ -169,4 +183,4 @@ ${reads ? `<section aria-labelledby="tf-reads-h"><h2 id="tf-reads-h">${glyph('fi
     return layout({ title: `${d.agent} on OpenVibe`, description: `What ${d.agent} asks OpenVibe's sites for, and how often.`, body, active: '/traffic', path: `${base}${days === 7 ? '' : `?days=${days}`}` });
 }
 
-module.exports = { overview, siteView, botView, stacked, folded };
+module.exports = { overview, siteView, botView, stacked, folded, rightNow };

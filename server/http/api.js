@@ -135,6 +135,12 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         res.set('Cache-Control', 'public, max-age=60').set('Access-Control-Allow-Origin', '*').json(out);
     };
     r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days })));
+    // The last ten minutes of bots, busiest first (server/traffic/now.js): what /traffic's "Right now" shows.
+    r.get('/traffic/now', (req, res) => {
+        const recent = require('../traffic/now').shared;
+        res.set('Cache-Control', 'public, max-age=30').set('Access-Control-Allow-Origin', '*')
+            .json({ window_minutes: Math.round(recent.windowMs / 60000), heavy_rpm: recent.heavyRpm, bots: recent.top({ limit: 50 }) });
+    });
     r.get('/traffic/sites/:host', trafficAnswer((req, days) => trafficQuery.site(trafficStore, String(req.params.host || '').toLowerCase(), { days })));
     r.get('/traffic/bots/:agent', trafficAnswer((req, days) => trafficQuery.bot(trafficStore, String(req.params.agent || '').slice(0, 80), { days })));
 

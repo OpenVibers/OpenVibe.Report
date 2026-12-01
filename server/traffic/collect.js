@@ -54,7 +54,7 @@ function statusBucket(s) {
     return null;
 }
 
-function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024 } = {}) {
+function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared } = {}) {
     let running = false;
     const pagePaths = new Map();   // `${day}|${host}` → Set of page paths already kept
     const sourceNames = new Map(); // `${day}|${host}` → Set of sources already kept
@@ -97,6 +97,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                 ref: d.ref, cc: countryOf(d.cc) };
             if (row.verify && row.address) checks.set(`${row.address}|${row.agent}`, row.verify);
             parsed.push(row);
+            if (recent) recent.add(row);   // the last ten minutes of bots (now.js): "Right now" and the hammering alert
         }
         const answers = new Map();
         const pending = [...checks.entries()];

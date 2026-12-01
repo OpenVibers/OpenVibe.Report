@@ -205,6 +205,15 @@ async function createApp(opts = {}) {
     ctx.release = release;
     ctx.metrics = metrics.registry;
     ctx.metricsStop = metrics.stop;
+    // Bots per site right now (plan AD.40 step 4): the host's OpenVibeBotHammering alert reads this. Only a bot at 60
+    // requests a minute or more on a site is a series, so the scrape stays small.
+    const recentBots = require('./traffic/now').shared;
+    metrics.registry.gauge({
+        name: 'report_traffic_bot_rpm',
+        help: 'Requests a minute from one bot to one site, averaged over the last 10 minutes (60 and over only)',
+        labelNames: ['host', 'agent', 'who'],
+        collect: () => recentBots.top({ minRpm: 60, limit: 100 }).map((b) => ({ labels: { host: b.host, agent: b.agent || 'unnamed', who: b.who }, value: b.rpm })),
+    });
 
     // ── Machine endpoints ───────────────────────────────────
     app.get('/api/health', (_req, res) => res.set('Cache-Control', 'no-store').json({ status: 'ok', service: 'openvibe-report', version: VERSION }));

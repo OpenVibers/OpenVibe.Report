@@ -69,7 +69,7 @@ function createPublicPages({ sessionReports, network, live, bench, aiCatalogue =
     // Who visits OpenVibe, for its twin (11-28: llms.txt listed /traffic.md and agents got a 404).
     async function trafficPage(days) {
         const data = store ? await traffic.summary(store, { days }).catch(() => null) : null;
-        return { html: trafficViews.overview({ data, days }) };
+        return { html: trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }) }) };
     }
 
     return { home, stats, developers, design, rundown, traffic: trafficPage };
@@ -146,7 +146,7 @@ function createPageRoutes(ctx) {
     r.get('/traffic', async (req, res) => {
         const days = traffic.normaliseDays(req.query.days);
         const data = ctx.store ? await traffic.summary(ctx.store, { days }).catch(() => null) : null;
-        return send(req, res, trafficViews.overview({ data, days }));
+        return send(req, res, trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }) }));
     });
     r.get('/traffic/sites/:host', async (req, res) => {
         const host = String(req.params.host || '').toLowerCase();
