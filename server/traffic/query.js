@@ -102,6 +102,16 @@ async function summary(store, { days = 7 } = {}) {
         q(`SELECT path, agent, who, SUM(requests) AS requests FROM report_traffic_days WHERE ${SINCE} AND kind = 'file' AND who <> 'person'
            GROUP BY path, agent, who ORDER BY SUM(requests) DESC LIMIT 600`, D),
     ]);
+    // People counted in the browser (plan AD.40 step 4, "one people number"): the pages Network's page beacon saw opened
+    // on each site (report_metric_days pageviews by site, the site's host from report_dimensions). The server log counts
+    // anything that asks like a browser; this counts pages a browser actually ran. Missing (no beacon there) is null.
+    const browser = new Map();
+    try {
+        const rows = await q(`SELECT d.doc->>'host' AS host, SUM(m.value) AS opened FROM report_metric_days m
+            JOIN report_dimensions d ON d.kind = 'site' AND d.id = m.scope_id
+            WHERE m.metric = 'pageviews' AND m.scope = 'site' AND ${SINCE} GROUP BY 1`, D);
+        for (const r of rows) if (r.host) browser.set(String(r.host).toLowerCase(), num(r.opened));
+    } catch { /* no analytics tables here: the column stays empty */ }
     const W = whoTotals(daily);
     const topReaders = new Map();
     for (const r of readers) {
@@ -117,7 +127,8 @@ async function summary(store, { days = 7 } = {}) {
         kinds: kinds.map((k) => ({ kind: k.kind, requests: num(k.requests), people: num(k.people) })).sort((a, b) => b.requests - a.requests),
         bots: bots.map((b) => ({ agent: b.agent, who: b.who, sites: num(b.sites), files: num(b.files), verified_yes: num(b.verified_yes), verified_no: num(b.verified_no), ...counts(b) })),
         files: files.map((f) => ({ path: f.path, sites: num(f.sites), people: num(f.people), readers: topReaders.get(f.path) || [], ...counts(f) })),
-        sites: sites.map((s) => ({ host: s.host, requests: num(s.requests), people: num(s.people), people_pages: num(s.people_pages), bots: num(s.requests) - num(s.people), ai: num(s.ai), files: num(s.files) })),
+        sites: sites.map((s) => ({ host: s.host, requests: num(s.requests), people: num(s.people), people_pages: num(s.people_pages), bots: num(s.requests) - num(s.people), ai: num(s.ai), files: num(s.files),
+            browser_pages: browser.has(s.host) ? browser.get(s.host) : null })),
     };
 }
 
