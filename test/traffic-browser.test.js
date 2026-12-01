@@ -28,10 +28,10 @@ const { boot, check, done } = require('./helpers/boot');
             assert.deepStrictEqual([help.people, help.browser_pages], [40, 31], 'the log says 40 people, the browser ran 31 pages');
             assert.strictEqual(zone.browser_pages, null, 'no beacon there: null, not 0');
             const page = await t.get('/traffic');
-            assert.match(page.text, /<span role="columnheader">Opened in a browser<\/span>/);
-            assert.match(page.text, /openvibe\.help<\/a>[\s\S]*?data-l="People">40<\/span><span role="cell" data-l="Opened in a browser">31<\/span>/);
-            assert.match(page.text, /openvibe\.zone<\/a>[\s\S]*?data-l="Opened in a browser"><span class="tf-muted">—<\/span>/);
-            assert.match(page.text, /class="rp-table is-6" role="table" aria-label="Sites"/, 'six columns get their own grid');
+            // Pages beside pages: the log's pages opened by people, and the pages a browser ran (12-01: the People column
+            // counts every request, 206,634 on openvibe.network beside 108 pages run, so the pair sits under the site).
+            assert.match(page.text, /openvibe\.help<\/a><small>40 pages opened by people · 31 ran in a browser<\/small>/);
+            assert.match(page.text, /openvibe\.zone<\/a><small>3 pages opened by people<\/small>/, 'no beacon there: nothing said');
         });
     } finally {
         await t.close();
