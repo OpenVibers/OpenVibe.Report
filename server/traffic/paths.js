@@ -20,10 +20,10 @@ const FILES = new Set([
 ]);
 const FEED = /^\/(?:feed|rss|atom)(?:\.xml|\.json)?$|\/(?:feed|rss|atom)\.(?:xml|json)$|^\/feeds?\//;
 const SITEMAP = /^\/sitemap[\w-]*\.xml$|^\/sitemaps?\/[\w.-]+\.xml$/;
-const ASSET_DIR = /^\/(?:css|js|shared|assets|static|fonts|img|images|icons|vendor|dist|build|_next|public|favicon[\w.-]*|apple-touch-icon[\w.-]*)(?:\/|$)/;
+const ASSET_DIR = /^\/(?:css|js|shared|assets|static|fonts|img|images|icons|avatars?|vendor|dist|build|_next|public|favicon[\w.-]*|apple-touch-icon[\w.-]*)(?:\/|$)/;
 const ASSET_EXT = /\.(?:css|js|mjs|map|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|avif|svg|ico|bmp|wasm)$/i;
 const MEDIA = /^\/(?:hls|media|vod|vods|clips|thumbnails|thumbs|recordings|live|o|uploads|files)\/|\.(?:m3u8|ts|m4s|mp4|webm|mp3|m4a|ogg|wav|flac|mov|mkv|vtt|srt)$/i;
-const API = /^\/(?:api|auth|internal|mcp|ws|graphql|oauth|oidc|webhooks?|v1|v2|rpc|socket\.io|events|cdn-cgi)(?:\/|$)/i;
+const API = /^\/(?:api|auth|internal|mcp|ws|graphql|oauth|oidc|sso|fedcm|beacon|rum|healthz?|ready|metrics|webhooks?|v1|v2|rpc|socket\.io|events|cdn-cgi)(?:\/|$)/i;
 const WORD = /^[a-z][a-z0-9._~-]{0,39}$/i;
 
 /** A section as kept: "/section" or "/section/*"; anything that looks like an id or a token is "/*". */
