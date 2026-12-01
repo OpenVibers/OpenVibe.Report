@@ -109,7 +109,7 @@ function rightNow(now) {
         + `<span role="cell" data-l="Site"><a href="${esc(siteHref(b.host))}">${esc(b.host)}</a></span>`
         + `<span role="cell" data-l="A minute">${fmt(b.rpm)}${b.heavy ? ' <span class="tf-flag is-bad">Heavy</span>' : ''}</span>`
         + `<span role="cell" data-l="Not answered">${problems(b) || '<span class="tf-muted">—</span>'}</span></div>`);
-    return `${intro}<div class="rp-table" role="table" aria-label="Bots right now"><div class="rp-tr rp-th" role="row"><span role="columnheader">Bot</span><span role="columnheader">Site</span><span role="columnheader">A minute</span><span role="columnheader">Not answered</span></div>${rows.join('')}</div>`;
+    return `${intro}<div class="rp-table is-4" role="table" aria-label="Bots right now"><div class="rp-tr rp-th" role="row"><span role="columnheader">Bot</span><span role="columnheader">Site</span><span role="columnheader">A minute</span><span role="columnheader">Not answered</span></div>${rows.join('')}</div>`;
 }
 
 const readerChips = (readers) => (readers || []).slice(0, 4).map((r) => `<a class="tf-chip" href="${esc(botHref(r.agent))}">${esc(r.agent || 'Unnamed')} <b>${fmt(r.requests)}</b></a>`).join('');
@@ -129,9 +129,10 @@ function overview({ data: d = null, days = 7, now = [] } = {}) {
             + `<span role="cell" data-l="Read most by" class="tf-chips">${readerChips(f.readers) || '<span class="tf-muted">—</span>'}</span>`
             + `<span role="cell" data-l="Last read">${f.last_at ? whenTag(f.last_at) : '—'}</span></div>`))
         : '<p class="rp-fine">No file for machines was asked for in this window.</p>';
-    const sites = folded('<div class="rp-table" role="table" aria-label="Sites">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">People</span><span role="columnheader">Bots</span><span role="columnheader">AI</span></div>`,
+    const sites = folded('<div class="rp-table is-6" role="table" aria-label="Sites">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">People</span><span role="columnheader">Opened in a browser</span><span role="columnheader">Bots</span><span role="columnheader">AI</span></div>`,
         d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a><small>${exact(s.people_pages)} pages opened by people</small></span>`
             + `<span role="cell" data-l="Requests">${exact(s.requests)}</span><span role="cell" data-l="People">${exact(s.people)}</span>`
+            + `<span role="cell" data-l="Opened in a browser">${s.browser_pages != null ? exact(s.browser_pages) : '<span class="tf-muted">—</span>'}</span>`
             + `<span role="cell" data-l="Bots">${exact(s.bots)} <span class="tf-muted">${share(s.bots, s.requests)}</span></span><span role="cell" data-l="AI">${exact(s.ai)}</span></div>`));
     const kinds = d.kinds.map((k) => `<li><b>${esc(KIND[k.kind] || k.kind)}</b> ${exact(k.requests)} <span class="tf-muted">(${share(k.people, k.requests)} people)</span></li>`).join('');
     const body = `${head}
@@ -142,7 +143,7 @@ ${arrivals(d)}
 <section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots</h2><p class="rp-fine">Every bot and program that asked for something, most requests first. Search engines that publish how to check are checked: "not really" counts requests that use a crawler's name from somewhere else.</p>${botsTable(d.bots)}</section>
 <section aria-labelledby="tf-files-h"><h2 id="tf-files-h">${glyph('file')}Files for machines</h2><p class="rp-fine">What sites publish for search engines and AI: llms.txt and llms-full.txt, robots.txt, sitemaps, agent cards, the OpenAPI documents and each page's Markdown twin.</p>${files}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Every site</h2>${sites}</section>
-<section aria-labelledby="tf-how-h"><h2 id="tf-how-h">${glyph('info')}How this is counted</h2><ul class="tf-kinds">${kinds}</ul><p class="rp-fine">Counted on the server from every request the sites answered, so bots that never run a page's script are here too. A request is a person when a browser asks and nothing in it says bot; who a bot is comes from its user agent. Days and hours are counted in UTC; each time is shown in your own zone. No address and no person is kept: a page is counted by its section ("/c/*"), and a link's code or a share token never is. The same numbers: <a href="/api/v1/traffic?days=${esc(days)}"><code>/api/v1/traffic</code></a>.</p></section>`;
+<section aria-labelledby="tf-how-h"><h2 id="tf-how-h">${glyph('info')}How this is counted</h2><ul class="tf-kinds">${kinds}</ul><p class="rp-fine">Counted on the server from every request the sites answered, so bots that never run a page's script are here too. A request is a person when a browser asks and nothing in it says bot; who a bot is comes from its user agent. "Opened in a browser" is the other count: pages a browser actually ran, from the sites' own page beacon (a bot that only fetches never counts there; a site without the beacon shows —). Days and hours are counted in UTC; each time is shown in your own zone. No address and no person is kept: a page is counted by its section ("/c/*"), and a link's code or a share token never is. The same numbers: <a href="/api/v1/traffic?days=${esc(days)}"><code>/api/v1/traffic</code></a>.</p></section>`;
     return layout({ title: 'Who visits OpenVibe', description: 'People and bots on every OpenVibe site: search engines, AI crawlers and assistants, link previews, and the files sites publish for machines.', body, active: '/traffic', path: `/traffic${days === 7 ? '' : `?days=${days}`}` });
 }
 
