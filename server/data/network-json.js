@@ -23,7 +23,8 @@ function client() {
         tokenUrl: config.oauth.tokenUrl,
         clientId: config.oauth.clientId || 'report',
         clientSecret: secret,
-        scope: { 'openvibe.network': 'identity.read' },
+        // What Network's /internal/identity/resolve asks for. It said identity.read, which is no capability: Network refused every token.
+        scope: { 'openvibe.network': 'identity.subject.resolve' },
     });
     return {
         async json({ path, method = 'GET', query, json }) {

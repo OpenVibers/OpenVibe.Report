@@ -13,6 +13,8 @@ const http = require('http');
         req.on('end', () => {
             seen.push({ method: req.method, url: req.url, auth: req.headers.authorization || null, body });
             res.setHeader('content-type', 'application/json');
+            // As Network does: a scope that is no capability gets no token.
+            if (req.url === '/oauth/token' && !String(new URLSearchParams(body).get('scope') || (body.startsWith('{') ? JSON.parse(body).scope : '')).split(' ').every((c) => require('openvibe-contracts').capabilities.get(c))) { res.statusCode = 400; return res.end(JSON.stringify({ error: 'invalid_scope' })); }
             if (req.url === '/oauth/token') return res.end(JSON.stringify({ access_token: 'test-service-token', token_type: 'Bearer', expires_in: 300 }));
             if (req.url.startsWith('/missing')) { res.statusCode = 404; return res.end('{}'); }
             return res.end(JSON.stringify({ ok: true }));
@@ -29,6 +31,7 @@ const http = require('http');
         assert.strictEqual(call.auth, 'Bearer test-service-token', 'with Report\'s service token');
         await network.json({ path: '/internal/resolve', method: 'POST', json: { names: ['ann'] } });
         assert.strictEqual(seen.at(-1).body, '{"names":["ann"]}');
+        assert.ok(seen.find((x) => x.url === '/oauth/token').body.includes('identity.subject.resolve'), 'the capability Network\'s lookup asks for');
         await assert.rejects(network.json({ path: '/missing' }), (err) => err.status === 404);
         console.log('network json: Report\'s config, its service token and Network\'s answer');
     } finally { server.close(); }
