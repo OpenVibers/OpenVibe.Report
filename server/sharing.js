@@ -78,7 +78,11 @@ async function defaultAudienceChange(ref, audience, tx) {
 
 /** Network's internal JSON client (the sheet's @name lookups and the people it shows). */
 function networkClient() {
-    try { return require('./data/network-json').client(); } catch { return { json: async () => { throw new Error('Network is not reachable'); } }; }
+    try { return require('./data/network-json').client(); } catch (err) {
+        // Said, not swallowed: a wrong path in there looked like an unreachable Network until 2026-12-06.
+        console.warn(`[Sharing] no client for Network's lookups: ${err.message}`);
+        return { json: async () => { throw new Error('Network is not reachable'); } };
+    }
 }
 
 /**

@@ -15,7 +15,7 @@ function _setNetwork(client) { override = client || null; }
 function client() {
     if (override) return override;
     const { createServiceTokenClient } = require('openvibe-sdk/auth');
-    const config = require('./config').load();
+    const config = require('../config').load();
     const base = String(config.networkInternalUrl || config.networkUrl || 'http://127.0.0.1:4000').replace(/\/+$/, '');
     const secret = config.oauth && config.oauth.clientSecret;
     if (!secret) throw new Error('OV_OAUTH_CLIENT_SECRET is not set: Report cannot call Network');
