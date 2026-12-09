@@ -195,6 +195,7 @@ async function boot(opts = {}) {
         shadow: opts.shadow,
         ...(opts.aiUsage ? { aiUsage: opts.aiUsage } : {}),
         ...(opts.sessionReports ? { sessionReports: opts.sessionReports } : {}),
+        ...(opts.accountSend ? { accountSend: opts.accountSend } : {}),
         ...(opts.bench ? { bench: opts.bench } : {}),
         ...(opts.searchTrends ? { searchTrends: opts.searchTrends } : {}),
         ...(opts.aiCatalogue ? { aiCatalogue: opts.aiCatalogue } : {}),
