@@ -45,6 +45,20 @@ async function start() {
     trafficJobs.start();
     // The Rundown topic pages in OpenVibe.Search: a sweep a minute after boot and every hour.
     if (!config.drill && ctx.searchIndex) ctx.searchIndex.start();
+    // Account export and deletion (plan 7.10): the two account topics at OpenVibe.Events, delivered to
+    // /internal/account-events (server/app.js). Idempotent; off under drill, without a database, or without the
+    // Events URL, the delivery secret and the client secret (the SDK says which is missing).
+    const { startSubscriptions } = require('openvibe-sdk/account-data');
+    const subs = config.drill || !ctx.store ? null : startSubscriptions({
+        eventsUrl: config.events.url,
+        endpoint: `http://127.0.0.1:${config.port}/internal/account-events`,
+        secret: config.events.secrets[0] || '',
+        networkInternalUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId,
+        clientSecret: config.oauth.clientSecret,
+        log: ctx.log || console,
+    });
+    if (subs) { const stopJobs = ctx.jobs.stop; ctx.jobs.stop = async () => { subs.stop(); await stopJobs(); }; }
 
     // Socket activation (2026-10-31): systemd's .socket unit holds the listener across restarts, so a deploy
     // queues requests in the kernel instead of answering 502. Without the socket unit, the usual listen.

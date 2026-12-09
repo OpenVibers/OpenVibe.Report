@@ -300,6 +300,27 @@ async function createApp(opts = {}) {
         }
     });
 
+    // ── Account export and deletion (ADR-033; plan 7.10): OpenVibe.Events delivers network.account.export_requested and
+    // network.account.deleted here (loopback only, its own path; the raw body is read by the consumer itself). ──
+    if (store && (opts.accountData !== null)) {
+        const accountData = opts.accountData || require('./identity/account-data').create({ db: store.db, log });
+        const { createNetworkSender } = require('openvibe-sdk/account-data');
+        const accountSend = opts.accountSend || (config.oauth && config.oauth.clientSecret
+            ? createNetworkSender({ networkInternalUrl: config.networkInternalUrl, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, fetch: fetchImpl })
+            : async () => { throw new Error('OV_OAUTH_CLIENT_SECRET is not set: Report cannot answer account events'); });
+        const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+        app.use('/internal/account-events', (req, res, next) => {
+            const ip = String((req.socket && req.socket.remoteAddress) || '');
+            if (LOOPBACK.has(ip) || LOOPBACK.has(ip.replace(/^::ffff:/, ''))) return next();
+            return contracts.http.sendProblem(res, 403, 'internal.loopback_only', { detail: 'This endpoint is for the host itself.', ctx: req.ov });
+        }, accountData.consumer({
+            secrets: (config.events && config.events.secrets) || [],
+            send: accountSend,
+            now,
+            onEvent: async (ev) => `ignored:${ev.event_type}`,
+        }));
+    }
+
     // ── The door for the first-party services that ran an agent session (Codes, Actor, Live) ──
     if (sessionReports) app.use('/internal', createSessionReportRoutes({ config, sessionReports, log, verify: opts.verifyServiceToken }));
 
