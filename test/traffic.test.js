@@ -199,6 +199,8 @@ const UA = {
             assert.match(page.text, />GPTBot<\/a>/);
             assert.match(page.text, /<code>\/llms\.txt<\/code>/);
             assert.match(page.text, /not really/, 'the fake Googlebot is called out');
+            // UI note #519 (12-11): no bare dash; a bot that cannot be checked says so.
+            assert.match(page.text, /Can't be checked<\/span>/);
             assert.match(page.text, /class="tf-w-person"/);
             // UI notes #518/#523 (12-11): the browsers' count says what it is, and the legend lists every kind, a zero too.
             assert.match(page.text, /Browsers \(people\)/);
