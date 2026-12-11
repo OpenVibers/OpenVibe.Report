@@ -99,10 +99,14 @@ function usedWith(d) {
 }
 
 const whoChip = (who) => `<span class="tf-who tf-c-${esc(who)}">${esc(WHO[who] || who)}</span>`;
+// Both sides of the check, and what a dash meant said in words (UI note #519, 12-11: Googlebot showed only "2,035 not
+// really" beside 19,113 checked, and GPTBot only a dash).
 function checked(b) {
-    if (b.verified_no) return `<span class="tf-flag is-bad" title="Requests that say they are ${esc(b.agent)} but come from elsewhere">${exact(b.verified_no)} not really</span>`;
-    if (b.verified_yes) return '<span class="tf-flag is-ok">Checked</span>';
-    return '<span class="tf-muted">—</span>';
+    const parts = [];
+    if (b.verified_yes) parts.push(`<span class="tf-flag is-ok" title="Requests from ${esc(b.agent)}'s own machines">${exact(b.verified_yes)} checked</span>`);
+    if (b.verified_no) parts.push(`<span class="tf-flag is-bad" title="Requests that say they are ${esc(b.agent)} but come from elsewhere">${exact(b.verified_no)} not really</span>`);
+    if (parts.length) return parts.join(' ');
+    return `<span class="tf-muted" title="${esc(b.agent || 'This bot')} publishes no way to check its addresses, so its name is taken as given">Can't be checked</span>`;
 }
 const problems = (r) => {
     const bad = (r.missing || 0) + (r.refused || 0) + (r.errors || 0);

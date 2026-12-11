@@ -199,6 +199,8 @@ const UA = {
             assert.match(page.text, />GPTBot<\/a>/);
             assert.match(page.text, /<code>\/llms\.txt<\/code>/);
             assert.match(page.text, /not really/, 'the fake Googlebot is called out');
+            // UI note #519 (12-11): no bare dash; a bot that cannot be checked says so.
+            assert.match(page.text, /Can't be checked<\/span>/);
             assert.match(page.text, /class="tf-w-person"/);
             // UI note #522 (12-11): the chart has a scale, and a week shows each day's number, today 'so far'.
             assert.match(page.text, /<span class="tf-scale" aria-hidden="true">[\d,]+ a day at most<\/span>/);
