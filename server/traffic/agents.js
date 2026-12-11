@@ -13,11 +13,12 @@
  */
 
 const WHO = {
-    person: 'People', search: 'Search engines', ai_crawler: 'AI crawlers', ai_assistant: 'AI assistants', preview: 'Link previews',
+    person: 'Browsers (people)', search: 'Search engines', ai_crawler: 'AI crawlers', ai_assistant: 'AI assistants', preview: 'Link previews',
     seo: 'SEO tools', monitor: 'Monitors', script: 'Scripts', bot: 'Other bots', own: 'OpenVibe',
 };
 const WHO_LINE = {
-    person: 'a browser with a person at it',
+    // UI note #518 (12-11): the count is every request a person's browser makes (pages, pictures, scripts, API calls), not people.
+    person: 'a browser with a person at it: its pages and everything they load (pictures, scripts, API calls)',
     search: 'indexes pages for a search engine',
     ai_crawler: 'collects pages for an AI model or an AI search index',
     ai_assistant: 'fetches a page because a person asked an AI about it',
