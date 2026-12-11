@@ -112,7 +112,9 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .rp-site small { color: var(--text-muted, #7386a3); font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 699px) {
     .rp-th { display: none; }
-    .rp-tr { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
+    /* The numbered tables' own columns (is-3/is-4/is-6) are more specific than .rp-tr: on a phone they stack as well
+       (UI note #517, 12-11: Right now kept four columns at 390 px and a site link covered the next number). */
+    .rp-tr, .rp-table[class*="is-"] .rp-tr { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
     .rp-site { grid-column: 1 / -1; }
     .rp-tr > [data-l]::before { content: attr(data-l); display: block; font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted, #7386a3); }
     /* UI note #517 (12-11): a long site name ran into the next cell's number at 390 px. */

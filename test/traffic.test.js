@@ -207,6 +207,12 @@ const UA = {
             const bot = await t.get(`/traffic/bots/${encodeURIComponent('GPTBot')}`);
             assert.strictEqual(bot.status, 200);
             assert.match(bot.text, /collects pages for an AI model/);
+            // UI note #520 (12-11): the drill-down counts every site the bot asked, the same number as the Bots table.
+            const one = (await t.get(`/api/v1/traffic/bots/${encodeURIComponent('GPTBot')}?days=7`)).json();
+            const all = (await t.get('/api/v1/traffic?days=7')).json();
+            assert.strictEqual(one.totals.sites, all.bots.find((x) => x.agent === 'GPTBot').sites, 'one count of sites');
+            // UI note #517: on a phone the numbered tables stack to two columns too.
+            assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'css', 'app.css'), 'utf8'), /\.rp-table\[class\*="is-"\] \.rp-tr \{ grid-template-columns: repeat\(2/);
             assert.strictEqual((await t.get('/traffic/sites/nowhere.example')).status, 404);
             assert.strictEqual((await t.get('/traffic/bots/NoSuchBot')).status, 404);
             const api = await t.get('/api/v1/traffic?days=1');
