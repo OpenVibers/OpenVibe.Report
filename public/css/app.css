@@ -491,6 +491,11 @@ html:not([data-ov-motion="off"]) .tf-bar { transition: width .5s cubic-bezier(.2
 .tf-bl, .tf-bv { position: relative; }
 .tf-bl { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tf-bv { flex: none; font-variant-numeric: tabular-nums; }
+/* What people use (12-11): four lists side by side on a computer, one after another on a phone. */
+.tf-use-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.tf-use { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.tf-use h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; }
+.tf-bs { position: relative; margin-left: 8px; color: var(--text-secondary, #96a7c2); font-variant-numeric: tabular-nums; }
 /* The folded rest sits after its list or table, in a second one of its own (11-29, aria-required-children). */
 .tf-fold { display: grid; gap: 8px; }
 .tf-fold > .tf-more > summary { border-top: 0; padding: 8px 12px; border-radius: 12px; }

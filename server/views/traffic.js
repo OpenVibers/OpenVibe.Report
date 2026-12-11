@@ -76,7 +76,19 @@ function arrivals(d) {
     const countries = (d.countries || []).filter((x) => x.people + x.bots > 0);
     const where = sources.length ? `<section aria-labelledby="tf-src-h"><h2 id="tf-src-h">${glyph('link')}Where people come from</h2><p class="rp-fine">People opening a page, by the site that sent them; "Direct" had none (a typed address, an app, a bookmark). Only the site is kept, never its page.</p>${barList(sources, (x) => esc(x.source), (x) => x.requests)}</section>` : '';
     const from = countries.length ? `<section aria-labelledby="tf-cc-h"><h2 id="tf-cc-h">${glyph('globe')}Countries</h2><p class="rp-fine">People's requests by country, with the bots from there beside them.</p>${barList(countries.filter((x) => x.people > 0), (x) => esc(countryName(x.country)), (x) => x.people, (x) => (x.bots ? ` <span class="tf-muted">· ${fmt(x.bots)} bots</span>` : ''))}</section>` : '';
-    return where + from;
+    return where + from + usedWith(d);
+}
+
+/** What people open the pages with (v3, 12-11): browsers with their versions, systems, devices, apps' built-in browsers. */
+function usedWith(d) {
+    const c = d.clients;
+    if (!c || !c.total) return '';
+    const pct = (x) => (x.share == null ? '' : `<span class="tf-bs">${share(x.requests, c.total)}</span>`);
+    const list = (items, title, icon, fine, extra = () => '') => (items.length
+        ? `<div class="tf-use"><h3>${glyph(icon)}${esc(title)}</h3>${fine ? `<p class="rp-fine">${esc(fine)}</p>` : ''}${barList(items, (x) => `${esc(x.label)}${extra(x)}`, (x) => x.requests, pct)}</div>` : '');
+    const versions = (b) => (b.versions && b.versions.length ? ` <span class="rp-fine">${b.versions.slice(0, 3).map((v) => esc(v.version)).join(', ')}</span>` : '');
+    return `<section aria-labelledby="tf-use-h"><h2 id="tf-use-h">${glyph('device')}What people use</h2><p class="rp-fine">People's page views by browser, system and device (${exact(c.total)} in this window), read from each request's browser name; no address, no person.</p>
+<div class="tf-use-grid">${list(c.browsers, 'Browsers', 'globe', '', versions)}${list(c.systems, 'Systems', 'settings')}${list(c.devices, 'Devices', 'device')}${list(c.apps, 'Inside apps', 'link', "Pages opened in an app's own browser.")}</div></section>`;
 }
 
 const whoChip = (who) => `<span class="tf-who tf-c-${esc(who)}">${esc(WHO[who] || who)}</span>`;

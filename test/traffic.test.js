@@ -152,6 +152,32 @@ const UA = {
             assert.match(page.text, />Germany</);
         });
 
+        await check('v3: what people open the pages with, by browser, system, device and app (12-11)', async () => {
+            const iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+            const samsung = 'Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36';
+            const insta = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 357.0.0.25.101';
+            fs.appendFileSync(file, line({ h: 'openvibe.fun', u: '/', ua: iphone, sec: 21 }) + line({ h: 'openvibe.fun', u: '/play', ua: iphone, sec: 22 })
+                + line({ h: 'openvibe.fun', u: '/', ua: samsung, sec: 23 }) + line({ h: 'openvibe.fun', u: '/', ua: insta, sec: 24 })
+                + line({ h: 'openvibe.fun', u: '/', ua: UA.person, sec: 25 }) + line({ h: 'openvibe.fun', u: '/missing', ua: UA.person, s: 404, sec: 26 })
+                + line({ h: 'openvibe.fun', u: '/robots.txt', ua: iphone, sec: 28 }));
+            await collector.runOnce();
+            const j = (await t.get('/api/v1/traffic/sites/openvibe.fun?days=1')).json();
+            const c = j.clients;
+            assert.strictEqual(c.total, 5, "people's answered page views only: not a 404, not a file");
+            assert.deepStrictEqual(c.browsers.map((b) => [b.browser, b.requests]), [['safari', 2], ['webview', 1], ['chrome', 1], ['samsung', 1]], 'most first, then by name (App web view, Chrome, Samsung Internet)');
+            assert.deepStrictEqual(c.browsers[0].versions, [{ version: '18', requests: 2 }]);
+            assert.deepStrictEqual(c.systems.map((x) => [x.os, x.requests]), [['ios', 3], ['android', 1], ['windows', 1]], 'an iPhone is iOS, not macOS; a tie by name');
+            assert.deepStrictEqual(c.devices.map((x) => [x.device, x.label, x.requests]), [['phone', 'Phone', 4], ['desktop', 'Computer', 1]]);
+            assert.deepStrictEqual(c.apps.map((x) => [x.app, x.label, x.requests]), [['instagram', 'Instagram', 1]]);
+            assert.strictEqual(c.browsers.find((b) => b.browser === 'samsung').label, 'Samsung Internet');
+            const net = (await t.get('/api/v1/traffic?days=1')).json();
+            assert.ok(net.clients && net.clients.total >= 5, 'the network has it too');
+            const page = await t.get('/traffic/sites/openvibe.fun?days=1');
+            assert.match(page.text, /What people use/);
+            assert.match(page.text, /Samsung Internet/);
+            assert.match(page.text, /Inside apps/);
+        });
+
         await check('a long list or table folds into a second one of its own: a list holds only items, a table only rows (11-29, axe)', async () => {
             const { folded } = require('../server/views/traffic');
             const rows = Array.from({ length: 14 }, (_, i) => `<div role="listitem">${i}</div>`);

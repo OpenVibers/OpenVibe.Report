@@ -9,6 +9,7 @@
  * Every answer is counts: no address, no person.
  */
 const { WHO } = require('./agents');
+const { BROWSERS, SYSTEMS, DEVICES, APPS } = require('openvibe-shared/analytics/clients');
 
 const DAYS = [1, 7, 30, 90];
 const normaliseDays = (v) => (DAYS.includes(Number(v)) ? Number(v) : 7);
@@ -66,21 +67,47 @@ function byHour(rows) {
     return out;
 }
 
+/**
+ * What people open the pages with (v3, 12-11): people's page views by browser (its versions inside), system, device and
+ * the app whose built-in browser it was, each with its share and label. → { total, browsers, systems, devices, apps }
+ */
+function clientsOf(rows) {
+    const total = rows.reduce((a, r) => a + num(r.requests), 0);
+    const group = (key, labels) => {
+        const m = new Map();
+        for (const r of rows) {
+            const k = r[key] || '';
+            if (key === 'app' && !k) continue;
+            m.set(k, (m.get(k) || 0) + num(r.requests));
+        }
+        return [...m].map(([k, n]) => ({ [key]: k, label: labels[k] || k, requests: n, share: total ? n / total : null })).sort((a, b) => b.requests - a.requests || String(a.label).localeCompare(String(b.label)));
+    };
+    const browsers = group('browser', BROWSERS).map((b) => {
+        const v = new Map();
+        for (const r of rows) if (r.browser === b.browser && r.version) v.set(r.version, (v.get(r.version) || 0) + num(r.requests));
+        return { ...b, versions: [...v].map(([version, requests]) => ({ version, requests })).sort((x, y) => y.requests - x.requests).slice(0, 6) };
+    });
+    return { total, browsers, systems: group('os', SYSTEMS), devices: group('device', DEVICES), apps: group('app', APPS) };
+}
+
 /** Where people came from, countries and (for today) hours: the v2 parts both the network and a site show. */
 async function extras(store, D, host = null) {
     const q = (sql, ...args) => store.db.prepare(sql).all(...args);
     const onHost = host ? ' AND host = ?' : '';
     const hostArg = host ? [host] : [];
-    const [sources, countries, hours] = await Promise.all([
+    const [sources, countries, hours, clientRows] = await Promise.all([
         q(`SELECT source, SUM(requests) AS requests FROM report_traffic_sources WHERE ${SINCE}${onHost} GROUP BY source ORDER BY SUM(requests) DESC LIMIT 60`, D, ...hostArg),
         q(`SELECT country, SUM(CASE WHEN people THEN requests ELSE 0 END) AS people, SUM(CASE WHEN people THEN 0 ELSE requests END) AS bots
            FROM report_traffic_countries WHERE ${SINCE}${onHost} GROUP BY country ORDER BY SUM(CASE WHEN people THEN requests ELSE 0 END) DESC, SUM(requests) DESC LIMIT 80`, D, ...hostArg),
         D === 1 ? q(`SELECT hour, who, SUM(requests) AS requests FROM report_traffic_hours WHERE hour >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'${onHost} GROUP BY hour, who`, ...hostArg) : Promise.resolve(null),
+        q(`SELECT browser, version, os, device, app, SUM(requests) AS requests FROM report_traffic_clients WHERE ${SINCE}${onHost}
+           GROUP BY browser, version, os, device, app`, D, ...hostArg).catch(() => []),
     ]);
     return {
         sources: sources.map((x) => ({ source: x.source, requests: num(x.requests) })),
         countries: countries.map((x) => ({ country: x.country, people: num(x.people), bots: num(x.bots) })),
         ...(hours ? { hourly: byHour(hours) } : {}),
+        clients: clientsOf(clientRows || []),
     };
 }
 
