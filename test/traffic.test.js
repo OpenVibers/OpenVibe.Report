@@ -210,6 +210,9 @@ const UA = {
             const bot = await t.get(`/traffic/bots/${encodeURIComponent('GPTBot')}`);
             assert.strictEqual(bot.status, 200);
             assert.match(bot.text, /collects pages for an AI model/);
+            // UI note #521 (12-11): Answered says what the rest was, so it adds up with the table's 'not answered'.
+            assert.match(bot.text, /Answered/);
+            assert.ok(!/\d not found<\/span>/.test(bot.text) || /sent on|not answered/.test(bot.text), 'the rest in words');
             // UI note #520 (12-11): the drill-down counts every site the bot asked, the same number as the Bots table.
             const one = (await t.get(`/api/v1/traffic/bots/${encodeURIComponent('GPTBot')}?days=7`)).json();
             const all = (await t.get('/api/v1/traffic?days=7')).json();

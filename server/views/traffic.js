@@ -185,10 +185,14 @@ function botView({ data: d, days = 7 }) {
         d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a></span><span role="cell" data-l="Requests">${exact(s.requests)}</span><span role="cell" data-l="Answered">${share(s.ok, s.requests)}</span><span role="cell" data-l="Not found">${exact(s.missing)}</span><span role="cell" data-l="Last">${s.last_at ? whenTag(s.last_at) : '—'}</span></div>`));
     const reads = d.reads.length ? `<div class="rp-table" role="table" aria-label="What it reads"><div class="rp-tr rp-th" role="row"><span role="columnheader">What</span><span role="columnheader">Requests</span><span role="columnheader">Kind</span><span role="columnheader">Answered</span><span role="columnheader">Last</span></div>`
         + d.reads.map((r) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><code>${esc(r.path || '—')}</code></span><span role="cell" data-l="Requests">${exact(r.requests)}</span><span role="cell" data-l="Kind">${esc(KIND[r.kind] || r.kind)}</span><span role="cell" data-l="Answered">${share(r.ok, r.requests)}</span><span role="cell" data-l="Last">${r.last_at ? whenTag(r.last_at) : '—'}</span></div>`).join('') + '</div>' : '';
-    const verified = t.verified_no ? `${tile('Not really', exact(t.verified_no), `requests using the name from elsewhere`)}` : t.verified_yes ? tile('Checked', exact(t.verified_yes), 'from its own machines') : '';
+    const verified = [t.verified_yes ? tile('Checked', exact(t.verified_yes), 'from its own machines') : '', t.verified_no ? tile('Not really', exact(t.verified_no), 'requests using the name from elsewhere') : ''].join('');
+    // The three add up to all of it (UI note #521, 12-11: "Answered 71.5%" here and "11% not answered" in the table, with
+    // the redirects in neither).
+    const bad = (t.missing || 0) + (t.refused || 0) + (t.errors || 0);
+    const answeredSub = [t.redirects ? `${share(t.redirects, t.requests)} sent on (redirects)` : '', bad ? `${share(bad, t.requests)} not answered` : ''].filter(Boolean).join(' · ');
     const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="/traffic">Who visits OpenVibe</a></p><h1>${esc(d.agent)}</h1>
 <p class="rp-lede">${whoChip(d.who)} ${esc(WHO_LINE[d.who] || '')}.</p>${tabs(base, days)}</header>
-<section class="rp-tiles" aria-label="In this window">${tile('Requests', fmt(t.requests))}${tile('Sites', exact(t.sites))}${tile('Answered', share(t.ok, t.requests), t.missing ? `${exact(t.missing)} not found` : '')}${verified}</section>
+<section class="rp-tiles" aria-label="In this window">${tile('Requests', fmt(t.requests))}${tile('Sites', exact(t.sites))}${tile('Answered', share(t.ok, t.requests), answeredSub)}${verified}</section>
 <section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}Requests a day</h2>${stacked(d.daily.map((x) => ({ day: x.day, [d.who]: x.requests })), { by_who: { [d.who]: t.requests } })}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Sites</h2>${sites}</section>
 ${reads ? `<section aria-labelledby="tf-reads-h"><h2 id="tf-reads-h">${glyph('file')}What it reads</h2>${reads}</section>` : ''}
