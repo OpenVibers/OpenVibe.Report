@@ -38,7 +38,8 @@ function stacked(daily, totals) {
         }).join('');
     }).join('');
     const label = cols.map((c) => `${c.label} ${exact(c.sum)}`).join(', ');
-    const legend = ORDER.filter((who) => (totals.by_who || {})[who]).map((who) => `<li title="${esc(WHO_LINE[who])}"><span class="tf-sw tf-w-${who}"></span>${esc(WHO[who])}<b>${fmt(totals.by_who[who])}</b></li>`).join('');
+    // Every kind, a zero too, so a reader can tell 'none' from 'not counted' (UI note #523, 12-11: Monitors was missing).
+    const legend = ORDER.filter((who) => who !== 'own' || (totals.by_who || {})[who]).map((who) => `<li title="${esc(WHO_LINE[who])}"><span class="tf-sw tf-w-${who}"></span>${esc(WHO[who])}<b>${fmt((totals.by_who || {})[who] || 0)}</b></li>`).join('');
     return `<figure class="tf-chart"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Requests a day: ${label}`)}">${rects}</svg>`
         + (cols.length > 1 ? `<figcaption><span>${esc(cols[0].label)}</span><span>${esc(cols[cols.length - 1].label)}</span></figcaption>` : '')
         + `</figure><ul class="tf-legend">${legend}</ul>`;

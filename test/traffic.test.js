@@ -200,6 +200,9 @@ const UA = {
             assert.match(page.text, /<code>\/llms\.txt<\/code>/);
             assert.match(page.text, /not really/, 'the fake Googlebot is called out');
             assert.match(page.text, /class="tf-w-person"/);
+            // UI notes #518/#523 (12-11): the browsers' count says what it is, and the legend lists every kind, a zero too.
+            assert.match(page.text, /Browsers \(people\)/);
+            assert.match(page.text, /<span class="tf-sw tf-w-monitor"><\/span>Monitors<b>0<\/b>/);
             const site = await t.get('/traffic/sites/openvibe.codes');
             assert.strictEqual(site.status, 200);
             assert.match(site.text, /<code>\/llms\.txt<\/code>/);
