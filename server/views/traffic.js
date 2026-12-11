@@ -47,8 +47,8 @@ function stacked(daily, totals) {
 function tilesOf(t, extra = '') {
     return `<section class="rp-tiles" aria-label="In this window">
 ${tile('Requests', fmt(t.total))}
-${tile('People', fmt(t.people), share(t.people, t.total))}
-${tile('Bots and programs', fmt(t.bots), share(t.bots, t.total))}
+${tile('Requests from people', fmt(t.people), `${share(t.people, t.total)} · pages, files and calls a browser asked for`)}
+${tile('Requests from bots and programs', fmt(t.bots), share(t.bots, t.total))}
 ${tile('AI', fmt(t.ai), 'crawlers and assistants')}
 ${extra}</section>`;
 }

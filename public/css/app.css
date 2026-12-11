@@ -115,6 +115,8 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
     .rp-tr { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
     .rp-site { grid-column: 1 / -1; }
     .rp-tr > [data-l]::before { content: attr(data-l); display: block; font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted, #7386a3); }
+    /* UI note #517 (12-11): a long site name ran into the next cell's number at 390 px. */
+    .rp-tr > [role="cell"] { min-width: 0; overflow-wrap: anywhere; }
 }
 
 /* The Rundown. */
