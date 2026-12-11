@@ -200,6 +200,9 @@ const UA = {
             assert.match(page.text, /<code>\/llms\.txt<\/code>/);
             assert.match(page.text, /not really/, 'the fake Googlebot is called out');
             assert.match(page.text, /class="tf-w-person"/);
+            // UI note #522 (12-11): the chart has a scale, and a week shows each day's number, today 'so far'.
+            assert.match(page.text, /<span class="tf-scale" aria-hidden="true">[\d,]+ a day at most<\/span>/);
+            assert.ok(/<ol class="tf-days"/.test(page.text) || /<figcaption>/.test(page.text), 'the days under the chart');
             // UI notes #518/#523 (12-11): the browsers' count says what it is, and the legend lists every kind, a zero too.
             assert.match(page.text, /Browsers \(people\)/);
             assert.match(page.text, /<span class="tf-sw tf-w-monitor"><\/span>Monitors<b>0<\/b>/);

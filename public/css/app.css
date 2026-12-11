@@ -504,3 +504,11 @@ html:not([data-ov-motion="off"]) .tf-bar { transition: width .5s cubic-bezier(.2
 .tf-fold { display: grid; gap: 8px; }
 .tf-fold > .tf-more > summary { border-top: 0; padding: 8px 12px; border-radius: 12px; }
 .tf-fold > .tf-more[open] { display: grid; gap: 8px; }
+
+/* The Traffic chart's scale and each day's number (UI note #522, 12-11). */
+.tf-chart { position: relative; }
+.tf-scale { position: absolute; top: 4px; left: 6px; font-size: .75rem; color: var(--text-muted, #7386a3); font-variant-numeric: tabular-nums; pointer-events: none; }
+.tf-days { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: repeat(var(--n, 7), minmax(0, 1fr)); gap: 2px; text-align: center; font-size: .75rem; color: var(--text-muted, #7386a3); }
+.tf-days li { display: grid; gap: 1px; min-width: 0; }
+.tf-days b { color: var(--text-primary, #e8ecf3); font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tf-days small { display: block; font-size: .68rem; }

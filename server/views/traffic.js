@@ -40,8 +40,14 @@ function stacked(daily, totals) {
     const label = cols.map((c) => `${c.label} ${exact(c.sum)}`).join(', ');
     // Every kind, a zero too, so a reader can tell 'none' from 'not counted' (UI note #523, 12-11: Monitors was missing).
     const legend = ORDER.filter((who) => who !== 'own' || (totals.by_who || {})[who]).map((who) => `<li title="${esc(WHO_LINE[who])}"><span class="tf-sw tf-w-${who}"></span>${esc(WHO[who])}<b>${fmt((totals.by_who || {})[who] || 0)}</b></li>`).join('');
-    return `<figure class="tf-chart"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Requests a day: ${label}`)}">${rects}</svg>`
-        + (cols.length > 1 ? `<figcaption><span>${esc(cols[0].label)}</span><span>${esc(cols[cols.length - 1].label)}</span></figcaption>` : '')
+    // A scale and each day's number (UI note #522, 12-11: no count scale, no per-day values, only the first and last dates;
+    // the last bar is today, still counting).
+    const scale = `<span class="tf-scale" aria-hidden="true">${exact(max)} a day at most</span>`;
+    const days = cols.length > 1 && cols.length <= 14
+        ? `<ol class="tf-days" style="--n:${cols.length}">${cols.map((c, i) => `<li><span>${esc(c.label)}${i === cols.length - 1 ? ' <small>so far</small>' : ''}</span><b>${fmt(c.sum)}</b></li>`).join('')}</ol>`
+        : (cols.length > 1 ? `<figcaption><span>${esc(cols[0].label)}</span><span>${esc(cols[cols.length - 1].label)} <small>so far</small></span></figcaption>` : '');
+    return `<figure class="tf-chart">${scale}<svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Requests a day: ${label}`)}">${rects}</svg>`
+        + days
         + `</figure><ul class="tf-legend">${legend}</ul>`;
 }
 
