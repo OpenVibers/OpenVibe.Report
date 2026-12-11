@@ -202,14 +202,16 @@ async function bot(store, agent, { days = 7 } = {}) {
         q(`SELECT host, ${sumCols} FROM report_traffic_days WHERE ${SINCE} AND agent = ? AND who <> 'person' GROUP BY host ORDER BY SUM(requests) DESC LIMIT 100`, D, name),
         q(`SELECT kind, path, ${sumCols} FROM report_traffic_days WHERE ${SINCE} AND agent = ? AND who <> 'person' AND (kind IN ('file', 'feed') OR kind = 'page')
            GROUP BY kind, path ORDER BY SUM(requests) DESC LIMIT 40`, D, name),
-        q(`SELECT who, ${sumCols}, SUM(CASE WHEN verified = 'yes' THEN requests ELSE 0 END) AS verified_yes, SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS verified_no
+        q(`SELECT who, ${sumCols}, SUM(CASE WHEN verified = 'yes' THEN requests ELSE 0 END) AS verified_yes, SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS verified_no,
+           COUNT(DISTINCT host) AS sites
            FROM report_traffic_days WHERE ${SINCE} AND agent = ? AND who <> 'person' GROUP BY who ORDER BY SUM(requests) DESC`, D, name),
     ]);
     if (!totals.length) return null;
     const t = totals[0];
     return {
         agent: name, who: t.who, days: D,
-        totals: { ...counts(t), verified_yes: num(t.verified_yes), verified_no: num(t.verified_no), sites: sites.length },
+        // Every site it asked, not the hundred listed (UI note #520, 12-11: Googlebot said 100 where the Bots table said 319).
+        totals: { ...counts(t), verified_yes: num(t.verified_yes), verified_no: num(t.verified_no), sites: num(t.sites) || sites.length },
         daily: byDay(daily, D).map((d) => ({ day: d.day, requests: Object.keys(WHO).reduce((a, w) => a + d[w], 0) })),
         sites: sites.map((s) => ({ host: s.host, ...counts(s) })),
         reads: reads.map((r) => ({ kind: r.kind, path: r.path, ...counts(r) })),
