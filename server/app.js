@@ -228,7 +228,10 @@ async function createApp(opts = {}) {
     // Terms, Privacy and DMCA in this site's own words (openvibe-shared/legal, profile 'public'; 11-03: the footer's
     // legal links answered 404 here). The facts must match the code: change both together.
     const legal = require('openvibe-shared/legal');
-    app.get(legal.PATHS, legal.handler({
+    // Shared 4.424.0 added /stats to the legal paths (the open numbers on every site). This site's own /stats is the
+    // fuller page over the same Network numbers (the owner, 12-13: each site its own page, one data source), so it is
+    // left to Report's route below.
+    app.get(legal.PATHS.filter((p) => p !== '/stats'), legal.handler({
         "host": "openvibe.report",
         "name": "OpenVibe.Report",
         "id": "report",
