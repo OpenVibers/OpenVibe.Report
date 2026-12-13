@@ -51,12 +51,47 @@ function stacked(daily, totals) {
         + `</figure><ul class="tf-legend">${legend}</ul>`;
 }
 
+/**
+ * Live (12-13, the owner: "add live data and better graphs"): the last hour a minute at a time, people and bots as two
+ * areas, drawn here and redrawn every 15 s from /api/v1/traffic/live by the script below (no library).
+ */
+function liveChart(minutes) {
+    const list = Array.isArray(minutes) && minutes.length ? minutes : Array.from({ length: 60 }, () => ({ people: 0, bots: 0, ai: 0 }));
+    const W = 600, H = 120;
+    const max = Math.max(4, ...list.map((m) => m.people + m.bots));
+    const x = (i) => (i / Math.max(1, list.length - 1)) * W;
+    const area = (vals) => `M0 ${H} ${vals.map((v, i) => `L${x(i).toFixed(1)} ${(H - (v / max) * (H - 8)).toFixed(1)}`).join(' ')} L${W} ${H} Z`;
+    const all = list.map((m) => m.people + m.bots), people = list.map((m) => m.people);
+    return `<svg class="tf-live-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Requests a minute in the last hour, people and bots"><path class="tf-live-bots" d="${area(all)}"/><path class="tf-live-people" d="${area(people)}"/></svg>`;
+}
+function live(pulse) {
+    const done = (pulse || []).slice(-6, -1);
+    const per = (k) => Math.round(done.reduce((a, m) => a + (m[k] || 0), 0) / Math.max(1, done.length));
+    return `<section class="tf-live" aria-labelledby="tf-live-h" data-tf-live>
+<h2 id="tf-live-h"><span class="tf-live-dot" aria-hidden="true"></span>Live, the last hour</h2>
+<div class="tf-live-now">
+<p><b data-k="people">${fmt(per('people'))}</b><span>people's requests a minute</span></p>
+<p><b data-k="bots">${fmt(per('bots'))}</b><span>bots' requests a minute</span></p>
+<p><b data-k="ai">${fmt(per('ai'))}</b><span>of them AI</span></p>
+</div>
+<figure class="tf-live-chart" data-tf-live-chart>${liveChart(pulse)}<figcaption><span>an hour ago</span><span class="tf-legend-mini"><i class="tf-sw tf-live-people-sw"></i>people <i class="tf-sw tf-live-bots-sw"></i>bots</span><span>now</span></figcaption></figure>
+</section>
+<script>(function(){var s=document.querySelector('[data-tf-live]');if(!s||!window.fetch)return;var f=function(n){return Number(n||0).toLocaleString('en-US')};
+function draw(m){var W=600,H=120,max=4;m.forEach(function(x){max=Math.max(max,x.people+x.bots)});var X=function(i){return(i/Math.max(1,m.length-1)*W).toFixed(1)};
+var a=function(v){return'M0 '+H+' '+v.map(function(y,i){return'L'+X(i)+' '+(H-(y/max)*(H-8)).toFixed(1)}).join(' ')+' L'+W+' '+H+' Z'};
+var svg=s.querySelector('.tf-live-svg');if(!svg)return;svg.querySelector('.tf-live-bots').setAttribute('d',a(m.map(function(x){return x.people+x.bots})));svg.querySelector('.tf-live-people').setAttribute('d',a(m.map(function(x){return x.people})))}
+function tick(){if(document.hidden)return;fetch('/api/v1/traffic/live',{headers:{accept:'application/json'}}).then(function(r){return r.ok?r.json():null}).then(function(d){if(!d)return;
+['people','bots','ai'].forEach(function(k){var b=s.querySelector('[data-k="'+k+'"]');if(b&&b.textContent!==f(d.a_minute[k])){b.textContent=f(d.a_minute[k]);b.classList.remove('is-new');void b.offsetWidth;b.classList.add('is-new')}});draw(d.minutes||[])}).catch(function(){})}
+setInterval(tick,15000);document.addEventListener('visibilitychange',tick)})();</script>`;
+}
+
 function tilesOf(t, extra = '') {
     return `<section class="rp-tiles" aria-label="In this window">
 ${tile('Requests', fmt(t.total))}
 ${tile('Requests from people', fmt(t.people), `${share(t.people, t.total)} · pages, files and calls a browser asked for`)}
 ${tile('Requests from bots and programs', fmt(t.bots), share(t.bots, t.total))}
 ${tile('AI', fmt(t.ai), 'crawlers and assistants')}
+${t.own ? tile("OpenVibe's own services", fmt(t.own), `${share(t.own, t.total)} · our sites asking each other (sign-in checks, link cards, health checks), not visitors`) : ''}
 ${extra}</section>`;
 }
 
@@ -126,7 +161,7 @@ function botsTable(bots, { sites = true } = {}) {
 /** The last ten minutes (server/traffic/now.js): the busiest bots on each site, a heavy one marked. */
 function rightNow(now) {
     const list = Array.isArray(now) ? now : [];
-    const intro = '<p class="rp-fine">The busiest bots on each site in the last ten minutes, in requests a minute. Every bot is welcome; one asking for more than 600 a minute for ten minutes tells the people who run the sites.</p>';
+    const intro = '<p class="rp-fine">The busiest bots on each site in the last ten minutes, in requests a minute. Every bot is welcome. If one keeps up more than 600 requests a minute for ten minutes, we get an alert and check it is not slowing a site down for people.</p>';
     if (!list.length) return `${intro}<p class="rp-fine">No bot has asked for anything in the last ten minutes.</p>`;
     const rows = list.map((b) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(botHref(b.agent))}">${esc(b.agent || 'Unnamed')}</a><small>${whoChip(b.who)}</small></span>`
         + `<span role="cell" data-l="Site"><a href="${esc(siteHref(b.host))}">${esc(b.host)}</a></span>`
@@ -137,7 +172,7 @@ function rightNow(now) {
 
 const readerChips = (readers) => (readers || []).slice(0, 4).map((r) => `<a class="tf-chip" href="${esc(botHref(r.agent))}">${esc(r.agent || 'Unnamed')} <b>${fmt(r.requests)}</b></a>`).join('');
 
-function overview({ data: d = null, days = 7, now = [] } = {}) {
+function overview({ data: d = null, days = 7, now = [], pulse = [] } = {}) {
     const head = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Who visits OpenVibe</h1>
 <p class="rp-lede">Every request any OpenVibe site answered, people and bots apart: search engines, AI crawlers, the assistants fetching for someone, link previews and the rest, with the files sites publish for machines (llms.txt, robots.txt, sitemaps, agent cards) on their own.</p>${tabs('/traffic', days)}</header>`;
     if (!d || !d.totals || !d.totals.total) {
@@ -158,11 +193,12 @@ function overview({ data: d = null, days = 7, now = [] } = {}) {
             + `<span role="cell" data-l="Bots">${exact(s.bots)} <span class="tf-muted">${share(s.bots, s.requests)}</span></span><span role="cell" data-l="AI">${exact(s.ai)}</span></div>`));
     const kinds = d.kinds.map((k) => `<li><b>${esc(KIND[k.kind] || k.kind)}</b> ${exact(k.requests)} <span class="tf-muted">(${share(k.people, k.requests)} people)</span></li>`).join('');
     const body = `${head}
-${tilesOf(t, `${tile('Bots seen', exact(d.bots.length))}${tile('Files for machines', fmt(d.files.reduce((a, f) => a + f.requests, 0)), 'llms.txt, robots.txt, sitemaps …')}`)}
+${live(pulse)}
+${tilesOf(t, `${tile('Bots seen', exact(d.bots.filter((b) => b.who !== 'own').length))}${tile('Files for machines', fmt(d.files.reduce((a, f) => a + f.requests, 0)), 'llms.txt, robots.txt, sitemaps …')}`)}
 <section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}People and bots ${d.hourly ? 'by the hour (UTC)' : 'a day'}</h2>${stacked(d.hourly || d.daily, t)}</section>
 ${arrivals(d)}
 <section aria-labelledby="tf-now-h"><h2 id="tf-now-h">${glyph('clock')}Right now</h2>${rightNow(now)}</section>
-<section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots</h2><p class="rp-fine">Every bot and program that asked for something, most requests first. Search engines that publish how to check are checked: "not really" counts requests that use a crawler's name from somewhere else.</p>${botsTable(d.bots)}</section>
+<section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots</h2><p class="rp-fine">Every bot and program that asked for something, most requests first. Search engines that publish how to check are checked: "not really" counts requests that use a crawler's name from somewhere else.</p>${botsTable(d.bots.filter((b) => b.who !== 'own'))}</section>
 <section aria-labelledby="tf-files-h"><h2 id="tf-files-h">${glyph('file')}Files for machines</h2><p class="rp-fine">What sites publish for search engines and AI: llms.txt and llms-full.txt, robots.txt, sitemaps, agent cards, the OpenAPI documents and each page's Markdown twin.</p>${files}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Every site</h2>${sites}</section>
 <section aria-labelledby="tf-how-h"><h2 id="tf-how-h">${glyph('info')}How this is counted</h2><ul class="tf-kinds">${kinds}</ul><p class="rp-fine">Counted on the server from every request the sites answered, so bots that never run a page's script are here too. A request is a person when a browser asks and nothing in it says bot; who a bot is comes from its user agent. Under each site, "ran in a browser" is the other count: pages a browser actually ran, from the sites' own page beacon, beside the pages the log calls people's (a fetcher that only asks like a browser never runs one; a site without the beacon says nothing). Days and hours are counted in UTC; each time is shown in your own zone. No address and no person is kept: a page is counted by its section ("/c/*"), and a link's code or a share token never is. The same numbers: <a href="/api/v1/traffic?days=${esc(days)}"><code>/api/v1/traffic</code></a>.</p></section>`;

@@ -46,7 +46,10 @@ function whoTotals(rows) {
     const out = Object.fromEntries(Object.keys(WHO).map((w) => [w, 0]));
     for (const r of rows) if (Object.prototype.hasOwnProperty.call(out, r.who)) out[r.who] += num(r.requests);
     const total = Object.values(out).reduce((a, b) => a + b, 0);
-    return { by_who: out, total, people: out.person, bots: total - out.person };
+    // OpenVibe's own services calling each other (sign-in checks, link cards, health checks) are neither people nor
+    // visiting bots (12-13, the owner: "why is our own shit here?"): counted apart.
+    const own = Number(out.own) || 0;
+    return { by_who: out, total, people: out.person, own, bots: total - out.person - own };
 }
 
 /** Today in hours (UTC), as [{ day: hour ISO, label: '14:00', person, search, … }]. */
