@@ -405,6 +405,11 @@ function speedSection(s, day = null) {
 
 function stats({ stats: d, days = 30, views: v = null, speed = null, speedDay = null } = {}) {
     const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
+    // 12-13 (the owner: openvibe.network/stats and openvibe.report/stats "should not these just be unified?"): this is the
+    // one page; Network's /stats sends people here. What only Network's page had came along: the Accounts and OpenCoins
+    // trend chips, the OpenCoins section, the busiest routes and the note on what accounts leave out.
+    const change = (now, before) => (now == null || before == null || !Number(before) ? null : Math.round(((Number(now) - Number(before)) / Number(before)) * 100));
+    const busy = (d.busiest_pages_24h || []).slice(0, 20).map((r) => `<div class="rp-tr" role="row"><span role="cell"><code>${esc(r.route)}</code></span><span role="cell" data-l="Service">${esc(r.service)}</span><span role="cell" data-l="Requests">${exact(r.requests)}</span></div>`).join('');
     const tabs = [7, 30, 90].map((x) => `<a href="/stats?days=${x}"${Number(days) === x ? ' aria-current="page"' : ''}>${x} days</a>`).join('');
     const sites = (d.sites || []).filter((s) => s && s.name).map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(s.url || '#')}">${esc(s.name || s.short)}</a><small>${esc(s.host || '')}</small></span>`
         + `<span role="cell" data-l="Page views">${s.pageviews == null ? '—' : exact(s.pageviews)} ${pct(s.change_pct)}</span>`
@@ -412,14 +417,14 @@ function stats({ stats: d, days = 30, views: v = null, speed = null, speedDay = 
         + `<span role="cell" data-l="Requests, 24 h">${s.traffic_24h && s.traffic_24h.requests != null ? fmt(s.traffic_24h.requests) : '—'}</span>`
         + `<span role="cell" data-l="95% answered in">${s.traffic_24h && s.traffic_24h.p95_ms != null ? `${exact(s.traffic_24h.p95_ms)} ms` : '—'}</span></div>`).join('');
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Every OpenVibe site's numbers</h1>
-<p class="rp-lede">Public for everyone, counts only, never about a person.${d.generated_at ? ` Read ${whenTag(d.generated_at)}.` : ''}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>
+<p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>
 <section class="rp-tiles" aria-label="Across the network">
 ${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), pct(T.change_pct), spark(d.pageviews_daily))}
-${A ? tile('Accounts', exact(A.total), A.new != null ? `+${exact(A.new)} in ${d.window_days || days} days` : '') : ''}
+${A ? tile('Accounts', exact(A.total), A.new != null ? `+${exact(A.new)} in ${d.window_days || days} days ${pct(change(A.new, A.prev))}` : '') : ''}
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="https://openvibe.network/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), T.sites_open ? `${exact(T.sites_open)} sites` : '') : ''}
 ${L ? tile('Live right now', exact(L.live_now), L.watching != null ? `${exact(L.watching)} watching` : '') : ''}
-${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(C.earned_window)} in ${d.window_days || days} days` : '') : ''}
+${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(C.earned_window)} in ${d.window_days || days} days ${pct(change(C.earned_window, C.earned_prev))}` : '') : ''}
 </section>
 ${viewsSection(v)}
 ${d.pageviews_daily && d.pageviews_daily.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(d.pageviews_daily, 'Page views a day')}</section>` : ''}
@@ -428,8 +433,10 @@ ${sites ? `<section aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site<
 ${L ? `<section aria-labelledby="rp-live-h"><h2 id="rp-live-h">OpenVibe.Live</h2><div class="rp-minis">${[['Streamers', L.streamers], ['Streams', L.streams], ['Hours watched', L.hours_watched], ['Chat messages', L.messages], ['Recordings', L.vods], ['Clips', L.clips], ['AI moments', L.ai_moments]].filter(([, v]) => n(v)).map(([l, v]) => `<div><b>${fmt(v)}</b><span>${esc(l)}</span></div>`).join('')}</div></section>` : ''}
 ${speedSection(speed, speedDay)}
 ${A && A.daily && A.daily.length > 1 ? `<section aria-labelledby="rp-acc-h"><h2 id="rp-acc-h">New accounts a day</h2>${bars(A.daily, 'New accounts a day', { h: 110 })}</section>` : ''}
+${C ? `<section aria-labelledby="rp-coins-h"><h2 id="rp-coins-h">OpenCoins</h2><p class="rp-fine">The coin people earn across every OpenVibe site, for watching, chatting and using the tools.</p><div class="rp-minis">${[['Earned', fmt(C.earned)], ['Spent', fmt(C.spent)], ['Wallets holding coins', fmt(C.holders)], ['Transactions', fmt(C.transactions)]].map(([l, x]) => `<div class="rp-mini"><b>${x}</b><span>${esc(l)}</span></div>`).join('')}</div>${C.daily && C.daily.length > 1 ? bars(C.daily, 'OpenCoins earned a day', { h: 110 }) : ''}</section>` : ''}
+${busy ? `<section aria-labelledby="rp-busy-h"><h2 id="rp-busy-h">Busiest routes, 24 hours</h2><p class="rp-fine">Pages and API routes, by their template (never a real address), with plumbing left out.</p><div class="rp-table" role="table" aria-label="Busiest routes"><div class="rp-tr rp-th" role="row"><span role="columnheader">Route</span><span role="columnheader">Service</span><span role="columnheader">Requests</span></div>${busy}</div></section>` : ''}
 ${emailSection(d.email, d.window_days || days)}
-<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
+<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out guests and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
     return layout({ title: `Every site's numbers, ${days} days`, description: 'Page views, people, streams and how fast each OpenVibe service answers, open to everyone.', body, active: '/stats', path: `/stats${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [networkDataset()] });
 }
 
