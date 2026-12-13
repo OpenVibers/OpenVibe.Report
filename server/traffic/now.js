@@ -8,6 +8,8 @@
  *
  *   add(row)                 { t, host, who, agent, status } from the collector
  *   top({ minRpm, limit })   [{ host, who, agent, requests, rpm, refused, errors, heavy }] busiest first
+ *   pulse()                  the last hour a minute at a time, people, bots and AI apart (12-13, the owner: "add live
+ *                            data and better graphs"): [{ t, people, bots, ai }] oldest first, the last minute still counting
  */
 const WINDOW_MS = 10 * 60 * 1000;
 const MINUTE = 60 * 1000;
@@ -17,6 +19,32 @@ const MAX_KEYS = 5000;   // per minute: a flood of made-up user agents cannot gr
 
 function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () => Date.now() } = {}) {
     const minutes = new Map();   // minute start (ms) → Map(`${host}\u0001${agent}` → counts)
+    const beats = new Map();     // minute start (ms) → { people, bots, ai } for the last hour; OpenVibe's own calls left out
+    const HOUR = 60 * MINUTE;
+    function beat(r) {
+        if (!r || r.who === 'own') return;
+        const at = now();
+        if (!(r.t > at - HOUR) || r.t > at + MINUTE) return;
+        const m = Math.floor(r.t / MINUTE) * MINUTE;
+        let b = beats.get(m);
+        if (!b) {
+            b = { people: 0, bots: 0, ai: 0 };
+            beats.set(m, b);
+            for (const k of beats.keys()) if (k + MINUTE <= at - HOUR) beats.delete(k);
+        }
+        if (r.who === 'person') b.people += 1;
+        else { b.bots += 1; if (r.who === 'ai_crawler' || r.who === 'ai_assistant') b.ai += 1; }
+    }
+    function pulse() {
+        const at = now();
+        const last = Math.floor(at / MINUTE) * MINUTE;
+        const out = [];
+        for (let m = last - 59 * MINUTE; m <= last; m += MINUTE) {
+            const b = beats.get(m) || { people: 0, bots: 0, ai: 0 };
+            out.push({ t: new Date(m).toISOString(), people: b.people, bots: b.bots, ai: b.ai });
+        }
+        return out;
+    }
 
     function prune(at) {
         const floor = at - windowMs;
@@ -24,6 +52,7 @@ function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () 
     }
 
     function add(r) {
+        beat(r);
         if (!r || r.who === 'person' || r.who === 'own' || !r.host) return;
         const at = now();
         if (!(r.t > at - windowMs) || r.t > at + MINUTE) return;
@@ -69,7 +98,7 @@ function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () 
             .slice(0, Math.max(0, limit));
     }
 
-    return { add, top, windowMs, heavyRpm };
+    return { add, top, pulse, windowMs, heavyRpm };
 }
 
 /** The process's one window: the collector writes it, the pages, the API and the gauge read it. */

@@ -512,3 +512,26 @@ html:not([data-ov-motion="off"]) .tf-bar { transition: width .5s cubic-bezier(.2
 .tf-days li { display: grid; gap: 1px; min-width: 0; }
 .tf-days b { color: var(--text-primary, #e8ecf3); font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .tf-days small { display: block; font-size: .68rem; }
+
+/* Live, the last hour (12-13, the owner: "add live data and better graphs"): the numbers now and a minute-by-minute area
+   chart, redrawn every 15 s; a number that changes pulses once. */
+.tf-live { display: grid; gap: 12px; margin: 0 0 22px; padding: 16px 18px; border: 1px solid var(--border, rgba(255,255,255,.1)); border-radius: 18px; background: var(--bg-secondary, #111826); }
+.tf-live h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 1.05rem; }
+.tf-live-dot { width: 10px; height: 10px; border-radius: 50%; background: #34d399; box-shadow: 0 0 0 0 rgba(52,211,153,.6); animation: tf-live-ping 2s ease-out infinite; }
+@keyframes tf-live-ping { 0% { box-shadow: 0 0 0 0 rgba(52,211,153,.55); } 100% { box-shadow: 0 0 0 calc(10px * var(--ov-move, 1)) rgba(52,211,153,0); } }
+.tf-live-now { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.tf-live-now p { display: grid; gap: 2px; margin: 0; min-width: 0; }
+.tf-live-now b { font-size: clamp(22px, 5vw, 30px); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.tf-live-now span { font-size: 12.5px; color: var(--text-muted, #8a96aa); }
+.tf-live-now b.is-new { animation: tf-live-pop .6s cubic-bezier(.3, 1.4, .4, 1); }
+@keyframes tf-live-pop { 0% { transform: scale(calc(1 + .12 * var(--ov-move, 1))); color: #34d399; } 100% { transform: scale(1); } }
+.tf-live-chart { margin: 0; }
+.tf-live-svg { display: block; width: 100%; height: 120px; }
+.tf-live-bots { fill: color-mix(in srgb, #8b5cf6 45%, transparent); transition: d .6s ease; }
+.tf-live-people { fill: color-mix(in srgb, #2dd4bf 75%, transparent); transition: d .6s ease; }
+.tf-live-chart figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 12px; color: var(--text-muted, #8a96aa); }
+.tf-legend-mini { display: inline-flex; align-items: center; gap: 6px; }
+.tf-live-people-sw, .tf-live-bots-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.tf-live-people-sw { background: #2dd4bf; } .tf-live-bots-sw { background: #8b5cf6; margin-left: 6px; }
+html[data-ov-motion=off] .tf-live-dot, html[data-ov-motion=off] .tf-live-now b.is-new { animation: none; }
+@media (max-width: 420px) { .tf-live-now { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; } .tf-live-now span { font-size: 11.5px; } }

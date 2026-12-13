@@ -141,6 +141,15 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         res.set('Cache-Control', 'public, max-age=30').set('Access-Control-Allow-Origin', '*')
             .json({ window_minutes: Math.round(recent.windowMs / 60000), heavy_rpm: recent.heavyRpm, bots: recent.top({ limit: 50 }) });
     });
+    // The last hour a minute at a time (12-13): /traffic's Live chart refreshes from this every 15 s.
+    r.get('/traffic/live', (req, res) => {
+        const recent = require('../traffic/now').shared;
+        const minutes = recent.pulse();
+        const done = minutes.slice(-6, -1);
+        const per = (k) => Math.round(done.reduce((a, m) => a + m[k], 0) / Math.max(1, done.length));
+        res.set('Cache-Control', 'public, max-age=10').set('Access-Control-Allow-Origin', '*')
+            .json({ minutes, a_minute: { people: per('people'), bots: per('bots'), ai: per('ai') }, as_of: new Date().toISOString() });
+    });
     r.get('/traffic/sites/:host', trafficAnswer((req, days) => trafficQuery.site(trafficStore, String(req.params.host || '').toLowerCase(), { days })));
     r.get('/traffic/bots/:agent', trafficAnswer((req, days) => trafficQuery.bot(trafficStore, String(req.params.agent || '').slice(0, 80), { days })));
 
