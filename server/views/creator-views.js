@@ -179,6 +179,15 @@ function curve(buckets) {
 <p class="rp-vw-facts">${facts.join(' ')}</p></section>`;
 }
 
+/** Which crawlers looked (Media's named bot counts): search engines and AI crawlers that fetched the pages. */
+function crawlers(doc) {
+    const rows = (doc.bots || []).filter((b) => b && b.agent && num(b.views) > 0);
+    if (!rows.length) return '';
+    const total = rows.reduce((a, b) => a + num(b.views), 0);
+    const list = rows.slice(0, 12).map((b) => `<li><span class="rp-vw-bot">${esc(b.agent)}</span><span class="rp-vw-bn">${exact(b.views)} ${num(b.views) === 1 ? 'look' : 'looks'}</span></li>`).join('');
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks in this window. They count in the public number and never as watched.</p><ul class="rp-vw-bots">${list}</ul></section>`;
+}
+
 const fine = (json) => `<p class="rp-fine">How each number is counted: <a href="https://openvibe.media/docs/views">the views guide</a>. ${json ? `<a href="${esc(json)}">These numbers as JSON</a>.` : ''}</p>`;
 
 function viewsPage({ user, doc, days = 30 } = {}) {
@@ -190,7 +199,7 @@ function viewsPage({ user, doc, days = 30 } = {}) {
 ${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
 ${truth(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
-<div class="rp-vw-cols">${topItems(doc)}${bySite(doc)}</div>`}
+<div class="rp-vw-cols">${topItems(doc)}<div>${bySite(doc)}${crawlers(doc)}</div></div>`}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
@@ -204,7 +213,7 @@ ${headline(doc)}
 ${curve(retention)}
 ${truth(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
-${bySite(doc)}
+<div class="rp-vw-cols">${bySite(doc)}${crawlers(doc)}</div>
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });
 }

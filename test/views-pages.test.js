@@ -40,7 +40,7 @@ function fakeViews({ down = false } = {}) {
             if (down) return null;
             const window = { from: '2026-12-10', to: '2026-12-16', real: true };
             if (q.offset_days) return { ...window, rows: [{ id: 'x', creator: CREATOR }], totals: PREV };
-            if (q.scope === 'creator') return { ...window, rows: [{ id: q.id }], totals: TOTALS, daily: DAILY };
+            if (q.scope === 'creator') return { ...window, rows: [{ id: q.id }], totals: TOTALS, daily: DAILY, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}) };
             if (q.scope === 'site') return { ...window, rows: [{ id: 'live', site: 'openvibe.live', views: 300, people: 50 }, { id: 'video', site: 'openvibe.video', views: 200, people: 30 }], totals: TOTALS };
             if (q.scope === 'item' && q.id) {
                 if (q.id === '404') return { ...window, rows: [], totals: {} };
@@ -92,6 +92,9 @@ function fakeViews({ down = false } = {}) {
             assert.ok(html.includes('openvibe.live') && html.includes('60%'), 'the delivering sites with their share');
             assert.ok(html.includes('href="/views/i?service=live&amp;kind=clip&amp;id=12&amp;days=7"'), 'each top thing opens its own page');
             assert.ok(html.includes('▲ 25%'), 'against the period before');
+            assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.by_agent === 1), 'the crawler names were asked for');
+            assert.ok(html.includes('Which crawlers looked') && html.includes('<span class="rp-vw-bot">GPTBot</span><span class="rp-vw-bn">4 looks</span>'), 'each crawler by name');
+            assert.ok(html.includes('18 looks in this window'), 'and their total');
         });
 
         await check('an item of theirs: the same, plus how far people watched', async () => {

@@ -604,3 +604,7 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-ibar { grid-area: bar; height: 6px; border-radius: 999px; background: var(--bg-tertiary, #1b2536); overflow: hidden; }
 .rp-vw-inums { grid-area: nums; display: flex; flex-direction: column; align-items: flex-end; font-variant-numeric: tabular-nums; }
 .rp-vw-inums > span { white-space: nowrap; }
+.rp-vw-bots { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.rp-vw-bots li { display: inline-flex; align-items: baseline; gap: 8px; min-height: 36px; padding: 7px 12px; border-radius: 999px; background: var(--bg-secondary, #101828); border: 1px solid var(--border-color, rgba(148,163,184,.16)); }
+.rp-vw-bot { font-weight: 800; }
+.rp-vw-bn { font-size: .82rem; color: var(--text-muted, #7386a3); font-variant-numeric: tabular-nums; }
