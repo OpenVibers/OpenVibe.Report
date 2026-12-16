@@ -14,6 +14,7 @@
  * when Media did not actually answer with the real numbers (a missing token never turns public counts into real ones).
  */
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
+const sdkViews = require('openvibe-sdk/views');
 const { trim, warn } = require('./source');
 
 const TTL_MS = 60_000;
@@ -51,17 +52,8 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-            const u = new URL(`${baseUrl}/api/v1/views/aggregate`);
-            for (const [k, v] of Object.entries(query)) if (v != null && v !== '') u.searchParams.set(k, String(v));
-            const headers = { Accept: 'application/json' };
-            if (real) {
-                u.searchParams.set('real', '1');
-                const token = await serviceToken();
-                if (token) headers.Authorization = `Bearer ${token}`;
-            }
-            const res = await fetchImpl(u.href, { headers, signal: ctrl.signal });
-            if (!res.ok) return null;
-            const data = await res.json();
+            const token = real ? await serviceToken() : null;
+            const data = await sdkViews.aggregate({ ...query, real: !!real, token, fetchImpl, baseUrl, signal: ctrl.signal });
             if (!data || !Array.isArray(data.rows)) return null;
             if (real && data.real !== true) return null;
             return data;
@@ -75,18 +67,9 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-            const u = new URL(`${baseUrl}/api/v1/views/counts`);
-            u.searchParams.set('refs', JSON.stringify(list.map(({ service, kind, id }) => ({ service, kind, id }))));
-            const headers = { Accept: 'application/json' };
-            if (real) {
-                const token = await serviceToken();
-                if (!token) return null;
-                u.searchParams.set('real', '1');
-                headers.Authorization = `Bearer ${token}`;
-            }
-            const res = await fetchImpl(u.href, { headers, signal: ctrl.signal });
-            if (!res.ok) return null;
-            const data = await res.json();
+            const token = real ? await serviceToken() : null;
+            if (real && !token) return null;
+            const data = await sdkViews.counts(list, { token, real: !!real, fetchImpl, baseUrl, signal: ctrl.signal });
             if (!data || !data.counts || typeof data.counts !== 'object') return null;
             return data.counts;
         } catch (err) {

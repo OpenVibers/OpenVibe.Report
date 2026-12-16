@@ -237,6 +237,7 @@ async function serve(app) {
             assert.ok(media.calls.some((c) => c.query.scope === 'site' && c.query.creator === CREATOR));
             assert.ok(media.calls.some((c) => c.query.scope === 'item' && c.query.creator === CREATOR && c.query.limit === '20'));
             assert.ok(media.calls.some((c) => c.query.offset_days === '7'));
+            assert.ok(media.calls.some((c) => c.query.by_agent === '1'), 'by_agent reaches Media for the crawler names');
 
             const querySubject = await t.get(`/api/v1/views/me?days=7&subject=${OTHER}`, { 'x-test-user': asUser(CREATOR) });
             assert.strictEqual(querySubject.json().subject, CREATOR, 'the subject is the session, never the query');
