@@ -4,43 +4,86 @@
  * OpenVibe.Media's view store: the one place every kind's views and engaged viewers are counted (POST /api/v1/views on
  * Media; Media's GET /api/v1/views/aggregate answers here). Report quotes the numbers, it never derives them.
  *
- * → { scope, id, days, from, to, rows: [{ id, service?, kind?, item_id?, site, creator, views, engaged, previews,
- *      preview_share, peak_concurrent }], totals: { views, engaged, previews, preview_share, peak_concurrent } }
+ * → { scope, id, days, from, to, real, rows: [{ id, service?, kind?, item_id?, site, creator, views, engaged,
+ *      previews, preview_share, peak_concurrent }], totals, daily? }
  *
- * A source that does not answer is null (the page leaves the section out, never a zero); rows are kept 60 seconds.
+ * A source that does not answer is null (the page leaves the section out, never a zero); public rows are kept 60
+ * seconds. Real numbers (12-16, the owner: "two viewer counts … Only show real view counts to the creators and
+ * admins") are read as a first-party service: Report asks Network for a service token for audience openvibe.media
+ * (the same client-credentials token Billing reads with) and sends `real=1`; a real answer is never cached and is null
+ * when Media did not actually answer with the real numbers (a missing token never turns public counts into real ones).
  */
-const { trim } = require('./source');
+const { createServiceTokenClient } = require('openvibe-sdk/auth');
+const { trim, warn } = require('./source');
 
 const TTL_MS = 60_000;
 const MAX = 300;
 
-function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = console, timeoutMs = 4000, now = () => Date.now() } = {}) {
+function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = console, timeoutMs = 4000, now = () => Date.now(), tokenProvider = null } = {}) {
     const baseUrl = trim(config.mediaUrl || 'http://127.0.0.1:4100');
     const cache = new Map();
     const inflight = new Map();
+    let tokenClient = null;
+    if (!tokenProvider && config.oauth && config.oauth.clientSecret) {
+        try {
+            tokenClient = createServiceTokenClient({
+                network: config.networkPublicUrl || config.networkUrl || 'https://openvibe.network',
+                tokenUrl: config.oauth.tokenUrl,
+                clientId: config.oauth.clientId || 'report',
+                clientSecret: config.oauth.clientSecret,
+                audience: 'openvibe.media',
+                fetch: fetchImpl,
+                now,
+            });
+        } catch { tokenClient = null; }
+    }
 
-    async function load(query) {
+    async function serviceToken() {
+        if (tokenProvider) return await tokenProvider();
+        if (!tokenClient) return null;
+        try { return await tokenClient.getToken({ audience: 'openvibe.media' }); } catch (err) {
+            warn(log, `media views token failed: ${(err && err.message) || 'no token'}`);
+            return null;
+        }
+    }
+
+    async function fetchAggregate(query, { real = false } = {}) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            const u = new URL(`${baseUrl}/api/v1/views/aggregate`);
+            for (const [k, v] of Object.entries(query)) if (v != null && v !== '') u.searchParams.set(k, String(v));
+            const headers = { Accept: 'application/json' };
+            if (real) {
+                u.searchParams.set('real', '1');
+                const token = await serviceToken();
+                if (token) headers.Authorization = `Bearer ${token}`;
+            }
+            const res = await fetchImpl(u.href, { headers, signal: ctrl.signal });
+            if (!res.ok) return null;
+            const data = await res.json();
+            if (!data || !Array.isArray(data.rows)) return null;
+            if (real && data.real !== true) return null;
+            return data;
+        } catch (err) {
+            if (log && typeof log.warn === 'function') log.warn('[views] Media did not answer:', err && err.message);
+            return null;
+        } finally { clearTimeout(timer); }
+    }
+
+    async function load(query, opts = {}) {
+        if (opts.real) return await fetchAggregate(query, { real: true });
         const key = JSON.stringify(query);
         const kept = cache.get(key);
         if (kept && now() - kept.at < TTL_MS) return kept.data;
         if (inflight.has(key)) return await inflight.get(key);
         const p = (async () => {
-            const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-            try {
-                const u = new URL(`${baseUrl}/api/v1/views/aggregate`);
-                for (const [k, v] of Object.entries(query)) if (v != null && v !== '') u.searchParams.set(k, String(v));
-                const res = await fetchImpl(u.href, { headers: { Accept: 'application/json' }, signal: ctrl.signal });
-                if (!res.ok) return null;
-                const data = await res.json();
-                if (!data || !Array.isArray(data.rows)) return null;
+            const data = await fetchAggregate(query);
+            if (data) {
                 if (cache.size >= MAX) cache.clear();
                 cache.set(key, { at: now(), data });
-                return data;
-            } catch (err) {
-                if (log && typeof log.warn === 'function') log.warn('[views] Media did not answer:', err && err.message);
-                return null;
-            } finally { clearTimeout(timer); }
+            }
+            return data;
         })().finally(() => inflight.delete(key));
         inflight.set(key, p);
         return await p;
@@ -48,17 +91,21 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
 
     return {
         /** One item's numbers (service and kind name the owner and type). */
-        item({ service, kind, id, days = 30 } = {}) {
+        item({ service, kind, id, days = 30, real = false, by_day = false } = {}) {
             if (!service || !kind || id == null) return null;
-            return load({ scope: 'item', service, kind, id, days });
+            return load({ scope: 'item', service, kind, id, days, ...(by_day ? { by_day: 1 } : {}) }, { real: !!real });
         },
-        creator(id, days = 30) {
+        creator(id, days = 30, { real = false, by_day = false, offset_days = null } = {}) {
             if (!id) return null;
-            return load({ scope: 'creator', id, days });
+            return load({ scope: 'creator', id, days, ...(by_day ? { by_day: 1 } : {}), ...(offset_days ? { offset_days } : {}) }, { real: !!real });
         },
-        site(id, days = 30) {
+        site(id, days = 30, { real = false, by_day = false, offset_days = null } = {}) {
             if (!id) return null;
-            return load({ scope: 'site', id, days });
+            return load({ scope: 'site', id, days, ...(by_day ? { by_day: 1 } : {}), ...(offset_days ? { offset_days } : {}) }, { real: !!real });
+        },
+        /** Any aggregate Read media answers (scope, creator, item, by_day, offset_days, limit): real=1 with the service token. */
+        aggregate(query = {}, { real = false } = {}) {
+            return load({ ...query }, { real: !!real });
         },
         /** The three dimensions at once: items, creators and sites for the room's tables. */
         async top(days = 30) {

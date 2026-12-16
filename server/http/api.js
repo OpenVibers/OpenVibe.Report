@@ -10,6 +10,10 @@
  *   GET /api/v1/after-show/:streamId
  *   GET /api/v1/c/:username
  *   GET /api/v1/design-health, /api/v1/design-health/:site   every site's design health (a snapshot, server/design-health/)
+ *   GET /api/v1/views/me?days=7|30|90                         the signed-in creator's own views, by site, by day, top 20
+ *   GET /api/v1/views/item?service=&kind=&id=&days=           one item's views (its creator or an admin)
+ *   GET /api/v1/views/site?id=&days=                          a site's open totals (cached 60 s)
+ *   GET /api/v1/views/admin?days=                              everything by site and by creator (Network role admin)
  *
  * A bad parameter is checked here, before the source is asked, and is a 404 problem+json, exactly like a source
  * that answered nothing. Every /api/v1 answer is CORS-open and public for two minutes; the app mounts the 120/min
@@ -30,6 +34,7 @@ const { PERFORMANCE_GROUPS, PUBLIC_GROUPS, FILTERS: PERFORMANCE_FILTERS, PUBLIC_
 const GROUPS = Object.keys(AI_USAGE_GROUPS);
 const designHealth = require('../data/design-health');
 const sharing = require('../sharing');
+const viewsNumbers = require('../views-numbers');
 
 const CACHE = 'public, max-age=120';
 
@@ -123,6 +128,134 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         const out = await viewsData.top(normaliseDays(req.query.days));
         if (!out) return notFound(req, res, 'report.views_not_found', 'The view store did not answer for this window.');
         return res.json(out);
+    });
+
+    // ── Creator analytics (12-16): the numbers behind the views screens ─────────────────────────────────
+    //
+    // Media's aggregate read with real=1 and Report's openvibe.media service token: the creator's own numbers
+    // (/views/me), one item's (its creator or an admin: /views/item), a site's open totals (/views/site, cached 60 s)
+    // and everything by site and by creator (Network role admin: /views/admin). Signed-in routes are private, no-store.
+    // Derived numbers (previous period + change %, share by site, the funnel) come from Media's own totals.
+    const viewDays = (raw) => {
+        if (raw == null || raw === '') return 30;
+        const d = Number(raw);
+        return [7, 30, 90].includes(d) ? d : null;
+    };
+    const isViewsAdmin = (user) => Boolean(user && ['admin', 'owner'].includes(String(user.role || '').trim().toLowerCase()));
+    const viewsDown = (req, res) => problem(req, res, 503, 'report.views_unavailable', 'The view store did not answer. Try again shortly.');
+
+    r.use(['/views/me', '/views/item', '/views/admin'], (req, res, next) => {
+        res.set('Cache-Control', 'private, no-store');
+        next();
+    });
+
+    r.get('/views/me', async (req, res) => {
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return problem(req, res, 401, 'auth.sign_in_required', 'Sign in to see your views.');
+        if (!viewsData) return problem(req, res, 503, 'report.no_views_source', 'The view store is not configured in this process.');
+        const days = viewDays(req.query.days);
+        if (!days) return problem(req, res, 422, 'views.invalid', 'days must be 7, 30 or 90.');
+        const [current, sites, items, previous] = await Promise.all([
+            viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1 }, { real: true }),
+            viewsData.aggregate({ scope: 'site', creator: subject, days, limit: 50 }, { real: true }),
+            viewsData.aggregate({ scope: 'item', creator: subject, days, limit: 20 }, { real: true }),
+            viewsData.aggregate({ scope: 'creator', id: subject, days, offset_days: days }, { real: true }),
+        ]);
+        if (!current || !sites || !items || !previous) return viewsDown(req, res);
+        return res.json({
+            subject, days, from: current.from, to: current.to,
+            totals: current.totals,
+            previous: { from: previous.from, to: previous.to, totals: previous.totals },
+            change_pct: viewsNumbers.changePct(current.totals, previous.totals),
+            funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
+            by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
+            by_day: current.daily || [],
+            top_items: items.rows,
+        });
+    });
+
+    r.get('/views/item', async (req, res) => {
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return problem(req, res, 401, 'auth.sign_in_required', 'Sign in to see an item\'s views.');
+        if (!viewsData) return problem(req, res, 503, 'report.no_views_source', 'The view store is not configured in this process.');
+        const days = viewDays(req.query.days);
+        if (!days) return problem(req, res, 422, 'views.invalid', 'days must be 7, 30 or 90.');
+        const service = String(req.query.service || '');
+        const kind = String(req.query.kind || '');
+        const id = String(req.query.id || '');
+        if (!/^[a-z][a-z0-9-]{1,39}$/.test(service) || !/^[a-z][a-z0-9_]{1,39}$/.test(kind) || !id || id.length > 200) {
+            return notFound(req, res, 'report.views_ref', 'A view item is service, kind and id.');
+        }
+        const current = await viewsData.aggregate({ scope: 'item', service, kind, id, days, by_day: 1 }, { real: true });
+        if (!current) return viewsDown(req, res);
+        if (!current.rows.length) return notFound(req, res, 'report.views_not_found', 'Nothing was counted for this item in this window.');
+        const creator = current.rows[0].creator || null;
+        if (!isViewsAdmin(user) && creator !== subject) {
+            return problem(req, res, 403, 'capability.denied', 'Only its creator or an admin can see this item\'s numbers.');
+        }
+        const [sites, previous] = await Promise.all([
+            viewsData.aggregate({ scope: 'site', service, kind, item_id: id, days, limit: 50 }, { real: true }),
+            viewsData.aggregate({ scope: 'item', service, kind, id, days, offset_days: days }, { real: true }),
+        ]);
+        if (!sites || !previous) return viewsDown(req, res);
+        return res.json({
+            service, kind, id, days, from: current.from, to: current.to, creator,
+            totals: current.totals,
+            previous: { from: previous.from, to: previous.to, totals: previous.totals },
+            change_pct: viewsNumbers.changePct(current.totals, previous.totals),
+            funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
+            by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
+            by_day: current.daily || [],
+        });
+    });
+
+    r.get('/views/site', async (req, res) => {
+        if (!viewsData) return problem(req, res, 503, 'report.no_views_source', 'The view store is not configured in this process.');
+        const days = viewDays(req.query.days);
+        if (!days) return problem(req, res, 422, 'views.invalid', 'days must be 7, 30 or 90.');
+        const id = String(req.query.id || '').trim();
+        if (!id || id.length > 200) return notFound(req, res, 'report.views_ref', 'A view site is its id.');
+        const [current, previous] = await Promise.all([
+            viewsData.aggregate({ scope: 'site', id, days, by_day: 1, limit: 1 }, { real: true }),
+            viewsData.aggregate({ scope: 'site', id, days, offset_days: days, limit: 1 }, { real: true }),
+        ]);
+        if (!current || !previous) return viewsDown(req, res);
+        return res.set('Cache-Control', 'public, max-age=60').json({
+            site: id, days, from: current.from, to: current.to,
+            totals: current.totals,
+            previous: { from: previous.from, to: previous.to, totals: previous.totals },
+            change_pct: viewsNumbers.changePct(current.totals, previous.totals),
+            funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
+            by_day: current.daily || [],
+        });
+    });
+
+    r.get('/views/admin', async (req, res) => {
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return problem(req, res, 401, 'auth.sign_in_required', 'Sign in with an admin account to see the network\'s views.');
+        if (!isViewsAdmin(user)) return problem(req, res, 403, 'capability.denied', 'An admin account is required.');
+        if (!viewsData) return problem(req, res, 503, 'report.no_views_source', 'The view store is not configured in this process.');
+        const days = viewDays(req.query.days);
+        if (!days) return problem(req, res, 422, 'views.invalid', 'days must be 7, 30 or 90.');
+        const [sites, creators, previous] = await Promise.all([
+            viewsData.aggregate({ scope: 'site', days, by_day: 1, limit: 100 }, { real: true }),
+            viewsData.aggregate({ scope: 'creator', days, limit: 100 }, { real: true }),
+            viewsData.aggregate({ scope: 'site', days, offset_days: days, limit: 1 }, { real: true }),
+        ]);
+        if (!sites || !creators || !previous) return viewsDown(req, res);
+        return res.json({
+            days, from: sites.from, to: sites.to,
+            totals: sites.totals,
+            previous: { from: previous.from, to: previous.to, totals: previous.totals },
+            change_pct: viewsNumbers.changePct(sites.totals, previous.totals),
+            funnel: viewsNumbers.funnelOf(sites.totals, previous.totals),
+            by_day: sites.daily || [],
+            by_site: viewsNumbers.withViewShare(sites.rows, sites.totals && sites.totals.views),
+            by_creator: viewsNumbers.withViewShare(creators.rows, sites.totals && sites.totals.views),
+        });
     });
 
     // Traffic (plan AD.40): people and bots on every site, counts only. ?days=1|7|30|90 (7 by default).
