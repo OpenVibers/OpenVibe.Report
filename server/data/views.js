@@ -95,6 +95,30 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         } finally { clearTimeout(timer); }
     }
 
+    /**
+     * One item's watch-through (Media's GET /api/v1/views/retention, 12-16): 20 buckets, each the people whose furthest
+     * point fell in that 5 % of the item. Read as a first-party service; never cached (a creator's own numbers). Null
+     * when there is no token, Media refuses or does not answer.
+     */
+    async function fetchRetention({ service, kind, id }) {
+        const token = await serviceToken();
+        if (!token) return null;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            const u = new URL(`${baseUrl}/api/v1/views/retention`);
+            u.searchParams.set('service', service); u.searchParams.set('kind', kind); u.searchParams.set('id', String(id));
+            const res = await fetchImpl(u.href, { headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }, signal: ctrl.signal });
+            if (!res.ok) return null;
+            const data = await res.json();
+            const b = data && Array.isArray(data.buckets) ? data.buckets.map((x) => Math.max(0, Math.round(Number(x) || 0))) : null;
+            return b && b.length === 20 ? b : null;
+        } catch (err) {
+            if (log && typeof log.warn === 'function') log.warn('[views] Media retention did not answer:', err && err.message);
+            return null;
+        } finally { clearTimeout(timer); }
+    }
+
     async function load(query, opts = {}) {
         if (opts.real) return await fetchAggregate(query, { real: true });
         const key = JSON.stringify(query);
@@ -147,6 +171,11 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
                 Object.assign(out, part);
             }
             return out;
+        },
+        /** One item's watch-through: 20 buckets of people by the furthest 5 % they reached, or null. */
+        retention({ service, kind, id } = {}) {
+            if (!/^[a-z][a-z0-9-]{1,39}$/.test(String(service || '')) || !/^[a-z][a-z0-9_]{1,39}$/.test(String(kind || '')) || id == null || String(id).length > 200) return null;
+            return fetchRetention({ service, kind, id });
         },
         /** The three dimensions at once: items, creators and sites for the room's tables. */
         async top(days = 30) {

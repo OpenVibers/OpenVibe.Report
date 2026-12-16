@@ -36,6 +36,7 @@ const GROUPS = Object.keys(AI_USAGE_GROUPS);
 const designHealth = require('../data/design-health');
 const sharing = require('../sharing');
 const viewsNumbers = require('../views-numbers');
+const viewsDocs = require('../views-docs');
 const { createViewsTop, siteIdOf, clampLimit } = require('../data/views-top');
 
 const CACHE = 'public, max-age=120';
@@ -44,7 +45,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     const r = express.Router();
     const serviceAuth = createServiceAuth({ config, now });
     const viewsTop = viewsData && network ? createViewsTop({ views: viewsData, network, now, log }) : null;
-    const isViewsAdmin = (user) => Boolean(user && ['admin', 'owner'].includes(String(user.role || '').trim().toLowerCase()));
+    const isViewsAdmin = viewsDocs.isViewsAdmin;
 
     // The one write: the person's own publish switches. A browser sends a same-origin request (or an
     // X-Requested-With); a Bearer caller is not a cookie, so it needs no CSRF token. Everything else is read-only.
@@ -166,11 +167,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     // (/views/me), one item's (its creator or an admin: /views/item), a site's open totals (/views/site, cached 60 s)
     // and everything by site and by creator (Network role admin: /views/admin). Signed-in routes are private, no-store.
     // Derived numbers (previous period + change %, share by site, the funnel) come from Media's own totals.
-    const viewDays = (raw) => {
-        if (raw == null || raw === '') return 30;
-        const d = Number(raw);
-        return [7, 30, 90].includes(d) ? d : null;
-    };
+    const viewDays = viewsDocs.viewDays;
     const viewsDown = (req, res) => problem(req, res, 503, 'report.views_unavailable', 'The view store did not answer. Try again shortly.');
 
     r.use(['/views/me', '/views/item', '/views/admin'], (req, res, next) => {
@@ -185,23 +182,9 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!viewsData) return problem(req, res, 503, 'report.no_views_source', 'The view store is not configured in this process.');
         const days = viewDays(req.query.days);
         if (!days) return problem(req, res, 422, 'views.invalid', 'days must be 7, 30 or 90.');
-        const [current, sites, items, previous] = await Promise.all([
-            viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1 }, { real: true }),
-            viewsData.aggregate({ scope: 'site', creator: subject, days, limit: 50 }, { real: true }),
-            viewsData.aggregate({ scope: 'item', creator: subject, days, limit: 20 }, { real: true }),
-            viewsData.aggregate({ scope: 'creator', id: subject, days, offset_days: days }, { real: true }),
-        ]);
-        if (!current || !sites || !items || !previous) return viewsDown(req, res);
-        return res.json({
-            subject, days, from: current.from, to: current.to,
-            totals: current.totals,
-            previous: { from: previous.from, to: previous.to, totals: previous.totals },
-            change_pct: viewsNumbers.changePct(current.totals, previous.totals),
-            funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
-            by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
-            by_day: current.daily || [],
-            top_items: items.rows,
-        });
+        const doc = await viewsDocs.meDoc(viewsData, subject, days);
+        if (!doc) return viewsDown(req, res);
+        return res.json(doc);
     });
 
     r.get('/views/item', async (req, res) => {
@@ -211,33 +194,13 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!viewsData) return problem(req, res, 503, 'report.no_views_source', 'The view store is not configured in this process.');
         const days = viewDays(req.query.days);
         if (!days) return problem(req, res, 422, 'views.invalid', 'days must be 7, 30 or 90.');
-        const service = String(req.query.service || '');
-        const kind = String(req.query.kind || '');
-        const id = String(req.query.id || '');
-        if (!/^[a-z][a-z0-9-]{1,39}$/.test(service) || !/^[a-z][a-z0-9_]{1,39}$/.test(kind) || !id || id.length > 200) {
-            return notFound(req, res, 'report.views_ref', 'A view item is service, kind and id.');
-        }
-        const current = await viewsData.aggregate({ scope: 'item', service, kind, id, days, by_day: 1 }, { real: true });
-        if (!current) return viewsDown(req, res);
-        if (!current.rows.length) return notFound(req, res, 'report.views_not_found', 'Nothing was counted for this item in this window.');
-        const creator = current.rows[0].creator || null;
-        if (!isViewsAdmin(user) && creator !== subject) {
-            return problem(req, res, 403, 'capability.denied', 'Only its creator or an admin can see this item\'s numbers.');
-        }
-        const [sites, previous] = await Promise.all([
-            viewsData.aggregate({ scope: 'site', service, kind, item_id: id, days, limit: 50 }, { real: true }),
-            viewsData.aggregate({ scope: 'item', service, kind, id, days, offset_days: days }, { real: true }),
-        ]);
-        if (!sites || !previous) return viewsDown(req, res);
-        return res.json({
-            service, kind, id, days, from: current.from, to: current.to, creator,
-            totals: current.totals,
-            previous: { from: previous.from, to: previous.to, totals: previous.totals },
-            change_pct: viewsNumbers.changePct(current.totals, previous.totals),
-            funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
-            by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
-            by_day: current.daily || [],
-        });
+        const ref = viewsDocs.refOf(req.query);
+        if (!ref) return notFound(req, res, 'report.views_ref', 'A view item is service, kind and id.');
+        const out = await viewsDocs.itemDoc(viewsData, { user, subject, ref, days });
+        if (out.status === 'down') return viewsDown(req, res);
+        if (out.status === 'not_found') return notFound(req, res, 'report.views_not_found', 'Nothing was counted for this item in this window.');
+        if (out.status === 'denied') return problem(req, res, 403, 'capability.denied', 'Only its creator or an admin can see this item\'s numbers.');
+        return res.json(out.doc);
     });
 
     r.get('/views/site', async (req, res) => {
