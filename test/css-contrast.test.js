@@ -1,0 +1,13 @@
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'css', 'app.css'), 'utf8');
+const rule = css.match(/\.rp-pill\.is-down \{[^}]*\}/);
+assert.ok(rule, 'the down badge rule');
+assert.match(rule[0], /background: color-mix\(in srgb, var\(--danger, #f87171\) 10%, var\(--bg-card, var\(--bg-primary, #0d1117\)\)\)/);
+const lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+const mixed = [204, 36, 29].map((v, i) => v * 0.1 + [251, 241, 199][i] * 0.9);
+assert.ok(ratio([188, 33, 27], mixed) >= 4.5, 'Gruvbox Light down badge reaches 4.5:1');
+console.log('css contrast: the down badge tint stays above 4.5:1 in Gruvbox Light');
