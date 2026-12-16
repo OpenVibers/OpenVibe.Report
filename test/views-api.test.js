@@ -86,6 +86,8 @@ function fakeAnswer(q, authorized) {
     const days = Number(q.get('days') || 30);
     const offset = Number(q.get('offset_days') || 0);
     const byDay = q.get('by_day') === '1';
+    const byHour = q.get('by_hour') === '1';
+    const people = q.get('people') === '1';
     const win = windowOf(days, offset);
     const base = (scopeName, rows, totals) => {
         const agg = { scope: scopeName, id: id || null, days, from: win.from, to: win.to, real: authorized, rows, totals };
@@ -93,6 +95,8 @@ function fakeAnswer(q, authorized) {
             const half = Math.round((totals.views || 0) / 2);
             agg.daily = [{ day: win.from, views: half }, { day: win.to, views: (totals.views || 0) - half }];
         }
+        if (byHour) agg.hours = [{ hour: `${win.to}T12`, views: 7, engaged: 2 }];
+        if (people) agg.people = { total: totals.people || 0, ...(Number(totals.people) >= 5 ? { new: Math.max(0, (totals.people || 0) - 10), returning: Math.min(10, totals.people || 0) } : { hidden: true }) };
         return agg;
     };
     if (scope === 'creator' && id) {
@@ -238,6 +242,8 @@ async function serve(app) {
             assert.ok(media.calls.some((c) => c.query.scope === 'item' && c.query.creator === CREATOR && c.query.limit === '20'));
             assert.ok(media.calls.some((c) => c.query.offset_days === '7'));
             assert.ok(media.calls.some((c) => c.query.by_agent === '1'), 'by_agent reaches Media for the crawler names');
+            assert.ok(media.calls.some((c) => c.query.scope === 'creator' && c.query.id === CREATOR && c.query.by_hour === '1' && c.query.people === '1'), 'by_hour and people reach Media through the pinned SDK via extra');
+            assert.ok(Array.isArray(b.hours) && b.hours[0].views === 7 && b.people.total === TOTALS.people && b.people.new === TOTALS.people - 10 && b.people.returning === 10);
 
             const querySubject = await t.get(`/api/v1/views/me?days=7&subject=${OTHER}`, { 'x-test-user': asUser(CREATOR) });
             assert.strictEqual(querySubject.json().subject, CREATOR, 'the subject is the session, never the query');
@@ -277,6 +283,7 @@ async function serve(app) {
             assert.deepStrictEqual(b.totals, ITEM_TOTALS);
             assert.deepStrictEqual(b.previous.totals, ITEM_PREV);
             assert.strictEqual(b.change_pct.views, 25);
+            assert.ok(Array.isArray(b.hours) && b.people.total === ITEM_TOTALS.people, 'the item doc has hours and people too');
             assert.deepStrictEqual(b.by_site.map((s) => [s.id, s.share_pct]), [['media', 80], ['live', 20]]);
             assert.deepStrictEqual(b.funnel.map((s) => s.rate_pct), [undefined, 50, 60, 50, 50]);
             const admin = await t.get(q, { 'x-test-user': asUser(ADMIN, 'admin') });

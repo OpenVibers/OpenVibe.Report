@@ -48,12 +48,24 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         }
     }
 
-    async function fetchAggregate(query, { real = false } = {}) {
+    async function fetchAggregate(query, { real = false, extra = null } = {}) {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
             const token = real ? await serviceToken() : null;
-            const data = await sdkViews.aggregate({ ...query, real: !!real, token, fetchImpl, baseUrl, signal: ctrl.signal });
+            // The pinned SDK (0.216.0) does not forward by_hour/people yet; pass those Media filters through `extra`
+            // by appending them to the aggregate URL the SDK requests, until the pin reaches the release that does.
+            const extras = new URLSearchParams();
+            for (const [k, v] of Object.entries(extra || {})) if (v != null && v !== '') extras.set(k, String(v));
+            const extraKeys = [...extras.keys()];
+            const sdkFetch = extraKeys.length ? async (url, init) => {
+                const u = new URL(String(url));
+                if (u.pathname.endsWith('/api/v1/views/aggregate')) {
+                    for (const k of extraKeys) if (!u.searchParams.has(k)) u.searchParams.set(k, extras.get(k));
+                }
+                return await fetchImpl(u.toString(), init);
+            } : fetchImpl;
+            const data = await sdkViews.aggregate({ ...query, real: !!real, token, fetchImpl: sdkFetch, baseUrl, signal: ctrl.signal });
             if (!data || !Array.isArray(data.rows)) return null;
             if (real && data.real !== true) return null;
             return data;
@@ -103,13 +115,13 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     }
 
     async function load(query, opts = {}) {
-        if (opts.real) return await fetchAggregate(query, { real: true });
-        const key = JSON.stringify(query);
+        if (opts.real) return await fetchAggregate(query, { real: true, extra: opts.extra });
+        const key = JSON.stringify({ query, extra: opts.extra || null });
         const kept = cache.get(key);
         if (kept && now() - kept.at < TTL_MS) return kept.data;
         if (inflight.has(key)) return await inflight.get(key);
         const p = (async () => {
-            const data = await fetchAggregate(query);
+            const data = await fetchAggregate(query, { extra: opts.extra });
             if (data) {
                 if (cache.size >= MAX) cache.clear();
                 cache.set(key, { at: now(), data });
@@ -134,9 +146,12 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
             if (!id) return null;
             return load({ scope: 'site', id, days, ...(by_day ? { by_day: 1 } : {}), ...(offset_days ? { offset_days } : {}) }, { real: !!real });
         },
-        /** Any aggregate Read media answers (scope, creator, item, by_day, offset_days, limit): real=1 with the service token. */
-        aggregate(query = {}, { real = false } = {}) {
-            return load({ ...query }, { real: !!real });
+        /**
+         * Any aggregate Read media answers (scope, creator, item, by_day, offset_days, limit): real=1 with the service
+         * token. `extra` carries Media aggregate filters the pinned SDK does not forward yet (by_hour, people).
+         */
+        aggregate(query = {}, { real = false, extra = null } = {}) {
+            return load({ ...query }, { real: !!real, extra });
         },
         /** Many items' counts at once (Media /counts?refs=, 50 a call); real=1 with the service token. */
         async counts(refs, { real = false } = {}) {

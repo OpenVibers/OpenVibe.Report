@@ -141,6 +141,46 @@ function bySite(doc) {
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-site-h"><h2 id="rp-vw-site-h">Where people saw it</h2><p class="rp-fine">The same thing can show on many sites: a clip on Live, in the feed and on Video. Each site's share of your public views.</p><ul class="rp-vw-sites">${list}</ul></section>`;
 }
 
+/** YYYY-MM-DDTHH (UTC) → "Dec 16, 14:00 UTC". */
+function hourLabel(hour) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/.exec(String(hour || ''));
+    if (!m) return String(hour || '');
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const mi = Number(m[2]) - 1;
+    return `${months[mi] || m[2]} ${Number(m[3])}, ${Number(m[4])}:00 UTC`;
+}
+
+/** The last 48 hours (Media by_hour): one bar an hour, the tallest at 100 %, zero hours drawn as zero; a table under it. */
+function last48(doc) {
+    const rows = (doc.hours || []).filter((h) => h && typeof h.hour === 'string');
+    if (!rows.length) return '';
+    const max = Math.max(1, ...rows.map((h) => num(h.views) || 0));
+    const bars = rows.map((h) => {
+        const v = num(h.views) || 0;
+        const pct = max > 0 ? Math.round((v / max) * 1000) / 10 : 0;
+        const label = `${hourLabel(h.hour)}: ${exact(v)} views${num(h.engaged) ? `, ${exact(h.engaged)} engaged` : ''}`;
+        return `<span class="rp-vw-h${v ? '' : ' is-zero'}" data-hour="${esc(h.hour)}" style="height:${pct}%" title="${esc(label)}"></span>`;
+    }).join('');
+    const words = rows.map((h) => `${hourLabel(h.hour)} ${exact(h.views)}`).join(', ');
+    const trs = rows.map((h) => `<tr><th scope="row">${esc(hourLabel(h.hour))}</th><td>${exact(h.views)}</td><td>${exact(h.engaged)}</td></tr>`).join('');
+    return `<section class="rp-vw-sec rp-vw-last48" aria-labelledby="rp-vw-hours-h"><h2 id="rp-vw-hours-h">Last 48 hours</h2>
+<figure class="rp-vw-hours"><div class="rp-vw-hbars" role="img" aria-label="${esc(`Views by hour (UTC), last 48 hours: ${words}`)}">${bars}</div>
+<figcaption><span>${esc(hourLabel(rows[0].hour))}</span><span>UTC</span><span>${esc(hourLabel(rows[rows.length - 1].hour))}</span></figcaption></figure>
+<div class="rp-vw-hours-tablewrap"><table class="rp-vw-hours-table"><caption>Views and engaged viewers by UTC hour, last 48 hours</caption><thead><tr><th scope="col">Hour (UTC)</th><th scope="col">Views</th><th scope="col">Engaged</th></tr></thead><tbody>${trs}</tbody></table></div>
+</section>`;
+}
+
+/** People: new vs returning for the window, or the under-5 privacy floor (30 days is what Media remembers). */
+function peopleSplit(doc) {
+    const p = doc.people;
+    if (!p || typeof p !== 'object') return '';
+    if (p.hidden) return `<section class="rp-vw-sec rp-vw-people" aria-labelledby="rp-vw-people-h"><h2 id="rp-vw-people-h">People</h2><p class="rp-vw-people-line">Fewer than 5 people, so the split is not shown</p></section>`;
+    const total = num(p.total);
+    if (total == null) return '';
+    const fresh = num(p.new) || 0, back = num(p.returning) || 0;
+    return `<section class="rp-vw-sec rp-vw-people" aria-labelledby="rp-vw-people-h"><h2 id="rp-vw-people-h">People</h2><p class="rp-vw-people-line">${exact(total)} people: ${exact(fresh)} new, ${exact(back)} came back within 30 days</p></section>`;
+}
+
 function itemHref(r, days) {
     const id = r.item_id != null ? r.item_id : r.id;
     return `/views/i?service=${encodeURIComponent(r.service || '')}&kind=${encodeURIComponent(r.kind || '')}&id=${encodeURIComponent(id)}&days=${encodeURIComponent(days)}`;
@@ -197,6 +237,8 @@ function viewsPage({ user, doc, days = 30 } = {}) {
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p><h1>Who really watched, ${esc(name)}</h1>
 <p class="rp-lede">Everything you post has two numbers: the public views everyone sees, and the people who actually watched, which only you see.</p>${tabs('/views', days)}</div></header>
 ${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
+${last48(doc)}
+${peopleSplit(doc)}
 ${truth(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${bySite(doc)}${crawlers(doc)}</div></div>`}
@@ -210,6 +252,8 @@ function viewsItemPage({ user, doc, days = 30, retention = null } = {}) {
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
 <p class="rp-lede">${own ? 'Yours' : 'Seen as an admin'} · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p>${tabs('/views/i', days, extra)}</div></header>
 ${headline(doc)}
+${last48(doc)}
+${peopleSplit(doc)}
 ${curve(retention)}
 ${truth(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
