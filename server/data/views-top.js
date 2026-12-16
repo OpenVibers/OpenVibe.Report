@@ -6,8 +6,7 @@
  * (Network's GET /api/v1/feed?site=) and Media's GET /api/v1/views/counts?refs= for the public views. Media's
  * /counts is lifetime totals, so the window (7 or 28 days) selects the site's recent items by occurred_at.
  *
- * Public answers (items ordered by public views, low to high? no: most-viewed first) are kept 60 s keyed by site,
- * days and limit. The real `people` count is added only for the caller's own items, or for an admin, read from
+ * Public answers (items ordered by public views, most-viewed first) are kept 60 s keyed by site, days and limit. The real `people` count is added only for the caller's own items, or for an admin, read from
  * Media /counts with real=1 and Report's openvibe.media service token; an answer carrying real numbers is the
  * caller's alone (the route sends private, no-store).
  */
@@ -109,7 +108,7 @@ function createViewsTop({ views = null, network = null, now = () => Date.now(), 
     async function top({ site, days = 7, limit = DEFAULT_LIMIT, viewerSubject = null, admin = false } = {}) {
         const siteId = siteIdOf(site);
         if (!siteId) return null;
-        const lim = Math.min(MAX_LIMIT, Math.max(1, Number(limit) || DEFAULT_LIMIT));
+        const lim = clampLimit(limit);
         const key = `${siteId}|${days}|${lim}`;
         let items;
         const kept = cache.get(key);
