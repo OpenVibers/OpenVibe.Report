@@ -30,22 +30,34 @@ const other = token({ sub: '8', subject_id: OTHER, username: 'someone', display_
 const TOTALS = { views: 500, impressions: 1000, previews: 80, opens: 20, plays: 300, bot_views: 25, watched: 100, people: 80, engaged: 40, completed: 10, watch_seconds: 7260, avg_watch_seconds: 72.6 };
 const PREV = { views: 400, impressions: 900, previews: 60, opens: 10, plays: 200, bot_views: 20, watched: 50, people: 40, engaged: 20, completed: 5, watch_seconds: 3600, avg_watch_seconds: 72 };
 const DAILY = [{ day: '2026-12-14', views: 100, watched: 20 }, { day: '2026-12-15', views: 150, watched: 30 }, { day: '2026-12-16', views: 250, watched: 50 }];
+const HOURS = Array.from({ length: 48 }, (_, i) => {
+    const hour = new Date(Date.UTC(2026, 11, 15, 0) + i * 3600000).toISOString().slice(0, 13);
+    return { hour, views: i === 47 ? 250 : i === 46 ? 125 : i === 40 ? 5 : 0, engaged: i === 47 ? 50 : 0 };
+});
+const PEOPLE = { total: 80, new: 50, returning: 30 };
 
-function fakeViews({ down = false } = {}) {
+function fakeViews({ down = false, hiddenPeople = false } = {}) {
     const asked = [];
+    const state = { hiddenPeople };
     return {
-        asked,
+        asked, state,
         async aggregate(q, opts) {
-            asked.push({ ...q, real: !!(opts && opts.real) });
+            const extra = (opts && opts.extra) || {};
+            const merged = { ...q, ...extra };
+            asked.push({ ...merged, real: !!(opts && opts.real) });
             if (down) return null;
             const window = { from: '2026-12-10', to: '2026-12-16', real: true };
+            const split = {
+                ...(merged.by_hour ? { hours: HOURS } : {}),
+                ...(merged.people ? { people: state.hiddenPeople ? { total: 3, hidden: true } : PEOPLE } : {}),
+            };
             if (q.offset_days) return { ...window, rows: [{ id: 'x', creator: CREATOR }], totals: PREV };
-            if (q.scope === 'creator') return { ...window, rows: [{ id: q.id }], totals: TOTALS, daily: DAILY, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}) };
+            if (q.scope === 'creator') return { ...window, rows: [{ id: q.id }], totals: TOTALS, daily: DAILY, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}), ...split };
             if (q.scope === 'site') return { ...window, rows: [{ id: 'live', site: 'openvibe.live', views: 300, people: 50 }, { id: 'video', site: 'openvibe.video', views: 200, people: 30 }], totals: TOTALS };
             if (q.scope === 'item' && q.id) {
                 if (q.id === '404') return { ...window, rows: [], totals: {} };
                 const owner = q.id === 'theirs' ? OTHER : CREATOR;
-                return { ...window, rows: [{ id: `live:clip:${q.id}`, service: 'live', kind: 'clip', item_id: q.id, creator: owner }], totals: TOTALS, daily: DAILY };
+                return { ...window, rows: [{ id: `live:clip:${q.id}`, service: 'live', kind: 'clip', item_id: q.id, creator: owner }], totals: TOTALS, daily: DAILY, ...split };
             }
             if (q.scope === 'item') return { ...window, rows: [{ id: 'live:clip:12', service: 'live', kind: 'clip', item_id: '12', creator: CREATOR, views: 300, people: 50, watched: 60 }, { id: 'media:vod:9', service: 'media', kind: 'vod', item_id: '9', creator: CREATOR, views: 200, people: 30, watched: 40 }], totals: TOTALS };
             return null;
@@ -93,8 +105,28 @@ function fakeViews({ down = false } = {}) {
             assert.ok(html.includes('href="/views/i?service=live&amp;kind=clip&amp;id=12&amp;days=7"'), 'each top thing opens its own page');
             assert.ok(html.includes('▲ 25%'), 'against the period before');
             assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.by_agent === 1), 'the crawler names were asked for');
+            assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.id === CREATOR && q.by_hour === 1 && q.people === 1), 'by_hour and people were asked for');
             assert.ok(html.includes('Which crawlers looked') && html.includes('<span class="rp-vw-bot">GPTBot</span><span class="rp-vw-bn">4 looks</span>'), 'each crawler by name');
             assert.ok(html.includes('18 looks in this window'), 'and their total');
+        });
+
+        await check('the last 48 hours: 48 bars, the tallest 100%, zero hours, an accessible table; people split and under-5 floor', async () => {
+            const r = await t.get('/views?days=7', as(creator));
+            const html = r.text;
+            const bars = [...html.matchAll(/<span class="rp-vw-h(?: is-zero)?" data-hour="[^"]+" style="height:([0-9.]+)%"/g)].map((m) => Number(m[1]));
+            assert.strictEqual(bars.length, 48, 'one bar per hour');
+            assert.strictEqual(Math.max(...bars), 100, 'the tallest bar is 100%');
+            assert.strictEqual(bars.filter((h) => h === 0).length, 45, 'zero hours are in the strip as zero');
+            assert.ok(html.includes('<div class="rp-vw-hbars"') && html.includes('Last 48 hours'));
+            assert.ok(html.includes('<table class="rp-vw-hours-table">') && html.includes('<caption>') && html.includes('scope="col"'), 'a table under the bars');
+            assert.strictEqual((html.match(/<th scope="row">/g) || []).length, 48, 'one table row per hour');
+            assert.ok(html.includes('Dec 15, 0:00 UTC') && html.includes('Dec 16, 23:00 UTC'), 'hours labelled in UTC');
+            assert.ok(html.includes('80 people: 50 new, 30 came back within 30 days'), 'the people line says came back within 30 days');
+            viewsData.state.hiddenPeople = true;
+            const hidden = await t.get('/views?days=7', as(creator));
+            assert.ok(hidden.text.includes('Fewer than 5 people, so the split is not shown'), 'the under-5 floor');
+            assert.ok(!hidden.text.includes('came back within 30 days'));
+            viewsData.state.hiddenPeople = false;
         });
 
         await check('an item of theirs: the same, plus how far people watched', async () => {
@@ -105,6 +137,9 @@ function fakeViews({ down = false } = {}) {
             assert.ok(r.text.includes('How far people watched') && r.text.includes('class="rp-vw-c-line"'));
             assert.ok(r.text.includes('Half had left by <b>5%</b>'), '20 of 40 left in the first stretch');
             assert.ok(r.text.includes('<b>25%</b> reached the last stretch.'));
+            assert.ok(r.text.includes('Last 48 hours') && r.text.includes('class="rp-vw-hbars"'), 'the last 48 hours section is on the item page too');
+            assert.ok(r.text.includes('80 people: 50 new, 30 came back within 30 days'), 'the people line is on the item page too');
+            assert.ok(viewsData.asked.some((q) => q.scope === 'item' && q.id === '12' && q.by_hour === 1 && q.people === 1), 'by_hour and people were asked for the item');
         });
 
         await check('someone else\'s item looks exactly like an item that was never counted', async () => {
