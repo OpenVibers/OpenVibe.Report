@@ -98,9 +98,10 @@ ${extra}</section>`;
 /** Rows in their container (a list or a table), folded after n: the rest open in a second container under "Show all".
  *  11-29: the <details> sat inside role=list / role=table, which may hold only items / rows (the release check's axe:
  *  aria-required-children, critical). The second table repeats the header so its columns still have names. */
-function folded(open, head, rows, n = 12) {
+function folded(open, head, rows, n = 12, total = rows.length) {
     if (rows.length <= n) return `${open}${head}${rows.join('')}</div>`;
-    return `<div class="tf-fold">${open}${head}${rows.slice(0, n).join('')}</div><details class="tf-more"><summary>Show all ${rows.length}</summary>${open}${head}${rows.slice(n).join('')}</div></details></div>`;
+    const more = rows.length < total ? `Show top ${rows.length} of ${total}` : `Show all ${rows.length}`;
+    return `<div class="tf-fold">${open}${head}${rows.slice(0, n).join('')}</div><details class="tf-more"><summary>${more}</summary>${open}${head}${rows.slice(n).join('')}</div></details></div>`;
 }
 
 const REGION = (() => { try { return new Intl.DisplayNames(['en'], { type: 'region' }); } catch { return null; } })();
@@ -228,7 +229,7 @@ function botView({ data: d, days = 7 }) {
     const base = botHref(d.agent);
     const t = d.totals;
     const sites = folded('<div class="rp-table" role="table" aria-label="Sites">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">Answered</span><span role="columnheader">Not found</span><span role="columnheader">Last</span></div>`,
-        d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a></span><span role="cell" data-l="Requests">${exact(s.requests)}</span><span role="cell" data-l="Answered">${share(s.ok, s.requests)}</span><span role="cell" data-l="Not found">${exact(s.missing)}</span><span role="cell" data-l="Last">${s.last_at ? whenTag(s.last_at) : '—'}</span></div>`));
+        d.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a></span><span role="cell" data-l="Requests">${exact(s.requests)}</span><span role="cell" data-l="Answered">${share(s.ok, s.requests)}</span><span role="cell" data-l="Not found">${exact(s.missing)}</span><span role="cell" data-l="Last">${s.last_at ? whenTag(s.last_at) : '—'}</span></div>`), 12, t.sites);
     const reads = d.reads.length ? `<div class="rp-table" role="table" aria-label="What it reads"><div class="rp-tr rp-th" role="row"><span role="columnheader">What</span><span role="columnheader">Requests</span><span role="columnheader">Kind</span><span role="columnheader">Answered</span><span role="columnheader">Last</span></div>`
         + d.reads.map((r) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><code>${esc(r.path || '—')}</code></span><span role="cell" data-l="Requests">${exact(r.requests)}</span><span role="cell" data-l="Kind">${esc(KIND[r.kind] || r.kind)}</span><span role="cell" data-l="Answered">${share(r.ok, r.requests)}</span><span role="cell" data-l="Last">${r.last_at ? whenTag(r.last_at) : '—'}</span></div>`).join('') + '</div>' : '';
     const verified = [t.verified_yes ? tile('Checked', exact(t.verified_yes), 'from its own machines') : '', t.verified_no ? tile('Not really', exact(t.verified_no), 'requests using the name from elsewhere') : ''].join('');
