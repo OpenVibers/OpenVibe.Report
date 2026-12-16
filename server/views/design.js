@@ -43,6 +43,13 @@ function siteRow(s) {
 }
 const tableHead = `<div class="rp-tr rp-th dh-tr" role="row"><span role="columnheader">Site</span><span role="columnheader">Score</span>${RULES.map(([k]) => `<span role="columnheader">${esc(LABEL[k])}</span>`).join('')}</div>`;
 
+// A measure more than two weeks old says so (12-16, UI note #1323: on 12-15 the page ranked sites by a 1 November measure,
+// 44 days old, with nothing saying that later fixes were not counted).
+function staleNote(at, now = Date.now()) {
+    const days = Math.floor((now - Date.parse(at)) / 86400000);
+    return Number.isFinite(days) && days > 14 ? ` That was ${days} days ago: what changed since is not counted yet.` : '';
+}
+
 function designHealth(snap) {
     const sites = (snap.sites || []).slice().sort((a, b) => a.score - b.score || a.repo.localeCompare(b.repo));
     const sum = (k) => sites.reduce((n, s) => n + (Number(s.counts && s.counts[k]) || 0), 0);
@@ -51,7 +58,7 @@ function designHealth(snap) {
     const head = sites.slice(0, IN_VIEW), rest = sites.slice(IN_VIEW);
     const W = snap.weights || {};
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Design health of every site</h1>
-<p class="rp-lede">Read from each site's own code: motion through the kit's timings and curves, colours from the theme, a pause for people who ask for less movement, and nothing that spins. 100 is a site that follows the kit everywhere it was read.${snap.generated_at ? ` Measured ${esc(day(snap.generated_at))}, at each site's main branch.` : ''}</p></header>
+<p class="rp-lede">Read from each site's own code: motion through the kit's timings and curves, colours from the theme, a pause for people who ask for less movement, and nothing that spins. 100 is a site that follows the kit everywhere it was read.${snap.generated_at ? ` Measured ${esc(day(snap.generated_at))}, at each site's main branch.${esc(staleNote(snap.generated_at))}` : ''}</p></header>
 <section class="rp-tiles" aria-label="Across the network">
 <div class="rp-tile"><span class="rp-tile-l">Sites measured</span><b class="rp-tile-v">${exact(sites.length)}</b><span class="rp-tile-s">${exact(clean)} at 100</span></div>
 <div class="rp-tile"><span class="rp-tile-l">Median score</span><b class="rp-tile-v">${median(sites.map((s) => Number(s.score))) == null ? '—' : esc(String(Math.round(median(sites.map((s) => Number(s.score))) * 10) / 10))}</b><span class="rp-tile-s">of 100</span></div>
@@ -99,4 +106,4 @@ ${total ? `<p class="rp-fine">${total > (s.findings || []).length ? `${exact((s.
     });
 }
 
-module.exports = { designHealth, designSite, scoreBar };
+module.exports = { staleNote, designHealth, designSite, scoreBar };
