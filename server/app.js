@@ -132,7 +132,7 @@ async function createApp(opts = {}) {
         secureCookies: /^https:/.test(config.baseUrl), fetch: fetchImpl, log,
     });
 
-    const viewsData = createViewsClient({ config, fetchImpl, log, now });
+    const viewsData = opts.viewsData || createViewsClient({ config, fetchImpl, log, now });
     const ctx = { config, log, fetchImpl, now, store, network, searchTrends, live, billing, bench, aiCatalogue, analytics, shadow, sso, aiUsage, aiExchange, searchIndex, exchangeConfig, sessionReports, meStats, popularity, viewsData };
     const app = express();
     if (exchangeConfig) exchangeConfig.mount(app);

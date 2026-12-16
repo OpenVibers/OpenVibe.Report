@@ -197,6 +197,7 @@ async function boot(opts = {}) {
         ...(opts.sessionReports ? { sessionReports: opts.sessionReports } : {}),
         ...(opts.accountSend ? { accountSend: opts.accountSend } : {}),
         ...(opts.bench ? { bench: opts.bench } : {}),
+        ...(opts.viewsData ? { viewsData: opts.viewsData } : {}),
         ...(opts.searchTrends ? { searchTrends: opts.searchTrends } : {}),
         ...(opts.aiCatalogue ? { aiCatalogue: opts.aiCatalogue } : {}),
         ...(opts.verifyServiceToken ? { verifyServiceToken: opts.verifyServiceToken } : {}),

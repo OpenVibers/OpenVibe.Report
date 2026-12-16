@@ -23,6 +23,8 @@
 const express = require('express');
 const contracts = require('openvibe-contracts');
 const views = require('../views');
+const creatorViews = require('../views/creator-views');
+const viewsDocs = require('../views-docs');
 const trafficViews = require('../views/traffic');
 const traffic = require('../traffic/query');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
@@ -273,6 +275,33 @@ function createPageRoutes(ctx) {
             ctx.log.error('[OpenVibe.Report] the /me page failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return send(req, res, views.meError({ user }), 500, 'private, no-store');
         }
+    });
+
+    // A creator's views (12-16, the owner: "Only show real view counts to the creators and admins"): their own public
+    // views beside the people who really watched, and one item's page with how far people got. Private, never cached.
+    r.get('/views', async (req, res) => {
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return send(req, res, creatorViews.viewsSignedOut('/views'), 200, 'private, no-store');
+        const days = viewsDocs.viewDays(req.query.days) || 30;
+        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days).catch(() => null) : null;
+        if (!doc) return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
+        return send(req, res, creatorViews.viewsPage({ user, doc, days }), 200, 'private, no-store');
+    });
+
+    r.get('/views/i', async (req, res) => {
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        const ref = viewsDocs.refOf(req.query);
+        if (!subject) return send(req, res, creatorViews.viewsSignedOut(ref ? `/views/i?service=${encodeURIComponent(ref.service)}&kind=${encodeURIComponent(ref.kind)}&id=${encodeURIComponent(ref.id)}` : '/views'), 200, 'private, no-store');
+        if (!ref) return send(req, res, creatorViews.viewsProblem({ title: 'Not an item', text: 'An item is named by its service, kind and id.' }), 404, 'private, no-store');
+        const days = viewsDocs.viewDays(req.query.days) || 30;
+        const out = viewsData ? await viewsDocs.itemDoc(viewsData, { user, subject, ref, days }).catch(() => ({ status: 'down' })) : { status: 'down' };
+        // A stranger learns nothing more from this page than from an item that was never counted.
+        if (out.status === 'not_found' || out.status === 'denied') return send(req, res, creatorViews.viewsProblem({ title: 'Nothing to show', text: 'Nothing of yours was counted under this item in this window.' }), 404, 'private, no-store');
+        if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
+        const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention }), 200, 'private, no-store');
     });
 
     r.get('/u/:username', async (req, res) => {

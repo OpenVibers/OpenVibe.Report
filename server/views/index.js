@@ -99,6 +99,7 @@ const gamesOf = (rows) => Math.round((rows || []).reduce((sum, r) => sum + (n(r 
 
 const NAV = [
     { label: 'You', href: '/you', icon: 'user' },
+    { label: 'Views', href: '/views', icon: 'eye' },
     { label: 'Numbers', href: '/stats', icon: 'chart' },
     { label: 'Searches', href: '/searches', icon: 'search' },
     { label: 'Traffic', href: '/traffic', icon: 'globe' },
