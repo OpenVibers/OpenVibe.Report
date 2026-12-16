@@ -14,6 +14,7 @@
  *   GET /api/v1/views/item?service=&kind=&id=&days=           one item's views (its creator or an admin)
  *   GET /api/v1/views/site?id=&days=                          a site's open totals (cached 60 s)
  *   GET /api/v1/views/admin?days=                              everything by site and by creator (Network role admin)
+ *   GET /api/v1/views/top?site=<host>&days=7|28&limit=10       a site's most-viewed items (public views; people for own/admin)
  *
  * A bad parameter is checked here, before the source is asked, and is a 404 problem+json, exactly like a source
  * that answered nothing. Every /api/v1 answer is CORS-open and public for two minutes; the app mounts the 120/min
@@ -35,12 +36,15 @@ const GROUPS = Object.keys(AI_USAGE_GROUPS);
 const designHealth = require('../data/design-health');
 const sharing = require('../sharing');
 const viewsNumbers = require('../views-numbers');
+const { createViewsTop, siteIdOf, clampLimit } = require('../data/views-top');
 
 const CACHE = 'public, max-age=120';
 
 function createApi({ network, live, bench = null, aiCatalogue = null, analytics = null, aiUsage = null, aiExchange = null, sessionReports = null, meStats = null, popularity = null, viewsData = null, trafficStore = null, config = {}, now = () => Date.now(), log = console }) {
     const r = express.Router();
     const serviceAuth = createServiceAuth({ config, now });
+    const viewsTop = viewsData && network ? createViewsTop({ views: viewsData, network, now, log }) : null;
+    const isViewsAdmin = (user) => Boolean(user && ['admin', 'owner'].includes(String(user.role || '').trim().toLowerCase()));
 
     // The one write: the person's own publish switches. A browser sends a same-origin request (or an
     // X-Requested-With); a Bearer caller is not a cookie, so it needs no CSRF token. Everything else is read-only.
@@ -122,12 +126,38 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         return res.json(out);
     });
 
-    // The three dimensions the room's tables use, in one answer (items, creators, sites).
+    // The three dimensions the room's tables use, in one answer (items, creators, sites) — and, with ?site=, the
+    // site's most-viewed items (public views; people only for the caller's own items or an admin). Public answers are
+    // cached 60 s keyed by site, days and limit; an answer carrying real numbers is private, no-store.
     r.get('/views/top', async (req, res) => {
         if (!viewsData) return problem(req, res, 503, 'report.no_views_source', 'The view store is not configured in this process.');
-        const out = await viewsData.top(normaliseDays(req.query.days));
-        if (!out) return notFound(req, res, 'report.views_not_found', 'The view store did not answer for this window.');
-        return res.json(out);
+        const rawSite = Array.isArray(req.query.site) ? req.query.site[0] : req.query.site;
+        if (rawSite == null || rawSite === '') {
+            const out = await viewsData.top(normaliseDays(req.query.days));
+            if (!out) return notFound(req, res, 'report.views_not_found', 'The view store did not answer for this window.');
+            return res.json(out);
+        }
+        if (!viewsTop) return problem(req, res, 503, 'report.views_unavailable', 'The view store did not answer. Try again shortly.');
+        const site = siteIdOf(rawSite);
+        if (!site) return notFound(req, res, 'report.views_ref', 'A view site is its id or host.');
+        const rawDays = Array.isArray(req.query.days) ? req.query.days[0] : req.query.days;
+        let days = 7;
+        if (rawDays != null && rawDays !== '') {
+            const d = Number(rawDays);
+            if (d !== 7 && d !== 28) return problem(req, res, 422, 'views.invalid', 'days must be 7 or 28.');
+            days = d;
+        }
+        const limit = clampLimit(req.query.limit);
+        const viewerSubject = req.user && typeof req.user.subject_id === 'string' ? req.user.subject_id.trim() : '';
+        const out = await viewsTop.top({ site, days, limit, viewerSubject: viewerSubject || null, admin: isViewsAdmin(req.user) });
+        if (!out) return problem(req, res, 503, 'report.views_unavailable', 'The view store did not answer. Try again shortly.');
+        if (out.hasReal) {
+            res.set('Cache-Control', 'private, no-store');
+            res.set('Vary', 'Origin, Authorization');
+        } else {
+            res.set('Cache-Control', 'public, max-age=60');
+        }
+        return res.json({ site: out.site, days: out.days, limit: out.limit, items: out.items });
     });
 
     // ── Creator analytics (12-16): the numbers behind the views screens ─────────────────────────────────
@@ -141,7 +171,6 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         const d = Number(raw);
         return [7, 30, 90].includes(d) ? d : null;
     };
-    const isViewsAdmin = (user) => Boolean(user && ['admin', 'owner'].includes(String(user.role || '').trim().toLowerCase()));
     const viewsDown = (req, res) => problem(req, res, 503, 'report.views_unavailable', 'The view store did not answer. Try again shortly.');
 
     r.use(['/views/me', '/views/item', '/views/admin'], (req, res, next) => {

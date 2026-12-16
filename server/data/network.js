@@ -61,7 +61,20 @@ function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         return data.items;
     }
 
-    return { stats, history, cache, baseUrl, ttlMs: STATS_TTL_MS };
+    /** A site's recent public feed cards (Network's GET /api/v1/feed?site=): { items, next_cursor } or null. */
+    async function feed({ site, limit = 40, cursor = null } = {}) {
+        const q = new URLSearchParams();
+        if (site) q.set('site', String(site));
+        q.set('limit', String(Math.min(40, Math.max(1, Number(limit) || 40))));
+        if (cursor) q.set('cursor', String(cursor));
+        const data = await requestJson(`${baseUrl}/api/v1/feed?${q.toString()}`, {
+            fetchImpl, log, timeoutMs, label: `network feed (${site || 'all'})`,
+        });
+        if (!data || !Array.isArray(data.items)) return null;
+        return { items: data.items, next_cursor: data.next_cursor || null };
+    }
+
+    return { stats, history, feed, cache, baseUrl, ttlMs: STATS_TTL_MS };
 }
 
 module.exports = { createNetworkClient, STATS_TTL_MS };

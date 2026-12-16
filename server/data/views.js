@@ -71,6 +71,30 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         } finally { clearTimeout(timer); }
     }
 
+    async function fetchCounts(list, real) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            const u = new URL(`${baseUrl}/api/v1/views/counts`);
+            u.searchParams.set('refs', JSON.stringify(list.map(({ service, kind, id }) => ({ service, kind, id }))));
+            const headers = { Accept: 'application/json' };
+            if (real) {
+                const token = await serviceToken();
+                if (!token) return null;
+                u.searchParams.set('real', '1');
+                headers.Authorization = `Bearer ${token}`;
+            }
+            const res = await fetchImpl(u.href, { headers, signal: ctrl.signal });
+            if (!res.ok) return null;
+            const data = await res.json();
+            if (!data || !data.counts || typeof data.counts !== 'object') return null;
+            return data.counts;
+        } catch (err) {
+            if (log && typeof log.warn === 'function') log.warn('[views] Media counts did not answer:', err && err.message);
+            return null;
+        } finally { clearTimeout(timer); }
+    }
+
     async function load(query, opts = {}) {
         if (opts.real) return await fetchAggregate(query, { real: true });
         const key = JSON.stringify(query);
@@ -106,6 +130,23 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         /** Any aggregate Read media answers (scope, creator, item, by_day, offset_days, limit): real=1 with the service token. */
         aggregate(query = {}, { real = false } = {}) {
             return load({ ...query }, { real: !!real });
+        },
+        /** Many items' counts at once (Media /counts?refs=, 50 a call); real=1 with the service token. */
+        async counts(refs, { real = false } = {}) {
+            const list = (Array.isArray(refs) ? refs : []).map((r) => ({
+                service: String((r && r.service) || ''), kind: String((r && r.kind) || ''), id: r && r.id != null ? String(r.id) : '',
+            })).filter((r) => /^[a-z][a-z0-9-]{1,39}$/.test(r.service) && /^[a-z][a-z0-9_]{1,39}$/.test(r.kind) && r.id && r.id.length <= 200);
+            const seen = new Set();
+            const unique = [];
+            for (const r of list) { const k = `${r.service}:${r.kind}:${r.id}`; if (!seen.has(k)) { seen.add(k); unique.push(r); } }
+            if (!unique.length) return {};
+            const out = {};
+            for (let i = 0; i < unique.length; i += 50) {
+                const part = await fetchCounts(unique.slice(i, i + 50), !!real);
+                if (!part) return null;
+                Object.assign(out, part);
+            }
+            return out;
         },
         /** The three dimensions at once: items, creators and sites for the room's tables. */
         async top(days = 30) {
