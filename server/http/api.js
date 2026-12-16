@@ -157,7 +157,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         } else {
             res.set('Cache-Control', 'public, max-age=60');
         }
-        return res.json({ site: out.site, days: out.days, limit: out.limit, items: out.items });
+        return res.json({ site: out.site, days: out.days, limit: out.limit, scanned: out.scanned, complete: out.complete, items: out.items });
     });
 
     // ── Creator analytics (12-16): the numbers behind the views screens ─────────────────────────────────

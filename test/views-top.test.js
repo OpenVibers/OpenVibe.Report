@@ -41,13 +41,20 @@ const FEED_ITEMS = {
 const keyOfRef = (r) => `${r.service}:${r.kind}:${r.id}`;
 const silent = { warn() {}, info() {}, log() {}, error() {} };
 
-function fakeWorld() {
+function fakeWorld(overrides = {}) {
+    const itemsBySite = overrides.items || FEED_ITEMS;
+    const views = overrides.views || VIEWS;
+    const people = overrides.people || PEOPLE;
     const feedCalls = [];
     const mediaCalls = [];
     const network = {
         async feed({ site, limit, cursor }) {
             feedCalls.push({ site, limit, cursor: cursor || null });
-            return { items: FEED_ITEMS[site] || [], next_cursor: null };
+            const all = itemsBySite[site] || [];
+            const offset = cursor ? Number(cursor) : 0;
+            const size = Math.min(40, Number(limit) || 40);
+            const page = all.slice(offset, offset + size);
+            return { items: page, next_cursor: offset + page.length < all.length ? String(offset + page.length) : null };
         },
     };
     const fetchImpl = async (url, init = {}) => {
@@ -58,9 +65,9 @@ function fakeWorld() {
         const auth = String((init.headers && (init.headers.Authorization || init.headers.authorization)) || '');
         const entry = (r) => {
             const k = keyOfRef(r);
-            const base = { views: VIEWS[k] || 0, peak_concurrent: null };
+            const base = { views: views[k] || 0, peak_concurrent: null };
             if (!real) return base;
-            return { ...base, real: { people: PEOPLE[k] || 0, watched: 0, engaged: 0, watch_seconds: 0, by_site: [] } };
+            return { ...base, real: { people: people[k] || 0, watched: 0, engaged: 0, watch_seconds: 0, by_site: [] } };
         };
         mediaCalls.push({ real, auth, keys: refs.map(keyOfRef).sort() });
         if (real && auth !== `Bearer ${SERVICE_TOKEN}`) return { ok: false, status: 403, json: async () => ({}) };
@@ -243,6 +250,51 @@ const check = async (name, fn) => {
             const publicAgain = await t.get(url);
             assert.strictEqual(publicAgain.headers.get('cache-control'), 'public, max-age=60');
             assert.ok(publicAgain.json().items.every((it) => !('people' in it)));
+        } finally { await t.close(); }
+    });
+
+    await check('the most-viewed item is the 60th newest and still ranks first; scanned 60, complete, counts batched 50', async () => {
+        const items = [];
+        const views = {};
+        for (let i = 0; i < 60; i++) {
+            const id = `m${String(i).padStart(2, '0')}`;
+            items.push({ id: `f:media:vod:${id}`, title: `Item ${i}`, subject: CREATOR, at: new Date(NOW - (i + 1) * 60_000).toISOString() });
+            views[`media:vod:${id}`] = i === 59 ? 9999 : 100 + i;
+        }
+        const world = fakeWorld({ items: { live: items }, views });
+        const t = await serve(makeApp(world));
+        try {
+            const r = await t.get('/api/v1/views/top?site=live&days=7&limit=10');
+            assert.strictEqual(r.status, 200);
+            const body = r.json();
+            assert.strictEqual(body.items[0].ref.id, 'm59', 'the 60th newest item ranks first');
+            assert.strictEqual(body.items[0].views, 9999);
+            assert.strictEqual(body.scanned, 60, 'all 60 items of the window were ranked');
+            assert.strictEqual(body.complete, true);
+            assert.strictEqual(world.feedCalls.length, 2, 'paged through both feed pages');
+            const publicCalls = world.mediaCalls.filter((c) => !c.real);
+            assert.strictEqual(publicCalls.length, 2, '60 refs read in two batches');
+            assert.ok(publicCalls.every((c) => c.keys.length <= 50), 'Media counts takes at most 50 refs a call');
+        } finally { await t.close(); }
+    });
+
+    await check('MAX_PAGES cuts the scan at 240 items and says complete: false', async () => {
+        const items = [];
+        const views = {};
+        for (let i = 0; i < 250; i++) {
+            const id = `x${String(i).padStart(3, '0')}`;
+            items.push({ id: `f:media:vod:${id}`, title: `Item ${i}`, subject: CREATOR, at: new Date(NOW - (i + 1) * 60_000).toISOString() });
+            views[`media:vod:${id}`] = i === 239 ? 50000 : 1 + i;
+        }
+        const world = fakeWorld({ items: { live: items }, views });
+        const t = await serve(makeApp(world));
+        try {
+            const r = await t.get('/api/v1/views/top?site=live&days=7&limit=10');
+            const body = r.json();
+            assert.strictEqual(body.scanned, 240);
+            assert.strictEqual(body.complete, false);
+            assert.strictEqual(body.items[0].ref.id, 'x239');
+            assert.strictEqual(world.feedCalls.length, 6);
         } finally { await t.close(); }
     });
 

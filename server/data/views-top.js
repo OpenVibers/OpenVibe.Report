@@ -14,7 +14,7 @@ const TTL_MS = 60_000;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 50;
 const FEED_PAGE = 40;
-const MAX_PAGES = 3;
+const MAX_PAGES = 6;
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SERVICE_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const KIND_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -73,18 +73,16 @@ function createViewsTop({ views = null, network = null, now = () => Date.now(), 
         const seen = new Set();
         let cursor = null;
         let pages = 0;
-        const wanted = Math.max(limit, FEED_PAGE);
-        while (pages < MAX_PAGES && candidates.length < wanted) {
+        let sawOlder = false;
+        while (pages < MAX_PAGES && !sawOlder) {
             const page = await network.feed({ site, limit: FEED_PAGE, cursor });
             if (!page) return null;
             pages++;
             for (const card of Array.isArray(page.items) ? page.items : []) {
+                const at = card && card.at ? Date.parse(card.at) : NaN;
+                if (Number.isFinite(at) && at < cutoff) { sawOlder = true; continue; }
                 const ref = refOfCard(card);
                 if (!ref) continue;
-                if (card && card.at) {
-                    const at = Date.parse(card.at);
-                    if (Number.isFinite(at) && at < cutoff) continue;
-                }
                 const key = keyOf(ref);
                 if (seen.has(key)) continue;
                 seen.add(key);
@@ -93,7 +91,9 @@ function createViewsTop({ views = null, network = null, now = () => Date.now(), 
             cursor = page.next_cursor || null;
             if (!cursor) break;
         }
-        if (!candidates.length) return [];
+        const complete = sawOlder || !cursor;
+        if (!candidates.length) return { items: [], scanned: 0, complete };
+        // Media's /counts takes at most 50 refs a call (server/views/api.js); views.counts reads them in batches of 50.
         const counts = await views.counts(candidates.map((c) => c.ref), { real: false });
         if (!counts) return null;
         const items = candidates.map((c) => {
@@ -102,7 +102,7 @@ function createViewsTop({ views = null, network = null, now = () => Date.now(), 
             return { ref: c.ref, title: c.title, creator: c.creator, views: Number.isFinite(v) && v >= 0 ? Math.round(v) : 0 };
         });
         items.sort((a, b) => b.views - a.views);
-        return items.slice(0, limit);
+        return { items: items.slice(0, limit), scanned: candidates.length, complete };
     }
 
     async function top({ site, days = 7, limit = DEFAULT_LIMIT, viewerSubject = null, admin = false } = {}) {
@@ -110,23 +110,23 @@ function createViewsTop({ views = null, network = null, now = () => Date.now(), 
         if (!siteId) return null;
         const lim = clampLimit(limit);
         const key = `${siteId}|${days}|${lim}`;
-        let items;
+        let loaded;
         const kept = cache.get(key);
         if (kept && clock() - kept.at < ttlMs) {
-            items = kept.items;
+            loaded = kept.value;
         } else if (inflight.has(key)) {
-            items = await inflight.get(key);
+            loaded = await inflight.get(key);
         } else {
             const p = loadPublic(siteId, days, lim).finally(() => inflight.delete(key));
             inflight.set(key, p);
-            items = await p;
-            if (items) {
+            loaded = await p;
+            if (loaded) {
                 if (cache.size >= 300) cache.clear();
-                cache.set(key, { at: clock(), items });
+                cache.set(key, { at: clock(), value: loaded });
             }
         }
-        if (!items) return null;
-        const out = items.map((it) => ({ ref: { ...it.ref }, title: it.title, creator: it.creator, views: it.views }));
+        if (!loaded) return null;
+        const out = loaded.items.map((it) => ({ ref: { ...it.ref }, title: it.title, creator: it.creator, views: it.views }));
         const viewer = typeof viewerSubject === 'string' && SUBJECT_RE.test(viewerSubject.trim()) ? viewerSubject.trim() : null;
         const ownKeys = new Set();
         if (viewer && !admin) for (const it of out) if (it.creator === viewer) ownKeys.add(keyOf(it.ref));
@@ -146,7 +146,7 @@ function createViewsTop({ views = null, network = null, now = () => Date.now(), 
                 if (Number.isFinite(people) && people >= 0) { it.people = Math.round(people); hasReal = true; }
             }
         }
-        return { site: siteId, days, limit: lim, items: out, hasReal };
+        return { site: siteId, days, limit: lim, items: out, hasReal, scanned: loaded.scanned, complete: loaded.complete };
     }
 
     return { top, cache, ttlMs, now: clock };
