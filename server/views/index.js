@@ -186,7 +186,7 @@ function bars(points, label, { h = 140 } = {}) {
         const v = Number(p.n);
         const bh = Math.max(1.5, (v / max) * (h - 18));
         const frac = (times[i] - t0) / Math.max(1, t1 - t0);
-        const x = Math.max(0, Math.min(100 - bw, 4 + frac * 92 - bw / 2));
+        const x = frac * (100 - bw); // each bar stays centred on its date and inside the viewBox
         return `<rect x="${x.toFixed(2)}%" y="${(h - bh).toFixed(1)}" width="${bw.toFixed(2)}%" height="${bh.toFixed(1)}" rx="3"><title>${esc(day(p.day))}: ${exact(v)}</title></rect>`;
     }).join('');
     void spanDays;
