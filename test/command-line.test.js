@@ -16,9 +16,23 @@ const { boot, check, done } = require('./helpers/boot');
                 "curl -fsS 'https://openvibe.report/api/v1/design-health' | jq '.sites | length'",
                 "curl -fsS -H 'Accept: text/markdown' 'https://openvibe.report/state' | head -20",
             ]) assert.ok(r.text.includes(recipe), `missing recipe: ${recipe}`);
-            for (const path of ['/api/v1/stats?days=7', '/api/v1/rundown', '/api/v1/design-health']) {
-                assert.strictEqual((await t.get(path)).status, 200, path);
-            }
+            const statsRes = await t.get('/api/v1/stats?days=7');
+            assert.strictEqual(statsRes.status, 200);
+            const stats = statsRes.json();
+            assert.ok(stats.totals && stats.totals.pageviews > 0 && stats.totals.sites_open > 0, 'stats fixture is non-empty');
+            assert.deepStrictEqual(
+                { pageviews: stats.totals.pageviews, sites: stats.totals.sites_open },
+                { pageviews: 77408, sites: 37 },
+                'recipe-selected stats totals match the non-empty fixture',
+            );
+            const rundownRes = await t.get('/api/v1/rundown');
+            assert.strictEqual(rundownRes.status, 200);
+            const rundown = rundownRes.json();
+            assert.ok(Array.isArray(rundown.on_air) && rundown.on_air.length === 1, 'recipe-selected on_air is non-empty');
+            const designRes = await t.get('/api/v1/design-health');
+            assert.strictEqual(designRes.status, 200);
+            const design = designRes.json();
+            assert.ok(Array.isArray(design.sites) && design.sites.length > 0, 'recipe-selected sites is non-empty');
             const twin = await t.get('/state', { headers: { accept: 'text/markdown' } });
             assert.strictEqual(twin.status, 200);
             assert.match(twin.headers.get('content-type') || '', /^text\/markdown/);
