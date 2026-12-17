@@ -320,12 +320,10 @@ function createPageRoutes(ctx) {
 
     r.get('/people/:subject', async (req, res) => {
         res.set('Cache-Control', 'private, no-store');
-        const subject = req.params.subject;
-        if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject)) return notFound(req, res);
-        const out = await ctx.network?.resolveSubjects?.([subject]).catch(() => null);
-        const row = out?.[subject];
-        if (row?.subject?.id !== subject || !/^[a-z0-9_]{1,32}$/.test(row.username)) return notFound(req, res);
-        return res.redirect(302, `/u/${encodeURIComponent(row.username)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+        const doc = await ctx.meStats?.publicForSubject(req.params.subject);
+        if (!doc) return notFound(req, res);
+        const published = ctx.meStats.anyPublished(doc.published);
+        return send(req, res, published ? views.publicStats({ doc }) : views.publicStatsPrivate({ doc }), 200, 'private, no-store');
     });
 
     r.get('/u/:username', async (req, res) => {

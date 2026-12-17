@@ -3,7 +3,7 @@
 /**
  * The crawl artifacts: robots.txt allows the public pages and disallows the API; sitemap.xml is the pages this site
  * owns (not The Rundown, which canonicalises to OpenVibe.Live); llms.txt names the site and its machine-readable
- * answers. All three are public for an hour.
+ * answers. Static crawl docs cache for an hour; the sitemap carries current handles and is never stored.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -30,7 +30,7 @@ const STATUS_UPDATED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ST
             const r = await t.get('/sitemap.xml');
             assert.strictEqual(r.status, 200);
             assert.match(r.headers.get('content-type') || '', /^application\/xml/);
-            assert.strictEqual(r.headers.get('cache-control'), 'public, max-age=3600');
+            assert.strictEqual(r.headers.get('cache-control'), 'no-store');
             for (const p of ['/', '/stats', '/design']) {   // /ai moved to OpenVibe.Compare (2026-11-13)
                 assert.ok(r.text.includes(`<loc>https://openvibe.report${p}</loc>`), `no ${p} entry`);
             }

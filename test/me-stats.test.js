@@ -73,6 +73,7 @@ const sessionReports = {
     const a = 'usr_01J0000000000000000000000A';
     const b = 'usr_01J0000000000000000000000B';
     const fallback = stubFetch();
+    let nameLookups = 0;
     let active = { goosely: { subject_id: a, current: 'goosely', display_name: 'Goosely' }, quiet: { subject_id: b, current: 'quiet', display_name: 'Quiet' } };
     const fetchImpl = async (url, options) => {
         const match = new URL(url).pathname.match(/^\/api\/v1\/users\/names\/([^/]+)$/);
@@ -87,6 +88,7 @@ const sessionReports = {
                 { headers: { 'Cache-Control': 'private, no-store' } });
         }
         if (!match) return fallback(url, options);
+        nameLookups++;
         const value = active[decodeURIComponent(match[1]).toLowerCase()];
         return value ? Response.json(value) : new Response(null, { status: 404 });
     };
@@ -94,7 +96,7 @@ const sessionReports = {
         const results = {};
         for (const id of json.subject_ids) {
             const p = Object.values(active).find((r) => r.subject_id === id);
-            if (p) results[id] = { subject: { id }, username: p.current };
+            if (p) results[id] = { subject: { id }, username: p.current, display_name: p.display_name };
         }
         return { results };
     } };
@@ -272,12 +274,26 @@ const sessionReports = {
             const sitemap = await t.get('/sitemap.xml');
             assert.match(sitemap.text, /\/u\/gooselydev</);
             assert.doesNotMatch(sitemap.text, /\/u\/goosely</);
-            assert.strictEqual((await t.get(`/people/${a}`)).headers.get('location'), '/u/gooselydev');
+            const lookups = nameLookups;
+            const durable = await t.get(`/people/${a}`);
+            assert.strictEqual(durable.status, 200);
+            assert.strictEqual(durable.headers.get('cache-control'), 'private, no-store');
+            assert.strictEqual(durable.headers.get('location'), null);
+            assert.match(durable.text, /GooselyDev/);
+            assert.match(durable.text, /id="rp-u-sites"/);
+            assert.strictEqual(nameLookups, lookups, 'a durable link never re-resolves a mutable handle');
             delete active.goosely;
             assert.strictEqual((await t.get('/u/goosely')).status, 404);
             active.goosely = { ...active.quiet, current: 'goosely', display_name: 'Goosely' };
             assert.strictEqual((await t.get(publicApi)).status, 404, 'the new owner did not publish the old owner’s data');
             assert.strictEqual((await t.get('/api/v1/u/gooselydev/stats')).status, 200);
+            const stillOriginal = await t.get(`/people/${a}`);
+            assert.match(stillOriginal.text, /GooselyDev/);
+            assert.match(stillOriginal.text, /id="rp-u-sites"/);
+            const privateStats = await t.get(`/people/${b}`);
+            assert.strictEqual(privateStats.headers.get('cache-control'), 'private, no-store');
+            assert.doesNotMatch(privateStats.text, /id="rp-u-sites"/);
+            assert.strictEqual((await t.get('/people/usr_01J0000000000000000000000C')).status, 404);
             assert.match((await t.get('/c/gooselydev')).text, /Original recap/);
             assert.match((await t.get('/c/goosely')).text, /Replacement recap/);
             assert.strictEqual((await t.get('/api/v1/c/goosely')).json().subject_id, b);

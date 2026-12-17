@@ -285,6 +285,19 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
     async function publicFor(username) {
         if (!db || typeof network?.resolveName !== 'function') return null;
         const resolved = await network.resolveName(username);
+        return publicForResolution(resolved);
+    }
+
+    // A durable link stays subject-bound through rendering. A redirect to a mutable handle
+    // would perform a second identity lookup after the recipient followed the redirect.
+    async function publicForSubject(subject) {
+        if (!db || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject) || typeof network?.resolveSubjects !== 'function') return null;
+        const row = (await network.resolveSubjects([subject]).catch(() => null))?.[subject];
+        if (row?.subject?.id !== subject || !/^[a-z0-9_]{1,32}$/.test(row.username)) return null;
+        return publicForResolution({ subject_id: subject, current: row.username, display_name: row.display_name });
+    }
+
+    async function publicForResolution(resolved) {
         if (!resolved) return null;
         const row = await rowFor(resolved.subject_id);
         if (!row || resolved.subject_id !== row.subject) return null;
@@ -330,7 +343,7 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
         });
     }
 
-    return { compute, setPublished, publicFor, listPublished, SECTIONS, publishedOf, anyPublished };
+    return { compute, setPublished, publicFor, publicForSubject, listPublished, SECTIONS, publishedOf, anyPublished };
 }
 
 /**
