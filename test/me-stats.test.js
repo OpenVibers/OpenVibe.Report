@@ -12,7 +12,7 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const { createSsoClient } = require('openvibe-sdk/sso');
-const { boot, check, done } = require('./helpers/boot');
+const { boot, check, done, stubFetch } = require('./helpers/boot');
 
 let contracts = null;
 try {
@@ -29,8 +29,8 @@ function token(claims) {
     const sig = crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), privateKey).toString('base64url');
     return `${head}.${body}.${sig}`;
 }
-const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000', username: 'goosely', display_name: 'Goosely' });
-const quiet = token({ sub: '8', subject_id: 'usr_01JTESTQUIET00000000000000', username: 'quiet', display_name: 'Quiet' });
+const goosely = token({ sub: '7', subject_id: 'usr_01J0000000000000000000000A', username: 'goosely', display_name: 'Goosely' });
+const quiet = token({ sub: '8', subject_id: 'usr_01J0000000000000000000000B', username: 'quiet', display_name: 'Quiet' });
 
 const NOW = Date.UTC(2026, 10, 9, 12, 0, 0); // 2026-11-09, a Monday
 const viewed = [];
@@ -52,7 +52,7 @@ const analytics = {
 const aiUsage = {
     async forPerson({ subject, from, group }) {
         viewed.push({ subject, from, group });
-        if (subject.includes('QUIET')) return null;
+        if (subject === 'usr_01J0000000000000000000000B') return null;
         return {
             group, source: 'raw',
             rows: [{ key: '2026-11-08', calls: 12, cost_usd: 0.2 }, { key: '2026-11-09', calls: 9, cost_usd: 0.22 }],
@@ -70,8 +70,28 @@ const sessionReports = {
 
 (async () => {
     const sso = createSsoClient({ site: 'report', baseUrl: 'https://openvibe.report', clientId: 'report', clientSecret: 'x', networkUrl: 'https://openvibe.network', publicKey: publicKey.export({ type: 'spki', format: 'pem' }), log: { warn() {}, info() {}, log() {}, error() {} } });
+    const a = 'usr_01J0000000000000000000000A';
+    const b = 'usr_01J0000000000000000000000B';
+    const fallback = stubFetch();
+    let active = { goosely: { subject_id: a, current: 'goosely', display_name: 'Goosely' }, quiet: { subject_id: b, current: 'quiet', display_name: 'Quiet' } };
+    const fetchImpl = async (url, options) => {
+        const match = new URL(url).pathname.match(/^\/api\/v1\/users\/names\/([^/]+)$/);
+        if (!match) return fallback(url, options);
+        const value = active[decodeURIComponent(match[1]).toLowerCase()];
+        return value ? Response.json(value) : new Response(null, { status: 404 });
+    };
+    const shareNetwork = { async json({ json }) {
+        const results = {};
+        for (const id of json.subject_ids) {
+            const p = Object.values(active).find((r) => r.subject_id === id);
+            if (p) results[id] = { subject: { id }, username: p.current };
+        }
+        return { results };
+    } };
     const t = await boot({
         db: true,
+        fetchImpl,
+        shareNetwork,
         now: () => NOW,
         sso,
         analytics,
@@ -114,7 +134,7 @@ const sessionReports = {
             assert.strictEqual(body.sections.money.transactions, 2);
             assert.ok(body.sections.made.items.some((i) => i.key === 'streams' && i.count === 3));
             assert.ok(body.sections.made.items.some((i) => i.key === 'agent_reports' && i.count === 1));
-            assert.strictEqual(viewed[viewed.length - 1].subject, 'usr_01JTESTGOOSELY0000000000000', 'the session subject, not a query');
+            assert.strictEqual(viewed[viewed.length - 1].subject, 'usr_01J0000000000000000000000A', 'the session subject, not a query');
             if (contracts) {
                 const v = contracts.validate('report.me-stats@1', body);
                 assert.ok(v.valid, `report.me-stats@1: ${JSON.stringify(v.errors)}`);
@@ -136,7 +156,7 @@ const sessionReports = {
         });
 
         await check('a source that does not answer leaves its section out, never a zero', async () => {
-            const direct = await t.ctx.meStats.compute({ user: { subject_id: 'usr_01JTESTQUIET00000000000000', username: 'quiet', display_name: 'Quiet' }, token: null, days: 7 });
+            const direct = await t.ctx.meStats.compute({ user: { subject_id: 'usr_01J0000000000000000000000B', username: 'quiet', display_name: 'Quiet' }, token: null, days: 7 });
             assert.ok(!direct.sections.sites && !direct.sections.activity, 'no history: no sites and no activity');
             assert.ok(!direct.sections.ai, 'no AI meter: no AI section');
             assert.ok(direct.note && /Network|analytics/.test(direct.note), 'the note says what did not answer');
@@ -227,9 +247,27 @@ const sessionReports = {
                 json: { published: { sites: true } },
             });
             assert.strictEqual(bad.status, 422);
-            const other = await t.get('/api/v1/me/stats?subject=usr_01JTESTGOOSELY0000000000000', { headers: { cookie: `ov_token=${quiet}` } });
+            const other = await t.get('/api/v1/me/stats?subject=usr_01J0000000000000000000000A', { headers: { cookie: `ov_token=${quiet}` } });
             assert.strictEqual(other.json().person.username, 'quiet');
-            assert.strictEqual(viewed[viewed.length - 1].subject, 'usr_01JTESTQUIET00000000000000');
+            assert.strictEqual(viewed[viewed.length - 1].subject, 'usr_01J0000000000000000000000B');
+        });
+        await check('rename, aliases and reassignment never switch the account behind a published snapshot', async () => {
+            const alias = { subject_id: a, current: 'gooselydev', display_name: 'GooselyDev' };
+            active = { gooselydev: alias, goosely: alias, quiet: active.quiet };
+            const old = await t.get('/u/goosely?from=old');
+            assert.strictEqual(old.status, 302);
+            assert.strictEqual(old.headers.get('cache-control'), 'private, no-store');
+            assert.strictEqual(old.headers.get('location'), '/u/gooselydev?from=old');
+            assert.strictEqual((await t.get(publicApi)).json().person.display_name, 'GooselyDev');
+            const sitemap = await t.get('/sitemap.xml');
+            assert.match(sitemap.text, /\/u\/gooselydev</);
+            assert.doesNotMatch(sitemap.text, /\/u\/goosely</);
+            assert.strictEqual((await t.get(`/people/${a}`)).headers.get('location'), '/u/gooselydev');
+            delete active.goosely;
+            assert.strictEqual((await t.get('/u/goosely')).status, 404);
+            active.goosely = { ...active.quiet, current: 'goosely', display_name: 'Goosely' };
+            assert.strictEqual((await t.get(publicApi)).status, 404, 'the new owner did not publish the old owner’s data');
+            assert.strictEqual((await t.get('/api/v1/u/gooselydev/stats')).status, 200);
         });
     } finally {
         await t.close();

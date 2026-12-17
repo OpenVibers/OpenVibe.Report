@@ -31,7 +31,12 @@ function createAnalytics({ config = {}, store = null, network = null, billing = 
     }
 
     async function channel(name, days, opts = {}) {
-        try { return store ? await query.channelStats(store, name, days, { now, billing, ...opts }) : null; } catch (err) { warn('channel analytics', err); return null; }
+        try {
+            if (!store) return null;
+            const subject = opts.creatorSubject || (await network?.resolveName?.(name))?.subject_id;
+            if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject)) return null;
+            return await query.channelStats(store, name, days, { now, billing, ...opts, creatorSubject: subject });
+        } catch (err) { warn('channel analytics', err); return null; }
     }
 
     async function metrics(opts = {}) {

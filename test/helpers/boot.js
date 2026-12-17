@@ -191,6 +191,7 @@ async function boot(opts = {}) {
         now: opts.now,
         billing: opts.billing,
         analytics: opts.analytics,
+        network: opts.network,
         sso: opts.sso,
         shadow: opts.shadow,
         ...(opts.aiUsage ? { aiUsage: opts.aiUsage } : {}),

@@ -241,14 +241,14 @@ async function reportStats(store, days = 30, { now = () => Date.now() } = {}) {
 }
 
 /** A creator's streaming analytics from report_streams, plus Billing's revenue read (never a computed amount). */
-async function channelStats(store, channel, days = 30, { now = () => Date.now(), billing = null } = {}) {
+async function channelStats(store, channel, days = 30, { now = () => Date.now(), billing = null, creatorSubject = null } = {}) {
     if (!store || !store.db) return null;
     const d = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
     const nowMs = now();
     const since = new Date(nowMs - d * DAY).toISOString();
-    const rows = await store.db.many(`SELECT * FROM report_streams WHERE (lower(channel) = lower($1) OR creator_subject = $2) AND started_at >= $3 ORDER BY started_at DESC`, [String(channel || ''), String(channel || ''), since]);
-    let creator = null;
-    for (const r of rows) if (r.creator_subject) { creator = r.creator_subject; break; }
+    if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(creatorSubject)) return null;
+    const creator = creatorSubject;
+    const rows = await store.db.many('SELECT * FROM report_streams WHERE creator_subject = $1 AND started_at >= $2 ORDER BY started_at DESC', [creator, since]);
     const revenue = creator && billing && typeof billing.revenue === 'function'
         ? await billing.revenue({ subject: creator, days: d, now: nowMs }).catch(() => null)
         : null;
@@ -283,7 +283,7 @@ async function channelStats(store, channel, days = 30, { now = () => Date.now(),
         for (const k of ['peak_viewers', 'avg_viewers', 'unique_chatters', 'messages', 'watch_minutes']) if (r[k] != null) out[k] = Number(r[k]);
         return out;
     });
-    return { creator, channel: rows[0] ? rows[0].channel : String(channel), days: d, full: true, totals, daily, streams, revenue };
+    return { creator, channel: String(channel), days: d, full: true, totals, daily, streams, revenue };
 }
 
 /** The flat report.metric@1 view: one row per number, with its day or window. */

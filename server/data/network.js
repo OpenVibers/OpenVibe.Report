@@ -17,7 +17,7 @@ const SERVE_STALE_MS = 30 * 60_000;
 /**
  * opts: config ({ networkUrl }), fetchImpl, log, now, timeoutMs, cacheMax
  */
-function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), timeoutMs = TIMEOUT_MS, cacheMax = 1000 } = {}) {
+function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = console, now = () => Date.now(), timeoutMs = TIMEOUT_MS, cacheMax = 1000, internalIdentity = null } = {}) {
     const baseUrl = trim(config.networkUrl || config.networkInternalUrl || 'http://127.0.0.1:4000');
     const cache = createCache({ max: cacheMax, now });
 
@@ -74,7 +74,24 @@ function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         return { items: data.items, next_cursor: data.next_cursor || null };
     }
 
-    return { stats, history, feed, cache, baseUrl, ttlMs: STATS_TTL_MS };
+    async function resolveName(username) {
+        if (typeof username !== 'string' || !/^[A-Za-z0-9_]{1,32}$/.test(username)) return null;
+        const row = await requestJson(`${baseUrl}/api/v1/users/names/${encodeURIComponent(username)}`, {
+            fetchImpl, log, timeoutMs: Math.min(timeoutMs, 2000), label: 'network username', headers: { 'Cache-Control': 'no-cache' },
+        });
+        if (!row || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(row.subject_id) || !/^[a-z0-9_]{1,32}$/.test(row.current)) return null;
+        return row;
+    }
+
+    let identity = internalIdentity;
+    async function resolveSubjects(subjects) {
+        if (!identity) identity = require('./network-json').client();
+        return (await identity.json({
+            method: 'POST', path: '/internal/identity/resolve-batch', json: { subject_ids: subjects },
+        })).results || {};
+    }
+
+    return { stats, history, feed, resolveName, resolveSubjects, cache, baseUrl, ttlMs: STATS_TTL_MS };
 }
 
 module.exports = { createNetworkClient, STATS_TTL_MS };

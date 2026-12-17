@@ -122,7 +122,7 @@ function createPageRoutes(ctx) {
         res.status(status).set('Cache-Control', cacheControl).type('html').send(html);
     }
     function notFound(req, res) {
-        return send(req, res, views.notFound(), 404);
+        return send(req, res, views.notFound(), 404, res.get('Cache-Control') || CACHE);
     }
 
     r.get('/', async (req, res) => send(req, res, (await publicPages.home()).html));
@@ -304,13 +304,26 @@ function createPageRoutes(ctx) {
         return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention }), 200, 'private, no-store');
     });
 
+    r.get('/people/:subject', async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const subject = req.params.subject;
+        if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject)) return notFound(req, res);
+        const out = await ctx.network?.resolveSubjects?.([subject]).catch(() => null);
+        const row = out?.[subject];
+        if (row?.subject?.id !== subject || !/^[a-z0-9_]{1,32}$/.test(row.username)) return notFound(req, res);
+        return res.redirect(302, `/u/${encodeURIComponent(row.username)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+    });
+
     r.get('/u/:username', async (req, res) => {
         const { username } = req.params;
         if (!isUsername(username)) return notFound(req, res);
+        res.set('Cache-Control', 'private, no-store');
         const doc = ctx.meStats ? await ctx.meStats.publicFor(username) : null;
         if (!doc) return notFound(req, res);
+        const current = doc.person.username;
+        if (current !== username) return res.redirect(302, `/u/${encodeURIComponent(current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
         const published = ctx.meStats.anyPublished(doc.published);
-        return send(req, res, published ? views.publicStats({ doc }) : views.publicStatsPrivate({ doc }), 200, published ? CACHE : 'private, no-store');
+        return send(req, res, published ? views.publicStats({ doc }) : views.publicStatsPrivate({ doc }), 200, 'private, no-store');
     });
 
     // A person's own numbers (plan L41 R1). Signed out: what it is and a sign-in. Signed in: their channel's streams and
@@ -323,7 +336,7 @@ function createPageRoutes(ctx) {
         const subject = typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
         const from = new Date((ctx.now ? ctx.now() : Date.now()) - (days - 1) * 86400000).toISOString().slice(0, 10);
         const [stats, recaps, speaker, ai, reports] = await Promise.all([
-            ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days).catch(() => null) : null,
+            ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(live.speaker(user.username)).catch(() => null),
             subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : null,

@@ -515,6 +515,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     // A person's published numbers. Only the sections they published are here; a person who has published nothing is
     // a 404 to a stranger, exactly as if they had never made a page. The answer is the owner's last snapshot.
     r.get('/u/:name/stats', async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
         const name = String(req.params.name || '');
         if (!isUsername(name)) return notFound(req, res, 'report.person_stats_not_found', 'No such person.');
         if (!meStats) return problem(req, res, 503, 'report.no_me_stats', 'Public numbers are not available in this process.');
