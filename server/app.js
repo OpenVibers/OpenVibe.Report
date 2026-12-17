@@ -371,12 +371,34 @@ async function createApp(opts = {}) {
 
     // ── Crawl artifacts, then the pages ─────────────────────
     app.use(createDiscoveryRoutes(ctx));
-    // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json and each twinned page's Markdown twin. It
-    // mounts after the page routes, which keep their own cache policy and answer the HTML (with the discovery links),
-    // and before the 404, so an unknown twin is still a 404. A .md path skips the page routes (http/pages.js).
+    // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json and each twinned page's Markdown twin.
     const publicPages = createPublicPages(ctx);
+    // /rundown is The Rundown (canonical OpenVibe.Live): keep its twin's Live canonical even though the agent layer
+    // now mounts ahead of the HTML routes for Accept negotiation (#2350).
+    app.get('/rundown.md', async (_req, res, next) => {
+        try {
+            const page = await publicPages.rundown();
+            if (!page || !page.html) return next();
+            const body = require('openvibe-shared/agent-layer').markdownTwin({ html: page.html, canonical: 'https://openvibe.live/rundown' });
+            res.set('Content-Type', 'text/markdown; charset=utf-8').set('Cache-Control', PAGE_CACHE).send(body);
+        } catch (err) { next(err); }
+    });
     app.use(require('./http/arena').createArenaRoutes(ctx));
     app.use(createPageRoutes({ ...ctx, publicPages }));
+    // The agent layer answers only twin requests; the page routes skip their HTML for Accept: text/markdown, so
+    // ordinary HTML keeps the page cache (120 s), not the agent layer's 300 (#2350 review). Enforce 120 if any
+    // HTML reaches the layer anyway.
+    app.use((req, res, next) => {
+        const setHeader = res.setHeader.bind(res);
+        res.setHeader = (name, value) => {
+            if (String(name).toLowerCase() === 'cache-control' && /max-age=300/.test(String(value))
+                && !req.path.endsWith('.md') && req.accepts(['html', 'text/markdown']) !== 'text/markdown') {
+                return setHeader(name, PAGE_CACHE);
+            }
+            return setHeader(name, value);
+        };
+        next();
+    });
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
         render: require('./agent-pages').createAgentPages({ publicPages }).renderPublicPage,

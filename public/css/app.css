@@ -72,6 +72,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 
 /* Tiles: one number each, with its window. */
 .rp-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 44%), 1fr)); gap: 12px; margin-top: 22px; }
+@media (min-width: 520px) and (max-width: 1120px) { .rp-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .rp-tile { position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 104px; padding: 14px 16px; border-radius: 16px; background: linear-gradient(160deg, color-mix(in srgb, var(--room-accent) 10%, transparent), transparent 70%), var(--bg-card, #0f1729); border: 1px solid var(--border, #1f2d47); min-width: 0; overflow: hidden; }
 .rp-tile-l { font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted, #7386a3); }
 .rp-tile-v { font-size: 1.8rem; font-weight: 850; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }

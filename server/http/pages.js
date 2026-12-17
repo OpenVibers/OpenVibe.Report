@@ -119,7 +119,8 @@ function createPageRoutes(ctx) {
         res.set('Content-Type', 'text/markdown; charset=utf-8').set('Cache-Control', CACHE).send(body);
     });
     // A path ending in .md is a Markdown twin (server/agent-pages.js), never a page parameter.
-    r.use((req, res, next) => (req.path.endsWith('.md') ? next('router') : next()));
+    // Twins (.md, or Accept: text/markdown) belong to the agent layer mounted after this router.
+    r.use((req, res, next) => (req.path.endsWith('.md') || (req.method === 'GET' && req.accepts(['html', 'text/markdown']) === 'text/markdown') ? next('router') : next()));
 
     function send(req, res, html, status = 200, cacheControl = CACHE) {
         // A page with a Markdown twin names it, as the agent layer's own responses do (openvibe-shared/agent-layer).

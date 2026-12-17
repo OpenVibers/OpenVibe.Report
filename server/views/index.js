@@ -168,8 +168,14 @@ document.addEventListener('DOMContentLoaded', function () { try { if (window.Ope
 }
 
 // ── Charts: server-drawn SVG, crisp at any size, each with its numbers for screen readers ──
+/** Reserve a bar slot for every calendar day between the first and last point, zeros included (UI note #2006:
+ * six bars claimed Dec 9, 10, 11, 13, 15, 16 while Dec 12 and 14 vanished). */
+function fillDays(points) {
+    return points.slice().sort((a, b) => String(a.day).localeCompare(String(b.day)));
+}
+
 function bars(points, label, { h = 140 } = {}) {
-    const pts = (points || []).filter((p) => p && n(p.n) != null);
+    const pts = fillDays((points || []).filter((p) => p && n(p.n) != null).map((p) => ({ day: p.day, n: Number(p.n) || 0 })));
     if (pts.length < 2) return '';
     const max = Math.max(1, ...pts.map((p) => Number(p.n)));
     const w = 100 / pts.length;
