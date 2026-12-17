@@ -110,8 +110,9 @@ async function createApp(opts = {}) {
     const shadow = opts.shadow || (store ? createShadow({ store, network, now, log }) : null);
     // IndexNow: the key file and one ping when a public report is published (unset INDEXNOW_KEY = off).
     const indexnow = opts.indexnow || require('./indexnow').createReportIndexNow({ config, fetch: opts.indexnowFetch || null, log });
+    const announceReport = (id) => indexnow.publish('/s/' + encodeURIComponent(id), () => sharing.isPublicReport(id));
     // The report of every agent session (Agent Streams S3): one table, one route, one page.
-    const sessionReports = opts.sessionReports || (store ? createSessionReports({ store, config, log, onPublic: (id) => indexnow.publish('/s/' + encodeURIComponent(id)) }) : null);
+    const sessionReports = opts.sessionReports || (store ? createSessionReports({ store, config, log, onPublic: announceReport }) : null);
     // A person's own numbers (the owner, 2026-11-09): the five sections and the per-section publish switches. The
     // snapshot is stored here; the public page reads only what the person published. With no store, /me computes but
     // nothing can be published.
@@ -121,7 +122,7 @@ async function createApp(opts = {}) {
     // The sharing system (openvibe-sdk/share, share.v1): a report's four audiences live in its share row, the owner's
     // Share sheet changes it, and every read path asks canView (server/sharing.js). Built before the session-report
     // writer, so the first write registers its row.
-    if (store) sharing.init({ store, network: opts.shareNetwork || null, events: opts.shareEvents || null, notify: opts.shareNotify || null, onPublic: (id) => indexnow.publish('/s/' + encodeURIComponent(id)) });
+    if (store) sharing.init({ store, network: opts.shareNetwork || null, events: opts.shareEvents || null, notify: opts.shareNotify || null, onPublic: announceReport });
     // The Rundown topic pages in OpenVibe.Search (started by server/index.js, never under REPORT_DRILL).
     const searchIndex = opts.searchIndex || (store ? createSearchIndex({ config, store, live, sessionReports, log }) : null);
     if (searchIndex) require('./search-index').setInstance(searchIndex);

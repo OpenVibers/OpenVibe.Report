@@ -45,7 +45,7 @@ function report(over = {}) {
             const pub = await t.get('/internal/session-reports', { method: 'POST', json: report(), headers: { authorization: 'Bearer good' } });
             assert.strictEqual(pub.status, 201, pub.text);
             const pubId = pub.json().id;
-            const flushed = await t.ctx.indexnow.client.flush();
+            const flushed = await t.ctx.indexnow.flush();
             assert.deepStrictEqual(flushed, { sent: 1, status: 200 });
             assert.strictEqual(calls.length, 1);
             assert.strictEqual(calls[0].method, 'POST');
@@ -59,14 +59,34 @@ function report(over = {}) {
             assert.strictEqual(priv.status, 201);
             const link = await t.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'Link', ref: 'tsk_indexnow_link' }, visibility: 'unlisted' }), headers: { authorization: 'Bearer good' } });
             assert.strictEqual(link.status, 201);
-            assert.deepStrictEqual(await t.ctx.indexnow.client.flush(), { sent: 0, status: 0, skipped: 'empty' });
+            assert.deepStrictEqual(await t.ctx.indexnow.flush(), { sent: 0, status: 0, skipped: 'empty' });
             assert.strictEqual(calls.length, 1, 'nonpublic reports are never pinged');
 
             const again = await t.get('/internal/session-reports', { method: 'POST', json: report(), headers: { authorization: 'Bearer good' } });
             assert.strictEqual(again.status, 200);
             assert.strictEqual(again.json().created, false);
-            await t.ctx.indexnow.client.flush();
+            await t.ctx.indexnow.flush();
             assert.strictEqual(calls.length, 1, 'an idempotent repeat does not ping again');
+        });
+
+        await check('a rolled-back publish queues nothing and a revoked report is rechecked at dispatch', async () => {
+            const before = calls.length;
+            let failed = false;
+            try {
+                await t.ctx.store.db.tx(async () => {
+                    await t.ctx.sessionReports.write(report({ task: { title: 'Rolled back', ref: 'tsk_indexnow_rollback' }, visibility: 'public' }));
+                    throw new Error('rollback');
+                });
+            } catch { failed = true; }
+            assert.strictEqual(failed, true);
+            assert.deepStrictEqual(await t.ctx.indexnow.flush(), { sent: 0, status: 0, skipped: 'empty' });
+            assert.strictEqual(calls.length, before, 'rolled-back publish never queues');
+
+            const pub2 = await t.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'Made private before send', ref: 'tsk_indexnow_revoke' } }), headers: { authorization: 'Bearer good' } });
+            assert.strictEqual(pub2.status, 201);
+            await t.ctx.store.db.prepare("UPDATE shares SET audience = 'private' WHERE service = 'report' AND kind = 'session-report' AND resource_id = ?").run(pub2.json().id);
+            assert.deepStrictEqual(await t.ctx.indexnow.flush(), { sent: 0, status: 0, skipped: 'not-public' });
+            assert.strictEqual(calls.length, before, 'public-to-private before dispatch sends nothing');
         });
     } finally { await t.close(); }
 
@@ -77,10 +97,22 @@ function report(over = {}) {
             assert.strictEqual((await off.get(`/${KEY}.txt`)).status, 404);
             const pub = await off.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'No key', ref: 'tsk_indexnow_off' } }), headers: { authorization: 'Bearer good' } });
             assert.strictEqual(pub.status, 201);
-            assert.deepStrictEqual(await off.ctx.indexnow.client.flush(), { sent: 0, status: 0, skipped: 'empty' });
+            assert.deepStrictEqual(await off.ctx.indexnow.flush(), { sent: 0, status: 0, skipped: 'empty' });
             assert.strictEqual(offCalls.length, 0);
             assert.strictEqual(off.ctx.indexnow.enabled, false);
         });
     } finally { await off.close(); }
+
+    const drillCalls = [];
+    const drilled = await boot({ db: true, verifyServiceToken, env: { INDEXNOW_KEY: KEY, REPORT_DRILL: '1' }, indexnowFetch: async (url, init) => { drillCalls.push(url); return { status: 200, headers: { get: () => null } }; } });
+    try {
+        await check('Report drill mode sends no IndexNow pings even with a key and fetch', async () => {
+            assert.strictEqual(drilled.ctx.indexnow.enabled, false);
+            const pub = await drilled.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'Drilled', ref: 'tsk_indexnow_drill' } }), headers: { authorization: 'Bearer good' } });
+            assert.strictEqual(pub.status, 201);
+            assert.deepStrictEqual(await drilled.ctx.indexnow.flush(), { sent: 0, status: 0, skipped: 'empty' });
+            assert.strictEqual(drillCalls.length, 0);
+        });
+    } finally { await drilled.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
