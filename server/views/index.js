@@ -52,7 +52,7 @@ function datasets({ dataset, days = 30 } = {}) {
 <nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>
 <section aria-labelledby="rp-ds-dl-h"><h2 id="rp-ds-dl-h">Download the dataset</h2>
 <p class="rp-fine">${esc(String(days))} days${d.updated ? ` · read ${esc(dayTime(d.updated))}` : ''} · ${rows.length} ${rows.length === 1 ? 'day' : 'days'}. Free to reuse with credit to OpenVibe; the license is <a href="${esc(d.license)}">${esc(d.license_name || 'CC BY 4.0')}</a>.</p>
-<p><a class="rp-btn" href="/datasets/network-daily.json?days=${esc(String(days))}" download>Download JSON</a> <a class="rp-btn is-quiet" href="/datasets/network-daily.csv?days=${esc(String(days))}" download>Download CSV</a></p></section>
+<p><a class="rp-btn" href="/datasets/network-daily.json?days=${esc(String(days))}" download>Download JSON</a> <a class="rp-btn is-quiet" href="/datasets/network-daily.csv?days=${esc(String(days))}" download>Download CSV</a> ${shareButton(`OpenVibe daily numbers, ${days} days`, "OpenVibe daily numbers: page views across every OpenVibe site and new accounts per day, as open JSON or CSV under CC BY 4.0.")}</p></section>
 <section aria-labelledby="rp-ds-t-h"><h2 id="rp-ds-t-h">Daily numbers (${esc(String(days))} days)</h2>
 ${rows.length ? `<div class="rp-table is-3" role="table" aria-label="OpenVibe daily numbers"><div class="rp-tr rp-th" role="row"><span role="columnheader">Date</span><span role="columnheader">Page views</span><span role="columnheader">New accounts</span></div>${tableRows}</div>` : '<p class="rp-fine">No daily series yet for this window.</p>'}
 <p class="rp-fine">The same numbers are on <a href="/stats?days=${esc(String(days))}">Every OpenVibe site's numbers</a> and at <a href="/api/v1/stats?days=${esc(String(days))}"><code>/api/v1/stats</code></a>. Blank rows mean the source gave no number for that day, never zero.</p></section>
@@ -111,6 +111,7 @@ ${topicsHTML}
     });
 }
 const NETWORK = 'https://openvibe.network';
+const FRONT_DOOR = 'https://openvibe.network/agents';
 const LIVE = 'https://openvibe.live';
 const BENCH = 'https://openvibe.compare';
 const ROOM = rooms.get('report');
@@ -121,6 +122,32 @@ let BASE = 'https://openvibe.report';
 function setRelease(id) { if (id) RELEASE = String(id); }
 function configure({ baseUrl } = {}) { if (baseUrl) BASE = String(baseUrl).replace(/\/+$/, ''); }
 const canon = (path) => `${BASE}${path}`;
+
+/** A page's answer plus the network front door, for the shared Share sheet's data-text. */
+function shareAnswer(answer) {
+    return `${String(answer || '').replace(/\s+/g, ' ').trim()} More on OpenVibe and its agents: ${FRONT_DOOR}`;
+}
+function shareButton(title, answer) {
+    return `<button type="button" class="rp-btn is-quiet" data-ov-share-sheet data-title="${esc(title)}" data-text="${esc(shareAnswer(answer))}">Share</button>`;
+}
+
+/** The public figures on the stats page, one clean share line; numbers the source did not give are left out. */
+function statsShareAnswer(d, days) {
+    const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
+    const windowDays = d.window_days || days;
+    const parts = [];
+    if (n(T.pageviews) != null) parts.push(`${exact(T.pageviews)} page views in ${windowDays} days`);
+    if (A && n(A.total) != null) parts.push(`${exact(A.total)} accounts`);
+    else if (n(T.accounts) != null) parts.push(`${exact(T.accounts)} accounts`);
+    if (T.services && n(T.services.up) != null && n(T.services.checked) != null) parts.push(`${exact(T.services.up)} of ${exact(T.services.checked)} services up`);
+    if (n(T.requests_24h) != null) parts.push(`${exact(T.requests_24h)} requests in 24 hours`);
+    if (L && n(L.live_now) != null) parts.push(`${exact(L.live_now)} live now${n(L.watching) != null ? ` (${exact(L.watching)} watching)` : ''}`);
+    if (C && n(C.earned) != null) parts.push(`${exact(C.earned)} OpenCoins earned`);
+    return `Every OpenVibe site's numbers over ${windowDays} days${parts.length ? ': ' + parts.join(', ') : ''}.`;
+}
+
+// A share line for a session report that is not public must never carry its restricted summary.
+const NEUTRAL_SESSION_SHARE = 'An OpenVibe agent session report: what was asked, what came out and the proof.';
 
 // Prompt cards (plan-seo §6): a plain question about the page, opened in the reader's own assistant with the
 // canonical page link so the answer can cite the dated numbers. Nothing is sent to OpenVibe.
@@ -546,7 +573,7 @@ function stats({ stats: d, days = 30, views: v = null, chatViews = null, speed =
         + `<span role="cell" data-l="Requests, 24 h">${s.traffic_24h && s.traffic_24h.requests != null ? fmt(s.traffic_24h.requests) : '—'}</span>`
         + `<span role="cell" data-l="95% answered in">${s.traffic_24h && s.traffic_24h.p95_ms != null ? `${exact(s.traffic_24h.p95_ms)} ms` : '—'}</span></div>`).join('');
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Every OpenVibe site's numbers</h1>
-<p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>
+<p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p>${shareButton(`Every OpenVibe site's numbers, ${days} days`, statsShareAnswer(d, days))}</p></header>
 <section class="rp-tiles" aria-label="Across the network">
 ${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), pct(T.change_pct), spark(d.pageviews_daily))}
 ${A ? tile('Accounts', exact(A.total), A.new != null ? `+${exact(A.new)} in ${d.window_days || days} days ${pct(change(A.new, A.prev))}` : '') : ''}
@@ -719,7 +746,9 @@ function sessionReport({ report: rep, signedIn = false, isOwner = false, audienc
     }
     // The one sheet (openvibe-shared/ov-share.js, loaded on the first press). For the owner, "Who can open it" is the
     // access part, which calls the SDK's router at /api/v1/session-report/<id>/share; everyone else just sends the link.
+    const shareText = audience === 'public' ? (rep.summary || rep.task.title || '') : NEUTRAL_SESSION_SHARE;
     const shareButton = '<button type="button" class="rp-btn" data-ov-share-sheet data-title="' + esc(rep.task.title) + '"'
+        + ' data-text="' + esc(shareAnswer(shareText)) + '"'
         + (isOwner ? ' data-kind="session-report" data-id="' + esc(rep.id) + '"'
             : ' data-url="' + esc(canon('/s/' + rep.id)) + '"') + '>Share</button>';
     body += '<section aria-labelledby="rp-ac-h"><h2 id="rp-ac-h">What to do</h2><p class="rp-act">'
