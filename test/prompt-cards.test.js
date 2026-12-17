@@ -3,6 +3,8 @@
 // Prompt cards (Task AJ follow-on, plan-seo §6): the home, /stats and /datasets offer plain questions with
 // deep links to the reader's own assistant, each carrying the canonical page URL and nothing sent to OpenVibe.
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { boot, check, done } = require('./helpers/boot');
 
 const ASSISTANTS = [
@@ -41,6 +43,11 @@ const ASSISTANTS = [
                 }
             });
         }
+        await check('home CSS stays inside its budget after the prompt cards', () => {
+            const bytes = fs.statSync(path.join(__dirname, '..', 'public', 'css', 'app.css')).size;
+            assert.ok(bytes > 60_000, `the home stylesheet is present (${bytes} B)`);
+            assert.ok(bytes <= 64 * 1024, `home CSS ${bytes} B is within the 64 KiB budget (65,536 B)`);
+        });
         await check('prompt links are escaped attributes and no user/query input reaches them', async () => {
             const r = await t.get('/stats?days=7%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E');
             assert.strictEqual(r.status, 200);
