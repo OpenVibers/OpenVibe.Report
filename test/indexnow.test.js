@@ -1,10 +1,39 @@
 'use strict';
 // Task AQ: IndexNow key file and pings when a new public report is published.
 const assert = require('assert');
+const crypto = require('crypto');
+const { createSsoClient } = require('openvibe-sdk/sso');
 const { boot, check, done } = require('./helpers/boot');
 
 const KEY = ['abcdef01', '23456789'].join('');
 const OWNER = 'usr_01JAN2C3D4E5F6G7H8J9K0MNPS';
+const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+function token(claims) {
+    const head = b64({ alg: 'RS256', typ: 'JWT', kid: 'test' });
+    const at = Math.floor(Date.now() / 1000);
+    const body = b64({ iss: 'https://openvibe.network', aud: ['openvibe.network'], iat: at, exp: at + 600, ...claims });
+    const sig = crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), privateKey).toString('base64url');
+    return `${head}.${body}.${sig}`;
+}
+const asOwner = token({ sub: '7', subject_id: OWNER, username: 'goosely', display_name: 'goosely' });
+const cookie = (t) => ({ cookie: `ov_token=${t}` });
+const shareNetwork = {
+    async json({ path: p, query, json }) {
+        if (p === '/internal/identity/resolve') {
+            const found = String((query && query.username) || '').toLowerCase() === 'goosely'
+                ? { subject: { type: 'user', id: OWNER }, username: 'goosely', display_name: 'goosely', banned: false, deleted: false } : null;
+            if (!found) throw Object.assign(new Error('not found'), { status: 404 });
+            return found;
+        }
+        if (p === '/internal/identity/resolve-batch') {
+            const results = {};
+            for (const id of (json && json.subject_ids) || []) results[id] = id === OWNER ? { subject: { type: 'user', id: OWNER }, username: 'goosely', display_name: 'goosely', banned: false, deleted: false } : null;
+            return { results };
+        }
+        throw Object.assign(new Error('no such route ' + p), { status: 404 });
+    },
+};
 function report(over = {}) {
     return {
         owner: OWNER,
@@ -30,7 +59,17 @@ function report(over = {}) {
         calls.push({ url, method: init.method, body: JSON.parse(init.body) });
         return { status: 200, headers: { get: () => null } };
     };
-    const t = await boot({ db: true, verifyServiceToken, now: () => Date.parse('2026-12-17T10:00:00Z'), env: { INDEXNOW_KEY: KEY }, indexnowFetch });
+    const sso = createSsoClient({
+        site: 'report', baseUrl: 'https://openvibe.report', clientId: 'report', clientSecret: 'x',
+        networkUrl: 'https://openvibe.network', publicKey: publicKey.export({ type: 'spki', format: 'pem' }),
+        log: { warn() {}, info() {}, log() {}, error() {} },
+    });
+    const t = await boot({ db: true, sso, verifyServiceToken, shareNetwork, now: () => Date.parse('2026-12-17T10:00:00Z'), env: { INDEXNOW_KEY: KEY }, indexnowFetch });
+    const setShare = async (id, input) => {
+        const r = await t.get(`/api/v1/session-report/${id}/share`, { method: 'PUT', json: input, headers: { ...cookie(asOwner), 'x-requested-with': 'ov-share' } });
+        assert.strictEqual(r.status, 200, r.text.slice(0, 300));
+        return r.json();
+    };
     try {
         await check('key file is served at /<INDEXNOW_KEY>.txt', async () => {
             const r = await t.get(`/${KEY}.txt`);
@@ -67,6 +106,31 @@ function report(over = {}) {
             assert.strictEqual(again.json().created, false);
             await t.ctx.indexnow.flush();
             assert.strictEqual(calls.length, 1, 'an idempotent repeat does not ping again');
+        });
+
+        await check('the authenticated share route publishes and revokes through the after-commit hook', async () => {
+            const before = calls.length;
+            const priv = await t.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'Shared by owner', ref: 'tsk_indexnow_share_pub' }, visibility: 'private' }), headers: { authorization: 'Bearer good' } });
+            assert.strictEqual(priv.status, 201);
+            const privId = priv.json().id;
+            assert.deepStrictEqual(await t.ctx.indexnow.flush(), { sent: 0, status: 0, skipped: 'empty' }, 'private write does not ping');
+
+            const opened = await setShare(privId, { audience: 'public' });
+            assert.strictEqual(opened.audience, 'public');
+            const sent = await t.ctx.indexnow.flush();
+            assert.deepStrictEqual(sent, { sent: 1, status: 200 });
+            assert.strictEqual(calls.length, before + 1, 'share route public publish queues exactly one ping');
+            assert.deepStrictEqual(calls.at(-1).body.urlList, [`https://openvibe.report/s/${privId}`]);
+
+            const priv2 = await t.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'Revoked by owner', ref: 'tsk_indexnow_share_revoke' }, visibility: 'private' }), headers: { authorization: 'Bearer good' } });
+            assert.strictEqual(priv2.status, 201);
+            const priv2Id = priv2.json().id;
+            const opened2 = await setShare(priv2Id, { audience: 'public' });
+            assert.strictEqual(opened2.audience, 'public');
+            const revoked = await setShare(priv2Id, { audience: 'private' });
+            assert.strictEqual(revoked.audience, 'private');
+            assert.deepStrictEqual(await t.ctx.indexnow.flush(), { sent: 0, status: 0, skipped: 'not-public' });
+            assert.strictEqual(calls.length, before + 1, 'revoke through the share route before flush sends no ping');
         });
 
         await check('a rolled-back publish queues nothing and a revoked report is rechecked at dispatch', async () => {
