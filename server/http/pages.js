@@ -32,13 +32,14 @@ const { twinPath } = require('../agent-pages');
 const designViews = require('../views/design');
 const designHealth = require('../data/design-health');
 const sharing = require('../sharing');
+const datasetsLib = require('../datasets');
 
 const CACHE = 'public, max-age=120';
 /** Where the AI model comparison lives since 2026-11-13. */
 const COMPARE = 'https://openvibe.compare';
 
 /** The pages the agent layer twins: their data, then the view. Each returns { html } or null (nothing to show). */
-function createPublicPages({ sessionReports, network, live, bench, aiCatalogue = null, analytics = null, viewsData = null, store = null }) {
+function createPublicPages({ config, sessionReports, network, live, bench, aiCatalogue = null, analytics = null, viewsData = null, store = null }) {
     const numbers = (days) => (analytics ? analytics.stats(days) : network.stats(days));
 
     async function home() {
@@ -62,6 +63,14 @@ function createPublicPages({ sessionReports, network, live, bench, aiCatalogue =
         return data ? { html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay }) } : null;
     }
 
+    async function datasets(days) {
+        const data = await numbers(days);
+        if (!data) return null;
+        const windowDays = normaliseDays(days);
+        const dataset = datasetsLib.networkDaily(data, { days: windowDays, base: config && config.baseUrl });
+        return { html: views.datasets({ dataset, days: windowDays }) };
+    }
+
     function developers() {
         return { html: views.developers() };
     }
@@ -82,7 +91,7 @@ function createPublicPages({ sessionReports, network, live, bench, aiCatalogue =
         return { html: trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, datasets, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -109,6 +118,25 @@ function createPageRoutes(ctx) {
     const { live, bench, sessionReports, viewsData } = ctx;
     const r = express.Router();
     const publicPages = ctx.publicPages || createPublicPages(ctx);
+    const numbers = (days) => (ctx.analytics ? ctx.analytics.stats(days) : ctx.network.stats(days));
+    const datasetFor = async (req) => {
+        const days = normaliseDays(req.query.days);
+        const stats = await numbers(days);
+        return stats ? datasetsLib.networkDaily(stats, { days, base: String(ctx.config.baseUrl).replace(/\/+$/, '') }) : null;
+    };
+    // Open data downloads: the daily numbers as JSON and CSV under CC BY 4.0. Nothing private or per-person is in them.
+    r.get('/datasets/network-daily.json', async (req, res) => {
+        const ds = await datasetFor(req);
+        if (!ds) return contracts.http.sendProblem(res, 404, 'report.stats_not_found', { detail: 'The open numbers did not answer for this window.', ctx: req.ov });
+        return res.status(200).set('Cache-Control', CACHE).set('Content-Disposition', `attachment; filename="openvibe-network-daily-${ds.window_days}d.json"`)
+            .type('application/json; charset=utf-8').send(JSON.stringify(ds, null, 2) + '\n');
+    });
+    r.get('/datasets/network-daily.csv', async (req, res) => {
+        const ds = await datasetFor(req);
+        if (!ds) return res.status(404).type('text/plain; charset=utf-8').send('The open numbers did not answer for this window.');
+        return res.status(200).set('Cache-Control', CACHE).set('Content-Disposition', `attachment; filename="openvibe-network-daily-${ds.window_days}d.csv"`)
+            .type('text/csv; charset=utf-8').send(datasetsLib.toCsv(ds));
+    });
     // The Rundown's pages canonicalise to OpenVibe.Live, and so does its Markdown twin: the generic agent layer
     // (server/agent-pages.js) would sign the twin with this site's own address. Answer it here instead, before the
     // .md hand-off, with Live's canonical.
@@ -178,6 +206,12 @@ function createPageRoutes(ctx) {
 
     r.get('/stats', async (req, res) => {
         const page = await publicPages.stats(normaliseDays(req.query.days));
+        if (!page) return notFound(req, res);
+        return send(req, res, page.html);
+    });
+
+    r.get('/datasets', async (req, res) => {
+        const page = await publicPages.datasets(normaliseDays(req.query.days));
         if (!page) return notFound(req, res);
         return send(req, res, page.html);
     });

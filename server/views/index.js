@@ -20,6 +20,7 @@ const clip = (s, n = 40) => { const x = String(s == null ? '' : s); return x.len
 const sc = require('openvibe-shared/showcase');
 const rooms = require('openvibe-shared/rooms');
 const { asset } = require('../assets');
+const datasetsLib = require('../datasets');
 
 const NAME = 'OpenVibe.Report';
 
@@ -30,14 +31,35 @@ function networkDataset() {
         name: 'Every number on OpenVibe',
         url: 'https://openvibe.report/stats',
         description: 'Page views, visitors, live streams, chat, OpenCoins and service speed across every OpenVibe site, counted by the sites themselves and published as open JSON.',
+        license: datasetsLib.LICENSE,
         creator: 'OpenVibe',
         keywords: ['OpenVibe', 'web analytics', 'live streaming', 'page views', 'service status', 'open data'],
         distribution: [
             { '@type': 'DataDownload', name: 'Network numbers', contentUrl: 'https://openvibe.report/api/v1/stats', encodingFormat: 'application/json' },
+            { '@type': 'DataDownload', name: 'Network daily numbers (JSON)', contentUrl: 'https://openvibe.report/datasets/network-daily.json', encodingFormat: 'application/json' },
+            { '@type': 'DataDownload', name: 'Network daily numbers (CSV)', contentUrl: 'https://openvibe.report/datasets/network-daily.csv', encodingFormat: 'text/csv' },
             { '@type': 'DataDownload', name: 'AI results and cost per task', contentUrl: 'https://openvibe.report/api/v1/ai/results', encodingFormat: 'application/json' },
             { '@type': 'DataDownload', name: 'The Rundown topics', contentUrl: 'https://openvibe.report/api/v1/rundown/topics', encodingFormat: 'application/json' },
         ],
     });
+}
+
+/** The open dataset page: daily numbers with JSON and CSV downloads under CC BY 4.0. */
+function datasets({ dataset, days = 30 } = {}) {
+    const d = dataset || { name: datasetsLib.NAME, description: datasetsLib.DESCRIPTION, license: datasetsLib.LICENSE, license_name: datasetsLib.LICENSE_NAME, window_days: days, rows: [] };
+    const tabs = [7, 30, 90].map((x) => `<a href="/datasets?days=${x}"${Number(days) === x ? ' aria-current="page"' : ''}>${x} days</a>`).join('');
+    const rows = Array.isArray(d.rows) ? d.rows : [];
+    const tableRows = rows.map((r) => `<div class="rp-tr" role="row"><span role="cell">${esc(r.date)}</span><span role="cell" data-l="Page views">${r.page_views == null ? '—' : exact(r.page_views)}</span><span role="cell" data-l="New accounts">${r.new_accounts == null ? '—' : exact(r.new_accounts)}</span></div>`).join('');
+    const body = `<header class="rp-page-h"><p class="rp-kicker">Open data</p><h1>OpenVibe's daily numbers, free to reuse</h1>
+<p class="rp-lede">Page views across every OpenVibe site and new accounts per day, as OpenVibe.Network publishes them. Download the table as JSON or CSV under <a href="${esc(d.license)}">${esc(d.license_name || 'CC BY 4.0')}</a>. Counts only, never about a person.</p>
+<nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>
+<section aria-labelledby="rp-ds-dl-h"><h2 id="rp-ds-dl-h">Download the dataset</h2>
+<p class="rp-fine">${esc(String(days))} days${d.updated ? ` · read ${esc(dayTime(d.updated))}` : ''} · ${rows.length} ${rows.length === 1 ? 'day' : 'days'}. Free to reuse with credit to OpenVibe; the license is <a href="${esc(d.license)}">${esc(d.license_name || 'CC BY 4.0')}</a>.</p>
+<p><a class="rp-btn" href="/datasets/network-daily.json?days=${esc(String(days))}" download>Download JSON</a> <a class="rp-btn is-quiet" href="/datasets/network-daily.csv?days=${esc(String(days))}" download>Download CSV</a></p></section>
+<section aria-labelledby="rp-ds-t-h"><h2 id="rp-ds-t-h">Daily numbers (${esc(String(days))} days)</h2>
+${rows.length ? `<div class="rp-table is-3" role="table" aria-label="OpenVibe daily numbers"><div class="rp-tr rp-th" role="row"><span role="columnheader">Date</span><span role="columnheader">Page views</span><span role="columnheader">New accounts</span></div>${tableRows}</div>` : '<p class="rp-fine">No daily series yet for this window.</p>'}
+<p class="rp-fine">The same numbers are on <a href="/stats?days=${esc(String(days))}">Every OpenVibe site's numbers</a> and at <a href="/api/v1/stats?days=${esc(String(days))}"><code>/api/v1/stats</code></a>. Blank rows mean the source gave no number for that day, never zero.</p></section>`;
+    return layout({ title: `Open data: OpenVibe daily numbers, ${days} days`, description: 'Download page views and new accounts per day across OpenVibe as JSON or CSV under CC BY 4.0. Counts only, open to everyone.', body, active: '/datasets', path: `/datasets${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [datasetsLib.datasetJsonLd(d)] });
 }
 const NETWORK = 'https://openvibe.network';
 const LIVE = 'https://openvibe.live';
@@ -292,6 +314,7 @@ function home({ stats, rundown, topics } = {}) {
         scenes: [numbersScene].filter(Boolean),
         explore: { title: 'More on Report', items: [
             { title: 'Every site\'s numbers', text: 'Page views, people, streams and how fast each service answers', href: '/stats', icon: 'ov:gauge' },
+            { title: 'Open datasets', text: 'Download the daily numbers as JSON or CSV under CC BY 4.0', href: '/datasets', icon: 'ov:gauge' },
             { title: 'The Rundown', text: 'What streamers talked about, topic by topic', href: '/rundown', icon: 'ov:news' },
             { title: 'AI models', text: 'Which AI does each job best, what it costs and how fast it is: the comparison lives on OpenVibe.Compare', href: 'https://openvibe.compare/ai', icon: 'ov:ai' },
             { title: 'Status', text: 'Whether every OpenVibe service is up right now', href: 'https://openvibe.network/status', icon: 'ov:ping' },
@@ -464,7 +487,7 @@ ${A && A.daily && A.daily.length > 1 ? `<section aria-labelledby="rp-acc-h"><h2 
 ${C ? `<section aria-labelledby="rp-coins-h"><h2 id="rp-coins-h">OpenCoins</h2><p class="rp-fine">The coin people earn across every OpenVibe site, for watching, chatting and using the tools.</p><div class="rp-minis">${[['Earned', fmt(C.earned)], ['Spent', fmt(C.spent)], ['Wallets holding coins', fmt(C.holders)], ['Transactions', fmt(C.transactions)]].map(([l, x]) => `<div class="rp-mini"><b>${x}</b><span>${esc(l)}</span></div>`).join('')}</div>${C.daily && C.daily.length > 1 ? bars(C.daily, 'OpenCoins earned a day', { h: 110 }) : ''}</section>` : ''}
 ${busy ? `<section aria-labelledby="rp-busy-h"><h2 id="rp-busy-h">Busiest routes, 24 hours</h2><p class="rp-fine">Pages and API routes, by their template (never a real address), with plumbing left out.</p><div class="rp-table" role="table" aria-label="Busiest routes"><div class="rp-tr rp-th" role="row"><span role="columnheader">Route</span><span role="columnheader">Service</span><span role="columnheader">Requests</span></div>${busy}</div></section>` : ''}
 ${emailSection(d.email, d.window_days || days)}
-<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out guests and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
+<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out guests and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>, and the daily table as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=${esc(days)}">Datasets</a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
     return layout({ title: `Every site's numbers, ${days} days`, description: 'Page views, people, streams and how fast each OpenVibe service answers, open to everyone.', body, active: '/stats', path: `/stats${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [networkDataset()] });
 }
 
@@ -1245,4 +1268,4 @@ function notFound() {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p></header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };
