@@ -47,6 +47,20 @@ const views = require('../server/views');
     assert.ok(html.includes('From previews') && html.includes('50%'), 'the Feed share is the number Media gave');
     assert.ok(html.includes('Peak live'));
 
+    // Chat (12-16): the window split and the days, counts only; no answer, no section (never a zero).
+    const chatHtml = views.stats({
+        stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
+        days: 7,
+        chatViews: {
+            totals: { opens: 40 },
+            people: { total: 9, new: 4, returning: 5, chat: { chatters: 3, lurkers: 6 } },
+            daily: [{ day: '2026-12-16', opens: 10, people: 2, chats: 1 }, { day: '2026-12-15', opens: 30, people: 7, chats: 2 }],
+        },
+    });
+    assert.ok(chatHtml.includes('id="rp-chat-h"') && chatHtml.includes('Lurkers'), 'the Chat section with the split');
+    assert.ok(chatHtml.includes('>6</b><span>Lurkers</span>') && chatHtml.includes('2026-12-16'), 'window lurkers and the daily rows');
+    assert.ok(!html.includes('id="rp-chat-h"'), 'no Chat answer: no section, never a zero');
+
     // Email (plan §AB.38): Network's open numbers' email part, by kind in words and by day; nothing when nothing was sent.
     const mailHtml = views.stats({ stats: { totals: {}, window_days: 7, sites: [], email: { sent: 286, failed: 2,
         by_kind: [{ kind: 'Operator alert', sent: 284, failed: 0 }, { kind: 'Email check <b>x</b>', sent: 2, failed: 2 }],

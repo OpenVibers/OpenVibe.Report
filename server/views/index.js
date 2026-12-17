@@ -406,7 +406,25 @@ function speedSection(s, day = null) {
 <div class="rp-table" role="table" aria-label="How fast OpenVibe.Live feels"><div class="rp-tr rp-th" role="row"><span role="columnheader">Page</span><span role="columnheader">Loads in</span><span role="columnheader">Answers a tap in</span><span role="columnheader">Moves while loading</span><span role="columnheader">Visits</span></div>${rows}</div></section>`;
 }
 
-function stats({ stats: d, days = 30, views: v = null, speed = null, speedDay = null } = {}) {
+// Chat (12-16): rooms opened on openvibe.chat, split into lurkers (opened without posting in the window)
+// and chatters (posted in it). Counts only; DMs are never counted anywhere. Media answers the split
+// (people.chat) and the per-day chats counter; a source that does not answer leaves the section out.
+function chatSection(chat) {
+    if (!chat) return '';
+    const t = chat.totals || {};
+    const people = chat.people || null;
+    const split = people && people.chat ? people.chat : null;
+    const daily = Array.isArray(chat.daily) ? chat.daily : [];
+    if (!split && !daily.length) return '';
+    const minis = [['Room opens', t.opens], ['People', people && people.total], ['Chatters', split && split.chatters], ['Lurkers', split && split.lurkers]]
+        .filter(([, v]) => v != null)
+        .map(([l, v]) => `<div><b>${exact(v)}</b><span>${esc(l)}</span></div>`).join('');
+    const rows = daily.map((r) => `<div class="rp-tr" role="row"><span role="cell">${esc(r.day)}</span><span role="cell" data-l="Opens">${exact(r.opens)}</span><span role="cell" data-l="New people">${exact(r.people)}</span><span role="cell" data-l="Chatters">${exact(r.chats)}</span></div>`).join('');
+    return `<section aria-labelledby="rp-chat-h"><h2 id="rp-chat-h">Chat</h2><p class="rp-fine">Rooms opened on openvibe.chat: lurkers opened without posting in the window, chatters posted in it (once a day however often they post). Direct messages are never counted.</p>${minis}`
+        + `${rows ? `<div class="rp-table" role="table" aria-label="Chat by day"><div class="rp-tr rp-th" role="row"><span role="columnheader">Day</span><span role="columnheader">Opens</span><span role="columnheader">New people</span><span role="columnheader">Chatters</span></div>${rows}</div>` : ''}</section>`;
+}
+
+function stats({ stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null } = {}) {
     const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
     // 12-13 (the owner: openvibe.network/stats and openvibe.report/stats "should not these just be unified?"): this is the
     // one page; Network's /stats sends people here. What only Network's page had came along: the Accounts and OpenCoins
@@ -430,6 +448,7 @@ ${L ? tile('Live right now', exact(L.live_now), L.watching != null ? `${exact(L.
 ${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(C.earned_window)} in ${d.window_days || days} days ${pct(change(C.earned_window, C.earned_prev))}` : '') : ''}
 </section>
 ${viewsSection(v)}
+${chatSection(chatViews)}
 ${d.pageviews_daily && d.pageviews_daily.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(d.pageviews_daily, 'Page views a day')}</section>` : ''}
 ${sites ? `<section aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2><p class="rp-fine">Most visited first over ${esc(d.window_days || days)} days; requests and speed (95% of answers were at least this fast) over the last 24 hours.</p>
 <div class="rp-table" role="table" aria-label="Every site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Page views</span><span role="columnheader">Visitors</span><span role="columnheader">Requests, 24 h</span><span role="columnheader">95% answered in</span></div>${sites}</div></section>` : ''}
