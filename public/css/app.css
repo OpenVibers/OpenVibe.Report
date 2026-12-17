@@ -643,3 +643,6 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-prompt-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--room-accent) 45%, var(--border, #1f2d47)); color: var(--room-strong) !important; font-weight: 700; text-decoration: none; }
 .rp-prompt-link:hover, .rp-prompt-link:focus-visible { background: color-mix(in srgb, var(--room-accent) 12%, transparent); }
 .rp-prompt-note { flex-basis: 100%; color: var(--text-muted, #7386a3); font-size: .78rem; line-height: 1.45; }
+
+/* Task 240: the shared menu's search field keeps a visible keyboard ring. */
+.ovs-input:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
