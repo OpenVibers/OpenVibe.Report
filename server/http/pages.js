@@ -51,7 +51,15 @@ function createPublicPages({ sessionReports, network, live, bench, aiCatalogue =
         const [data, viewData, speed, speedDay] = await Promise.all([numbers(days), viewsData ? viewsData.top(days) : null,
             live && typeof live.speed === 'function' ? Promise.resolve(live.speed()).catch(() => null) : null,
             live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null]);
-        return data ? { html: views.stats({ stats: data, days, views: viewData, speed, speedDay }) } : null;
+        // Chat's window split and days in one look (12-16): Media's network people for service=chat (the
+        // service token, real only) plus the by-day rows. Either answer missing leaves its part out.
+        const chatViews = viewsData && typeof viewsData.aggregate === 'function' ? await Promise.all([
+            viewsData.aggregate({ scope: 'creator', service: 'chat', days }, { real: true, extra: { people: 1 } }),
+            viewsData.aggregate({ scope: 'creator', service: 'chat', days, by_day: 1 }, { real: true }),
+        ]).then(([totalsAns, dailyAns]) => totalsAns || dailyAns
+            ? { totals: (totalsAns && totalsAns.totals) || {}, people: totalsAns ? totalsAns.people || null : null, daily: (dailyAns && dailyAns.rows) || [] }
+            : null).catch(() => null) : null;
+        return data ? { html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay }) } : null;
     }
 
     function developers() {
