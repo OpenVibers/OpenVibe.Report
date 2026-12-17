@@ -181,7 +181,7 @@ function bars(points, label, { h = 140 } = {}) {
     const times = pts.map((p) => Date.parse(`${p.day}T00:00:00Z`));
     const t0 = Math.min(...times), t1 = Math.max(...times);
     const spanDays = Math.max(1, (t1 - t0) / 86400000);
-    const bw = Math.min(12, 92 / Math.max(1, spanDays));
+    const bw = Math.min(12, 90 / Math.max(1, spanDays + 1)); // cap at one calendar slot; centres never collide
     const cols = pts.map((p, i) => {
         const v = Number(p.n);
         const bh = Math.max(1.5, (v / max) * (h - 18));
