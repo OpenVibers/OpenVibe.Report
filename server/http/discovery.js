@@ -57,6 +57,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
         const pages = [
             { loc: abs('/'), changefreq: 'daily', priority: 1.0 },
             { loc: abs('/stats'), changefreq: 'daily', priority: 0.9 },
+            { loc: abs('/datasets'), changefreq: 'daily', priority: 0.9 },
             { loc: abs('/traffic'), changefreq: 'daily', priority: 0.8 },
             { loc: abs('/design'), changefreq: 'weekly', priority: 0.6 },
             ...reports.map((rep) => ({ loc: abs('/s/' + encodeURIComponent(rep.id)), changefreq: 'daily', priority: 0.6 })),
@@ -81,6 +82,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                 { title: 'Start here', links: [
                     { title: 'OpenVibe.Report', url: abs('/'), note: 'the Report room' },
                     { title: 'Open numbers', url: abs('/stats'), note: 'page views, accounts and traffic for every OpenVibe site' },
+                    { title: 'Open datasets', url: abs('/datasets'), note: 'daily page views and new accounts as JSON and CSV under CC BY 4.0' },
                     { title: 'Who visits OpenVibe', url: abs('/traffic'), note: 'people and bots on every site, and who reads llms.txt, robots.txt and sitemaps' },
                     { title: 'Design health', url: abs('/design'), note: 'how closely each site follows the shared design kit, read from its code; per site at /design/<site>' },
                     { title: 'The Rundown', url: 'https://openvibe.live/rundown', note: 'what streamers talked about, topic by topic (OpenVibe.Live is its canonical home)' },
@@ -90,6 +92,8 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                 // A JSON API is what an agent came for, not something to skip (AGT-5 review).
                 { title: 'API', links: [
                     { title: 'Open stats (JSON)', url: abs('/api/v1/stats?days=7'), note: '?days=7, 30 or 90' },
+                    { title: 'Open dataset (JSON)', url: abs('/datasets/network-daily.json?days=30'), note: 'daily page views and new accounts, CC BY 4.0' },
+                    { title: 'Open dataset (CSV)', url: abs('/datasets/network-daily.csv?days=30'), note: 'the same table for spreadsheets' },
                     { title: 'Design health (JSON)', url: abs('/api/v1/design-health'), note: 'every site; /api/v1/design-health/<site> for one' },
                     { title: 'The Rundown (JSON)', url: abs('/api/v1/rundown') },
                     { title: 'Topics (JSON)', url: abs('/api/v1/rundown/topics') },
