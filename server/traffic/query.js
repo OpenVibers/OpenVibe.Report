@@ -221,4 +221,44 @@ async function bot(store, agent, { days = 7 } = {}) {
     };
 }
 
-module.exports = { summary, site, bot, normaliseDays, DAYS };
+/** AI and agents (12-17, M17; plan-seo-agents): daily counts per site and kind — AI referrals,
+ * Markdown twins, llms.txt fetches, MCP discovery, and crawlers proven by their published addresses.
+ * Series are zero-filled over the window; counts only, never an address or a user agent. */
+async function aiTraffic(store, { days = 30 } = {}) {
+    const D = normaliseDays(days);
+    const q = (sql, ...args) => store.db.prepare(sql).all(...args);
+    const SINCE = 'day >= (CURRENT_DATE - (?::int - 1))';
+    const [kindRows, siteRows] = await Promise.all([
+        q(`SELECT kind, name, day::text AS day, SUM(requests) AS requests FROM report_traffic_ai_days WHERE ${SINCE} GROUP BY kind, name, day ORDER BY kind, name, day`, D),
+        q(`SELECT host, kind, SUM(requests) AS requests FROM report_traffic_ai_days WHERE ${SINCE} GROUP BY host, kind ORDER BY host, kind`, D),
+    ]);
+    const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+    const dayList = [];
+    for (let i = D - 1; i >= 0; i--) dayList.push(new Date(today.getTime() - i * 86400000).toISOString().slice(0, 10));
+    const byKind = new Map();
+    for (const r of kindRows) {
+        const key = `${r.kind}|${r.name}`;
+        if (!byKind.has(key)) byKind.set(key, { kind: r.kind, name: r.name, total: 0, byDay: new Map() });
+        const e = byKind.get(key);
+        e.total += num(r.requests);
+        e.byDay.set(iso(r.day).slice(0, 10), num(r.requests));
+    }
+    const kinds = [...byKind.values()]
+        .sort((a, b) => a.kind.localeCompare(b.kind) || b.total - a.total)
+        .map((e) => ({ kind: e.kind, name: e.name, total: e.total, series: dayList.map((day) => ({ day, n: e.byDay.get(day) || 0 })) }));
+    const bySite = new Map();
+    const totals = {};
+    for (const r of siteRows) {
+        if (!bySite.has(r.host)) bySite.set(r.host, { host: r.host, total: 0, by_kind: {} });
+        const e = bySite.get(r.host);
+        e.total += num(r.requests);
+        e.by_kind[r.kind] = num(r.requests);
+        totals[r.kind] = (totals[r.kind] || 0) + num(r.requests);
+    }
+    return {
+        days: D, from: dayList[0], to: dayList[dayList.length - 1],
+        kinds, sites: [...bySite.values()].sort((a, b) => b.total - a.total), totals,
+    };
+}
+
+module.exports = { summary, site, bot, aiTraffic, normaliseDays, DAYS };
