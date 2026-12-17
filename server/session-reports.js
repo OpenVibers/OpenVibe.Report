@@ -147,7 +147,7 @@ function rowToReport(row) {
     };
 }
 
-function createSessionReports({ store, config, log = console, sharing = null }) {
+function createSessionReports({ store, config, log = console, sharing = null, onPublic = null }) {
     const db = store && store.db;
     const base = String((config && config.baseUrl) || 'https://openvibe.report').replace(/\/+$/, '');
     const urlFor = (id) => `${base}/s/${id}`;
@@ -214,6 +214,11 @@ function createSessionReports({ store, config, log = console, sharing = null }) 
             // The sharing row is the access authority from now on; the column above is what an older release reads.
             // A failure here never loses the report: it is written, and the backfill registers it on the next pass.
             await shares.register(id, clean.owner, clean.visibility);
+            if (clean.visibility === 'public' && typeof onPublic === 'function') {
+                const announce = () => { try { onPublic(id); } catch { /* a ping failure never fails the write */ } };
+                if (typeof db.afterCommit === 'function') db.afterCommit(announce);
+                else announce();
+            }
             return { id, url: urlFor(id), created: true };
         } catch (err) {
             const again = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ?')

@@ -119,6 +119,10 @@ function load(env = process.env) {
             trafficRetentionDays: Math.max(30, int(env.REPORT_TRAFFIC_RETENTION_DAYS, 400)),
         },
 
+        // IndexNow (openvibe-shared/indexnow): when INDEXNOW_KEY is set (8–128 alphanumeric), Report serves its key
+        // file and pings search engines when a public report is published. Unset leaves it completely off.
+        indexnow: { key: String(env.INDEXNOW_KEY || '').trim() },
+
         // One caller may make this many API requests a minute (express-rate-limit, keyed by address).
         apiRateLimitPerMinute: Math.max(1, int(env.REPORT_API_RATE_LIMIT_PER_MIN, 120)),
         // A person's own narrow routes (GET /api/v1/me/ai/usage) have their own, tighter per-address limit.
