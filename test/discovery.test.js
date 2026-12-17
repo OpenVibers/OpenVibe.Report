@@ -68,6 +68,8 @@ const STATUS_UPDATED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ST
             }
             const rundownTwin = await t.get('/rundown.md');
             assert.ok(rundownTwin.text.includes('canonical: "https://openvibe.live/rundown"'), 'the twin canonicalises to Live');
+            const htmlHome = await t.get('/');
+            assert.strictEqual(htmlHome.headers.get('cache-control'), 'public, max-age=120', 'ordinary HTML keeps the 120 s page cache');
             for (const p of ['/', '/stats', '/traffic', '/design']) {
                 const acc = await t.get(p, { headers: { accept: 'text/markdown' } });
                 assert.match(acc.headers.get('content-type') || '', /^text\/markdown/, `${p} negotiates Markdown`);

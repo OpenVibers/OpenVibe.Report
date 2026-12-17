@@ -384,14 +384,14 @@ async function createApp(opts = {}) {
             res.set('Content-Type', 'text/markdown; charset=utf-8').set('Cache-Control', PAGE_CACHE).send(body);
         } catch (err) { next(err); }
     });
-    // Mount before the HTML page routes so Accept: text/markdown is negotiated for the home, /stats, /traffic and
-    // /design instead of the HTML route answering first (UI note #2350). .md paths still skip the page router.
+    app.use(require('./http/arena').createArenaRoutes(ctx));
+    app.use(createPageRoutes({ ...ctx, publicPages }));
+    // The agent layer answers only twin requests; the page routes skip their HTML for Accept: text/markdown, so
+    // ordinary HTML keeps the page cache (120 s), not the agent layer's 300 (#2350 review).
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
         render: require('./agent-pages').createAgentPages({ publicPages }).renderPublicPage,
     });
-    app.use(require('./http/arena').createArenaRoutes(ctx));
-    app.use(createPageRoutes({ ...ctx, publicPages }));
     app.use((_req, res) => {
         res.status(404).set('Cache-Control', PAGE_CACHE).type('html').send(views.notFound());
     });
