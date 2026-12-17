@@ -141,7 +141,7 @@ async function liveDaily(store, { days = 30, base = 'https://openvibe.report', n
         license_scope: 'Dataset outputs only (CC BY 4.0); the underlying OpenVibe.Live data is not relicensed.',
         source: 'live.stream.ended public projection (network.creator-analytics-result@1 public fields)',
         source_fields: LIVE_PUBLIC_FIELDS,
-        eligibility: 'Producer-verified: payload.dataset_eligible === true and is_nsfw === false from Live; public envelope; no private, unlisted, test or banned flags.',
+        eligibility: 'Producer-verified: payload.dataset_eligible === true and is_nsfw === false from Live; public envelope; no private, unlisted, test or banned flags; creator key is the hash of the verified stable channel.subject (usr_…), never a mutable username.',
         min_creators_per_day: LIVE_MIN_CREATORS,
         sparse_days: `Days with fewer than ${LIVE_MIN_CREATORS} distinct public-eligible creators are omitted completely: no row, count or metric is disclosed.`,
         partial_totals: 'stream_hours sums known durations only and peak_viewers is the highest known peak; the *_complete flags are false when any included public stream has an unknown duration or peak. Missing is never treated as zero.',

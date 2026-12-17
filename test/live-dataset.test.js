@@ -9,10 +9,11 @@ const { LIVE_MIN_CREATORS } = require('../server/datasets');
 
 const NOW = Date.parse('2026-12-17T12:00:00Z');
 const SUBJECT = 'usr_01J0000000000000000000000A';
+const subjectFor = (id) => `usr_${String(id).padStart(26, '0')}`;
 const jsonLd = (html) => [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
     .map((m) => JSON.parse(m[1])).flatMap((b) => b['@graph'] || [b]);
 
-function streamEvent(id, date, duration, peak, { envelope = {}, payload = {}, stats = {}, channel = null } = {}) {
+function streamEvent(id, date, duration, peak, { envelope = {}, payload = {}, stats = {}, channel = null, subject = null } = {}) {
     const startMs = Date.parse(`${date}T09:00:00.000Z`) + (id % 100) * 1000;
     const endedAt = new Date(startMs + 3600_000).toISOString();
     const startedAt = new Date(startMs).toISOString();
@@ -23,7 +24,7 @@ function streamEvent(id, date, duration, peak, { envelope = {}, payload = {}, st
         ...envelope,
         payload: {
             stream_id: id,
-            channel: { username, display_name: username, url: `https://openvibe.live/@${username}` },
+            channel: { username, display_name: username, url: `https://openvibe.live/@${username}`, subject: { type: 'user', id: subject || subjectFor(id) } },
             title: `Stream ${id}`, category: 'tech', protocol: 'webrtc', is_nsfw: false, dataset_eligible: true,
             started_at: startedAt, ended_at: endedAt, duration_seconds: duration,
             stats: { peak_viewers: peak, avg_viewers: 88, unique_chatters: 77, messages: 888, watch_minutes: 999 },
@@ -51,7 +52,7 @@ function streamEvent(id, date, duration, peak, { envelope = {}, payload = {}, st
         // 2026-12-14: fewer than five creators (4 streams) with distinctive exact values; withheld completely.
         for (let i = 0; i < 4; i++) await record(streamEvent(16 + i, '2026-12-14', 7200, 999));
         // 2026-12-12: five streams from ONE creator; still sparse by distinct creators and withheld.
-        for (let i = 0; i < 5; i++) await record(streamEvent(41 + i, '2026-12-12', 3600, 888, { channel: 'solo' }));
+        for (let i = 0; i < 5; i++) await record(streamEvent(41 + i, '2026-12-12', 3600, 888, { channel: 'solo', subject: subjectFor(42) }));
         // 2026-12-01: outside the 7-day window.
         for (let i = 0; i < 5; i++) await record(streamEvent(20 + i, '2026-12-01', 3600, 99));
         // 2026-12-13: five eligible creators plus nonpublic/ambiguous inputs with large distinctive values.
@@ -65,6 +66,7 @@ function streamEvent(id, date, duration, peak, { envelope = {}, payload = {}, st
         await record(streamEvent(37, '2026-12-13', 28800, 5000, { payload: { dataset_eligible: 'true' } }));
         const ambiguous = streamEvent(38, '2026-12-13', 28800, 5000); delete ambiguous.payload.dataset_eligible; await record(ambiguous);
         const ambiguousNsfw = streamEvent(39, '2026-12-13', 28800, 5000); delete ambiguousNsfw.payload.is_nsfw; await record(ambiguousNsfw);
+        const noSubject = streamEvent(40, '2026-12-13', 28800, 5000); delete noSubject.payload.channel.subject; await record(noSubject);
         // A row in the internal creator table alone (never in the public projection) must never reach the download.
         await db.prepare(`INSERT INTO report_streams (stream_id, creator_subject, channel, title, category, started_at, ended_at, duration_seconds, peak_viewers, avg_viewers, unique_chatters, messages, watch_minutes, payload)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`).run(
@@ -130,7 +132,7 @@ function streamEvent(id, date, duration, peak, { envelope = {}, payload = {}, st
         });
 
         await check('nonpublic/ambiguous inputs are excluded and a stream corrected to private leaves the public source', async () => {
-            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id BETWEEN 30 AND 39'), 0, 'private, unlisted, 18+, test, banned, ambiguous and internal-only rows never enter the public source');
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id BETWEEN 30 AND 40'), 0, 'private, unlisted, 18+, test, banned, ambiguous, missing-subject and internal-only rows never enter the public source');
             const corrected = { ...streamEvent(25, '2026-12-13', 1800, 5, { payload: { visibility: 'private' } }), event_id: 'evt_TESTLIVE25CORRECTED' };
             const out = await record(corrected);
             assert.strictEqual(out.outcome, 'stream:updated');

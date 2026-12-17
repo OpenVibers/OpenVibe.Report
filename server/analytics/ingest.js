@@ -279,13 +279,13 @@ function isPublicStreamEvent(event, payload, source) {
     return true;
 }
 
-/** Opaque creator key: the producer's subject when present, else the public channel username. */
+/** Opaque creator key from the verified stable subject only; a mutable username never counts as a creator. */
+const PUBLIC_SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 function publicCreatorKey(payload) {
     const channel = payload && payload.channel && typeof payload.channel === 'object' ? payload.channel : {};
-    const subject = channel.subject && typeof channel.subject.id === 'string' ? channel.subject.id : null;
-    const username = typeof channel.username === 'string' ? channel.username.toLowerCase() : null;
-    const raw = subject ? `subject:${subject}` : username ? `channel:${username}` : null;
-    return raw ? crypto.createHash('sha256').update(raw).digest('hex') : null;
+    const subject = channel.subject && typeof channel.subject === 'object' ? channel.subject : null;
+    if (!subject || subject.type !== 'user' || !PUBLIC_SUBJECT_RE.test(String(subject.id || ''))) return null;
+    return crypto.createHash('sha256').update(`subject:${subject.id}`).digest('hex');
 }
 
 async function recordStream(t, event, payload, occurredAt, source) {
