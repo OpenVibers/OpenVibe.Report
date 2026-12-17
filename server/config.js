@@ -45,6 +45,7 @@ function load(env = process.env) {
         networkUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
         // OpenVibe.Search: the trending searches and their counts (/searches; data/search-trends.js).
         searchUrl: trim(env.OV_SEARCH_INTERNAL_URL || 'http://127.0.0.1:4710'),
+        identityHandles: env.REPORT_NETWORK_USERNAMES === '1',
         networkPublicUrl,
         networkInternalUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
         liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),

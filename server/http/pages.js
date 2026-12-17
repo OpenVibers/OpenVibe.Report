@@ -245,12 +245,26 @@ function createPageRoutes(ctx) {
         return send(req, res, views.episode({ episode }));
     });
 
+    async function currentChannel(req, res, username, prefix) {
+        res.set('Cache-Control', 'private, no-store');
+        const identity = await ctx.network?.resolveName?.(username);
+        if (!identity) return null;
+        if (identity.current !== username) {
+            res.redirect(302, `${prefix}${encodeURIComponent(identity.current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+            return null;
+        }
+        return identity;
+    }
+
     r.get('/rundown/s/:username', async (req, res) => {
         const { username } = req.params;
         if (!isUsername(username)) return notFound(req, res);
-        const speaker = await live.speaker(username);
+        const identity = ctx.config.identityHandles ? await currentChannel(req, res, username, '/rundown/s/') : null;
+        if (res.headersSent) return;
+        if (ctx.config.identityHandles && !identity) return notFound(req, res);
+        const speaker = identity ? await live.channelBySubject(identity.subject_id, 'speaker') : await live.speaker(username);
         if (!speaker) return notFound(req, res);
-        return send(req, res, views.speaker({ speaker, username }));
+        return send(req, res, views.speaker({ speaker, username }), 200, identity ? 'private, no-store' : CACHE);
     });
 
     r.get('/after-show/:streamId', async (req, res) => {
@@ -337,8 +351,8 @@ function createPageRoutes(ctx) {
         const from = new Date((ctx.now ? ctx.now() : Date.now()) - (days - 1) * 86400000).toISOString().slice(0, 10);
         const [stats, recaps, speaker, ai, reports] = await Promise.all([
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
-            Promise.resolve(live.channelRecaps(user.username)).catch(() => null),
-            Promise.resolve(live.speaker(user.username)).catch(() => null),
+            Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
+            Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
             subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : null,
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
         ]);
@@ -351,9 +365,15 @@ function createPageRoutes(ctx) {
     r.get('/c/:username', async (req, res) => {
         const { username } = req.params;
         if (!isUsername(username)) return notFound(req, res);
-        const [recaps, viewRows] = await Promise.all([live.channelRecaps(username), viewsData ? viewsData.creator(username, 30) : null]);
+        const identity = ctx.config.identityHandles ? await currentChannel(req, res, username, '/c/') : null;
+        if (res.headersSent) return;
+        if (ctx.config.identityHandles && !identity) return notFound(req, res);
+        const [recaps, viewRows] = await Promise.all([
+            identity ? live.channelBySubject(identity.subject_id, 'recaps') : live.channelRecaps(username),
+            viewsData ? viewsData.creator(identity ? identity.subject_id : username, 30) : null,
+        ]);
         if (!recaps) return notFound(req, res);
-        return send(req, res, views.channel({ username, recaps, views: viewRows }));
+        return send(req, res, views.channel({ username, recaps, views: viewRows }), 200, identity ? 'private, no-store' : CACHE);
     });
 
     return r;

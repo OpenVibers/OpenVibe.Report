@@ -76,6 +76,16 @@ const sessionReports = {
     let active = { goosely: { subject_id: a, current: 'goosely', display_name: 'Goosely' }, quiet: { subject_id: b, current: 'quiet', display_name: 'Quiet' } };
     const fetchImpl = async (url, options) => {
         const match = new URL(url).pathname.match(/^\/api\/v1\/users\/names\/([^/]+)$/);
+        const path = new URL(url).pathname;
+        const linked = path.match(/^\/api\/(recap\/channel|rundown\/s)\/by-subject\/(usr_[A-Z0-9]+)$/);
+        if (linked) {
+            const id = linked[2];
+            const person = Object.values(active).find((x) => x.subject_id === id);
+            if (!person) return new Response(null, { status: 404 });
+            return Response.json(linked[1] === 'recap/channel' ? { subject_id: id, recaps: [{ stream_id: id === a ? 71 : 72, title: id === a ? 'Original recap' : 'Replacement recap' }] }
+                : { user: { subject_id: id, username: person.current }, episodes: [], topics: [], lines: [], crossovers: [] },
+                { headers: { 'Cache-Control': 'private, no-store' } });
+        }
         if (!match) return fallback(url, options);
         const value = active[decodeURIComponent(match[1]).toLowerCase()];
         return value ? Response.json(value) : new Response(null, { status: 404 });
@@ -97,7 +107,7 @@ const sessionReports = {
         analytics,
         aiUsage,
         sessionReports,
-        env: { OV_NETWORK_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }) },
+        env: { REPORT_NETWORK_USERNAMES: '1', OV_NETWORK_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }) },
     });
     const auth = { cookie: `ov_token=${goosely}` };
     const publicApi = '/api/v1/u/goosely/stats';
@@ -268,6 +278,10 @@ const sessionReports = {
             active.goosely = { ...active.quiet, current: 'goosely', display_name: 'Goosely' };
             assert.strictEqual((await t.get(publicApi)).status, 404, 'the new owner did not publish the old owner’s data');
             assert.strictEqual((await t.get('/api/v1/u/gooselydev/stats')).status, 200);
+            assert.match((await t.get('/c/gooselydev')).text, /Original recap/);
+            assert.match((await t.get('/c/goosely')).text, /Replacement recap/);
+            assert.strictEqual((await t.get('/api/v1/c/goosely')).json().subject_id, b);
+            assert.strictEqual((await t.get('/rundown/s/gooselydev')).headers.get('cache-control'), 'private, no-store');
         });
     } finally {
         await t.close();

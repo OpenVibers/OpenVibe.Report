@@ -463,7 +463,10 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     r.get('/c/:username', async (req, res) => {
         const { username } = req.params;
         if (!isUsername(username)) return notFound(req, res, 'report.channel_not_found', 'No such channel.');
-        const recaps = await live.channelRecaps(username);
+        if (config.identityHandles) res.set('Cache-Control', 'private, no-store');
+        const identity = config.identityHandles ? await network?.resolveName?.(username) : null;
+        if (config.identityHandles && !identity) return notFound(req, res, 'report.channel_not_found', 'No such channel.');
+        const recaps = identity ? await live.channelBySubject(identity.subject_id, 'recaps') : await live.channelRecaps(username);
         if (!recaps) return notFound(req, res, 'report.channel_not_found', 'No such channel.');
         return res.json(recaps);
     });
