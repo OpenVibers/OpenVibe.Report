@@ -6,7 +6,7 @@
  * that never run a page's script are here; never an address, never a person.
  */
 const kit = require('openvibe-shared/kit');
-const { layout, tile, exact, fmt, dayTime, whenTag } = require('./index');
+const { layout, tile, exact, fmt, dayTime, whenTag, spark } = require('./index');
 const { WHO, WHO_LINE } = require('../traffic/agents');
 const { KIND } = require('../traffic/paths');
 
@@ -173,7 +173,30 @@ function rightNow(now) {
 
 const readerChips = (readers) => (readers || []).slice(0, 4).map((r) => `<a class="tf-chip" href="${esc(botHref(r.agent))}">${esc(r.agent || 'Unnamed')} <b>${fmt(r.requests)}</b></a>`).join('');
 
-function overview({ data: d = null, days = 7, now = [], pulse = [] } = {}) {
+/** AI and agents (12-17, M17): a 30-day line per kind, then per site. Counts only; a crawler appears
+ * here only when its address was proven (reverse name or published ranges), never from its user agent. */
+const AI_LABEL = {
+    referral: (name) => `${name} referrals`,
+    twin: () => 'Markdown twins',
+    llms: (name) => `${name} fetches`,
+    mcp: () => 'MCP discovery fetches',
+    crawler: (name) => `${name} (verified)`,
+};
+function aiSection(ai) {
+    if (!ai || !ai.kinds || !ai.kinds.length) return '';
+    const rows = ai.kinds.map((k) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site">${esc((AI_LABEL[k.kind] || ((n) => `${k.kind} ${n}`))(k.name))}<small>last ${esc(ai.days)} days</small></span>`
+        + `<span role="cell" data-l="Requests">${spark(k.series.map((x) => x.n))} ${exact(k.total)}</span></div>`).join('');
+    const siteRows = ai.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a></span>`
+        + `<span role="cell" data-l="Referrals">${exact(s.by_kind.referral || 0)}</span><span role="cell" data-l="Twins">${exact(s.by_kind.twin || 0)}</span>`
+        + `<span role="cell" data-l="llms.txt">${exact(s.by_kind.llms || 0)}</span><span role="cell" data-l="MCP">${exact(s.by_kind.mcp || 0)}</span>`
+        + `<span role="cell" data-l="Verified crawlers">${exact(s.by_kind.crawler || 0)}</span></div>`).join('');
+    return `<section aria-labelledby="tf-ai-h"><h2 id="tf-ai-h">${glyph('robot')}AI and agents</h2>
+<p class="rp-fine">People arriving from AI chat search (by referrer, or a <code>utm_source=chatgpt.com</code> tag on a copied chat link — a referral signal, not proof: a referrer that names its source outranks the tag), fetches of pages' Markdown twins and each site's llms.txt and MCP discovery file, and crawlers proven by their published addresses — a user agent alone never counts as verified. Anthropic publishes its bots' ranges (ClaudeBot, Claude-User, Claude-SearchBot together), so they prove the same way as OpenAI's and Perplexity's.</p>
+<div class="rp-table" role="table" aria-label="AI and agents, last ${esc(ai.days)} days">${rows}</div>
+<div class="rp-table" role="table" aria-label="AI and agents per site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Referrals</span><span role="columnheader">Twins</span><span role="columnheader">llms.txt</span><span role="columnheader">MCP</span><span role="columnheader">Verified crawlers</span></div>${siteRows}</div></section>`;
+}
+
+function overview({ data: d = null, days = 7, now = [], pulse = [], ai = null } = {}) {
     const head = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Who visits OpenVibe</h1>
 <p class="rp-lede">Every request any OpenVibe site answered, people and bots apart: search engines, AI crawlers, the assistants fetching for someone, link previews and the rest, with the files sites publish for machines (llms.txt, robots.txt, sitemaps, agent cards) on their own.</p>${tabs('/traffic', days)}</header>`;
     if (!d || !d.totals || !d.totals.total) {
@@ -200,6 +223,7 @@ ${tilesOf(t, `${tile('Bots seen', exact(d.bots.filter((b) => b.who !== 'own').le
 ${arrivals(d)}
 <section aria-labelledby="tf-now-h"><h2 id="tf-now-h">${glyph('clock')}Right now</h2>${rightNow(now)}</section>
 <section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots</h2><p class="rp-fine">Every bot and program that asked for something, most requests first. Search engines that publish how to check are checked: "not really" counts requests that use a crawler's name from somewhere else.</p>${botsTable(d.bots.filter((b) => b.who !== 'own'))}</section>
+${aiSection(ai)}
 <section aria-labelledby="tf-files-h"><h2 id="tf-files-h">${glyph('file')}Files for machines</h2><p class="rp-fine">What sites publish for search engines and AI: llms.txt and llms-full.txt, robots.txt, sitemaps, agent cards, the OpenAPI documents and each page's Markdown twin.</p>${files}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Every site</h2>${sites}</section>
 <section aria-labelledby="tf-how-h"><h2 id="tf-how-h">${glyph('info')}How this is counted</h2><ul class="tf-kinds">${kinds}</ul><p class="rp-fine">Counted on the server from every request the sites answered, so bots that never run a page's script are here too. A request is a person when a browser asks and nothing in it says bot; who a bot is comes from its user agent. Under each site, "ran in a browser" is the other count: pages a browser actually ran, from the sites' own page beacon, beside the pages the log calls people's (a fetcher that only asks like a browser never runs one; a site without the beacon says nothing). Days and hours are counted in UTC; each time is shown in your own zone. No address and no person is kept: a page is counted by its section ("/c/*"), and a link's code or a share token never is. The same numbers: <a href="/api/v1/traffic?days=${esc(days)}"><code>/api/v1/traffic</code></a>.</p></section>`;

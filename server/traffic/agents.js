@@ -5,7 +5,8 @@
  *
  *   who      person | search | ai_crawler | ai_assistant | preview | seo | monitor | script | bot | own
  *   agent    the bot's name as people know it ('' for a person)
- *   verify   the reverse-DNS suffixes that prove the claim (search engines that publish them), or null
+ *   verify   how the claim is proven: reverse-DNS suffixes (search engines that publish them), or
+ *            { cidr: '<list>' } for a bot that publishes address ranges instead (12-17, M17), or null
  *
  * The list is ordered: the first match wins, so a specific name comes before the words it contains (ChatGPT-User before
  * GPTBot's family, Applebot before the generic "bot"). Anything with bot, crawler or spider in it that no row names is
@@ -35,19 +36,21 @@ const ROWS = [
     // OpenVibe's own probes, services and Link.
     ['OpenVibe', 'own', /openvibe/i],
     // AI assistants: a person asked, the assistant fetches (cited answers).
-    ['ChatGPT-User', 'ai_assistant', /ChatGPT-User/i],
-    ['Claude-User', 'ai_assistant', /Claude-User/i],
+    ['ChatGPT-User', 'ai_assistant', /ChatGPT-User/i, { cidr: 'openai-user' }],
+    ['Claude-User', 'ai_assistant', /Claude-User/i, { cidr: 'anthropic' }],
     ['Perplexity-User', 'ai_assistant', /Perplexity-User/i],
     ['MistralAI-User', 'ai_assistant', /MistralAI-User/i],
     ['Meta fetcher', 'ai_assistant', /meta-externalfetcher/i],
     ['DuckAssistBot', 'ai_assistant', /DuckAssistBot/i],
     ['Google Gemini fetcher', 'ai_assistant', /Google-(?:NotebookLM|Gemini)/i],
     // AI crawlers: training sets and AI search indexes.
-    ['OAI-SearchBot', 'ai_crawler', /OAI-SearchBot/i],
-    ['GPTBot', 'ai_crawler', /GPTBot/i],
-    ['Claude-SearchBot', 'ai_crawler', /Claude-SearchBot/i],
-    ['ClaudeBot', 'ai_crawler', /ClaudeBot|anthropic-ai|Claude-Web/i],
-    ['PerplexityBot', 'ai_crawler', /PerplexityBot/i],
+    ['OAI-SearchBot', 'ai_crawler', /OAI-SearchBot/i, { cidr: 'openai-search' }],
+    ['GPTBot', 'ai_crawler', /GPTBot/i, { cidr: 'openai-gptbot' }],
+    // Anthropic publishes one combined address list for its bots (claude.com/crawling/bots.json, linked
+    // from its crawler article): a ClaudeBot claim proves only from inside those ranges (12-17, D19 review).
+    ['Claude-SearchBot', 'ai_crawler', /Claude-SearchBot/i, { cidr: 'anthropic' }],
+    ['ClaudeBot', 'ai_crawler', /ClaudeBot|anthropic-ai|Claude-Web/i, { cidr: 'anthropic' }],
+    ['PerplexityBot', 'ai_crawler', /PerplexityBot/i, { cidr: 'perplexity' }],
     ['CCBot', 'ai_crawler', /CCBot/i],
     ['Bytespider', 'ai_crawler', /Bytespider/i],
     ['TikTokSpider', 'ai_crawler', /TikTokSpider/i],

@@ -277,6 +277,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     });
     r.get('/traffic/sites/:host', trafficAnswer((req, days) => trafficQuery.site(trafficStore, String(req.params.host || '').toLowerCase(), { days })));
     r.get('/traffic/bots/:agent', trafficAnswer((req, days) => trafficQuery.bot(trafficStore, String(req.params.agent || '').slice(0, 80), { days })));
+    // AI and agents daily per site (12-17, M17): referrals, twins, llms.txt, MCP discovery, proven crawlers.
+    r.get('/ai-traffic', trafficAnswer((req, days) => trafficQuery.aiTraffic(trafficStore, { days })));
 
     r.get('/stats', async (req, res) => {
         const days = normaliseDays(req.query.days);
