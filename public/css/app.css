@@ -608,6 +608,13 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-bots li { display: inline-flex; align-items: baseline; gap: 8px; min-height: 36px; padding: 7px 12px; border-radius: 999px; background: var(--bg-secondary, #101828); border: 1px solid var(--border-color, rgba(148,163,184,.16)); }
 .rp-vw-bot { font-weight: 800; }
 .rp-vw-bn { font-size: .82rem; color: var(--text-muted, #7386a3); font-variant-numeric: tabular-nums; }
+.rp-vw-botrow { display: grid; gap: 12px; align-items: start; }
+@media (min-width: 600px) { .rp-vw-botrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.rp-vw-botspark { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--bg-secondary, #101828); border: 1px solid var(--border-color, rgba(148,163,184,.16)); }
+.rp-vw-botspark figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: .8rem; color: var(--text-muted, #7386a3); }
+.rp-vw-botspark figcaption b { color: var(--text-primary, #e6edf7); font-weight: 800; }
+.rp-vw-botspark .rp-spark { display: block; width: 100%; height: 56px; margin-top: 6px; }
+.rp-vw-botspark-days { display: flex; justify-content: space-between; gap: 8px; margin-top: 2px; font-size: .74rem; color: var(--text-muted, #7386a3); }
 
 /* Views: last 48 hours and new vs returning people (Task F, 12-16). */
 .rp-vw-hours { margin: 0; }

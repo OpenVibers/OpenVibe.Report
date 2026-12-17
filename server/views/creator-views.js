@@ -219,13 +219,36 @@ function curve(buckets) {
 <p class="rp-vw-facts">${facts.join(' ')}</p></section>`;
 }
 
+/**
+ * Bots by day (Media's aggregate by_day, real answers): a sparkline beside the crawler names, only when every day
+ * carries Media's own bot_views — never a made-up zero for a day Media did not answer.
+ */
+function botsSpark(doc) {
+    const rows = (doc.by_day || []).filter((r) => r && r.day);
+    if (rows.length < 2) return '';
+    const counts = rows.map((r) => num(r.bot_views));
+    if (counts.some((v) => v == null)) return '';
+    const vals = counts.map((v) => Math.max(0, v));
+    const max = Math.max(1, ...vals), W = 240, H = 56;
+    const xy = vals.map((v, i) => [(i / (vals.length - 1)) * W, H - 4 - (v / max) * (H - 10)]);
+    const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+    const total = vals.reduce((a, b) => a + b, 0);
+    const words = rows.map((r, i) => `${r.day}: ${exact(vals[i])} ${vals[i] === 1 ? 'look' : 'looks'}`).join(', ');
+    return `<figure class="rp-vw-botspark"><figcaption><b>Bots</b><span>${exact(total)} ${total === 1 ? 'look' : 'looks'} by day</span></figcaption>
+<svg class="rp-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Bots by day: ${words}`)}"><path class="rp-spark-area" d="${line} L${W} ${H} L0 ${H}Z"/><path class="rp-spark-line" d="${line}"/></svg>
+<div class="rp-vw-botspark-days" aria-hidden="true"><span>${esc(rows[0].day)}</span><span>${esc(rows[rows.length - 1].day)}</span></div></figure>`;
+}
+
 /** Which crawlers looked (Media's named bot counts): search engines and AI crawlers that fetched the pages. */
-function crawlers(doc) {
+function crawlers(doc, { daySpark = false } = {}) {
     const rows = (doc.bots || []).filter((b) => b && b.agent && num(b.views) > 0);
     if (!rows.length) return '';
     const total = rows.reduce((a, b) => a + num(b.views), 0);
     const list = rows.slice(0, 12).map((b) => `<li><span class="rp-vw-bot">${esc(b.agent)}</span><span class="rp-vw-bn">${exact(b.views)} ${num(b.views) === 1 ? 'look' : 'looks'}</span></li>`).join('');
-    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks in this window. They count in the public number and never as watched.</p><ul class="rp-vw-bots">${list}</ul></section>`;
+    const names = `<ul class="rp-vw-bots">${list}</ul>`;
+    const spark = daySpark ? botsSpark(doc) : '';
+    const body = spark ? `<div class="rp-vw-botrow">${spark}${names}</div>` : names;
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks in this window. They count in the public number and never as watched.</p>${body}</section>`;
 }
 
 const fine = (json) => `<p class="rp-fine">How each number is counted: <a href="https://openvibe.media/docs/views">the views guide</a>. ${json ? `<a href="${esc(json)}">These numbers as JSON</a>.` : ''}</p>`;
@@ -257,7 +280,7 @@ ${peopleSplit(doc)}
 ${curve(retention)}
 ${truth(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
-<div class="rp-vw-cols">${bySite(doc)}${crawlers(doc)}</div>
+<div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true })}</div>
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });
 }
