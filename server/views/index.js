@@ -79,6 +79,24 @@ function shareButton(title, answer) {
     return `<button type="button" class="rp-btn is-quiet" data-ov-share-sheet data-title="${esc(title)}" data-text="${esc(shareAnswer(answer))}">Share</button>`;
 }
 
+/** The public figures on the stats page, one clean share line; numbers the source did not give are left out. */
+function statsShareAnswer(d, days) {
+    const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
+    const windowDays = d.window_days || days;
+    const parts = [];
+    if (n(T.pageviews) != null) parts.push(`${exact(T.pageviews)} page views in ${windowDays} days`);
+    if (A && n(A.total) != null) parts.push(`${exact(A.total)} accounts`);
+    else if (n(T.accounts) != null) parts.push(`${exact(T.accounts)} accounts`);
+    if (T.services && n(T.services.up) != null && n(T.services.checked) != null) parts.push(`${exact(T.services.up)} of ${exact(T.services.checked)} services up`);
+    if (n(T.requests_24h) != null) parts.push(`${exact(T.requests_24h)} requests in 24 hours`);
+    if (L && n(L.live_now) != null) parts.push(`${exact(L.live_now)} live now${n(L.watching) != null ? ` (${exact(L.watching)} watching)` : ''}`);
+    if (C && n(C.earned) != null) parts.push(`${exact(C.earned)} OpenCoins earned`);
+    return `Every OpenVibe site's numbers over ${windowDays} days${parts.length ? ': ' + parts.join(', ') : ''}.`;
+}
+
+// A share line for a session report that is not public must never carry its restricted summary.
+const NEUTRAL_SESSION_SHARE = 'An OpenVibe agent session report: what was asked, what came out and the proof.';
+
 // ── Formatting: numbers as people read them; dates in UTC (Live stores "YYYY-MM-DD hh:mm:ss" in UTC) ──
 const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 const fmt = (v) => { const x = n(v); if (x == null) return '—'; return Math.abs(x) >= 1e6 ? `${(x / 1e6).toFixed(1).replace(/\.0$/, '')}M` : Math.abs(x) >= 1e4 ? `${Math.round(x / 1e3)}k` : x.toLocaleString('en-US'); };
@@ -483,7 +501,7 @@ function stats({ stats: d, days = 30, views: v = null, chatViews = null, speed =
         + `<span role="cell" data-l="Requests, 24 h">${s.traffic_24h && s.traffic_24h.requests != null ? fmt(s.traffic_24h.requests) : '—'}</span>`
         + `<span role="cell" data-l="95% answered in">${s.traffic_24h && s.traffic_24h.p95_ms != null ? `${exact(s.traffic_24h.p95_ms)} ms` : '—'}</span></div>`).join('');
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Every OpenVibe site's numbers</h1>
-<p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p>${shareButton(`Every OpenVibe site's numbers, ${days} days`, "Every OpenVibe site's numbers: page views, people, streams, OpenCoins and how fast each service answers.")}</p></header>
+<p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p>${shareButton(`Every OpenVibe site's numbers, ${days} days`, statsShareAnswer(d, days))}</p></header>
 <section class="rp-tiles" aria-label="Across the network">
 ${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), pct(T.change_pct), spark(d.pageviews_daily))}
 ${A ? tile('Accounts', exact(A.total), A.new != null ? `+${exact(A.new)} in ${d.window_days || days} days ${pct(change(A.new, A.prev))}` : '') : ''}
@@ -652,8 +670,9 @@ function sessionReport({ report: rep, signedIn = false, isOwner = false, audienc
     }
     // The one sheet (openvibe-shared/ov-share.js, loaded on the first press). For the owner, "Who can open it" is the
     // access part, which calls the SDK's router at /api/v1/session-report/<id>/share; everyone else just sends the link.
+    const shareText = audience === 'public' ? (rep.summary || rep.task.title || '') : NEUTRAL_SESSION_SHARE;
     const shareButton = '<button type="button" class="rp-btn" data-ov-share-sheet data-title="' + esc(rep.task.title) + '"'
-        + ' data-text="' + esc(shareAnswer(rep.summary || rep.task.title || '')) + '"'
+        + ' data-text="' + esc(shareAnswer(shareText)) + '"'
         + (isOwner ? ' data-kind="session-report" data-id="' + esc(rep.id) + '"'
             : ' data-url="' + esc(canon('/s/' + rep.id)) + '"') + '>Share</button>';
     body += '<section aria-labelledby="rp-ac-h"><h2 id="rp-ac-h">What to do</h2><p class="rp-act">'
