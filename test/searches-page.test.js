@@ -34,8 +34,9 @@ const { boot, check, done } = require('./helpers/boot');
             ] }) } });
             try {
                 const r = await sparse.get('/searches');
-                const bars = [...r.text.matchAll(/<rect x="([0-9.]+)%" y="[0-9.]+" width="([0-9.]+)%"/g)].map((m) => ({ x: Number(m[1]), w: Number(m[2]) }));
-                assert.strictEqual(bars.length, 3, 'one bar per observed date');
+                const bars = [...r.text.matchAll(/<rect data-date="([0-9-]+)" x="([0-9.]+)%" y="[0-9.]+" width="([0-9.]+)%"/g)].map((m) => ({ day: m[1], x: Number(m[2]), w: Number(m[3]) }));
+                assert.deepStrictEqual(bars.map((b) => b.day), ['2026-12-01', '2026-12-02', '2026-12-09'], 'bars label 1/2/9');
+                assert.ok(Math.abs((bars[2].x - bars[1].x) / (bars[1].x - bars[0].x) - 7) < 0.2, 'the 7-day gap is seven times the 1-day gap');
                 for (let i = 1; i < bars.length; i++) assert.ok(bars[i].x >= bars[i - 1].x + bars[i - 1].w - 0.01, `bars ${i - 1}/${i} overlap`);
             } finally { await sparse.close(); }
         });
