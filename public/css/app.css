@@ -622,3 +622,6 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-hours-table thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-secondary, #101828); }
 .rp-vw-hours-table th[scope="row"] { font-weight: 500; }
 .rp-vw-people-line { margin: 0; font-size: 1rem; }
+
+/* Task 81 (12-16): the home links (Last 7 days, cards, Rundown titles) show keyboard focus (#979, #2111, #2112). */
+.rp-wrap a:focus-visible { outline: 2px solid var(--room-accent, var(--accent, #3b82f6)); outline-offset: 2px; }
