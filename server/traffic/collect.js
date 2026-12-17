@@ -15,7 +15,7 @@
 const fs = require('fs');
 const { classify } = require('./agents');
 const { kindOf } = require('./paths');
-const { sourceOf, countryOf } = require('./sources');
+const { sourceOf, countryOf, AI_SOURCES } = require('./sources');
 // The one reader of browsers for every site and Report (openvibe-shared 4.399.0).
 const { clientOf } = require('openvibe-shared/analytics/clients');
 
@@ -96,7 +96,8 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
             const what = kindOf(d.m, d.u);
             const row = { t, day: new Date(t).toISOString().slice(0, 10), host, who: who.who, agent: who.agent, kind: what.kind, path: what.path,
                 status: Number(d.s) || 0, bytes: Number(d.b) || 0, ms: Math.round((Number(d.rt) || 0) * 1000), address: who.verify ? String(d.a || '') : '', verify: who.verify,
-                ref: d.ref, cc: countryOf(d.cc), client: who.who === 'person' && what.kind === 'page' ? clientOf(d.ua) : null };
+                ref: d.ref, query: typeof d.q === 'string' ? d.q : '', accept: typeof d.acc === 'string' ? d.acc : '',
+                uriPath: String(d.u || '').split('?')[0], cc: countryOf(d.cc), client: who.who === 'person' && what.kind === 'page' ? clientOf(d.ua) : null };
             if (row.verify && row.address) checks.set(`${row.address}|${row.agent}`, row.verify);
             parsed.push(row);
             if (recent) recent.add(row);   // the last ten minutes of bots (now.js): "Right now" and the hammering alert
@@ -109,6 +110,13 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
             }));
         }
         const rows = new Map();
+        const aiDays = new Map();
+        const bumpAi = (r, kind, name) => {
+            const key = `${r.day}|${r.host}|${kind}|${name}`;
+            const x = aiDays.get(key) || { day: r.day, host: r.host, kind, name, requests: 0 };
+            x.requests += 1;
+            aiDays.set(key, x);
+        };
         for (const r of parsed) {
             const verified = r.verify ? (answers.get(`${r.address}|${r.agent}`) || '') : '';
             let path = r.path;
@@ -131,6 +139,14 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
             a.ms += r.ms;
             if (r.t < a.first) a.first = r.t;
             if (r.t > a.last) a.last = r.t;
+            // The daily AI table (12-17, M17): twins, machine files for agents, and proven crawlers.
+            // A crawler counts here only when its address was proven (see the verified column above).
+            if (verified === 'yes') bumpAi(r, 'crawler', r.agent);
+            if (r.kind === 'file' && r.path.endsWith('.md')) bumpAi(r, 'twin', 'markdown');
+            else if (r.accept && r.accept.toLowerCase().includes('text/markdown')) bumpAi(r, 'twin', 'markdown');
+            if (r.path === '/llms.txt') bumpAi(r, 'llms', '/llms.txt');
+            else if (r.path === '/llms-full.txt') bumpAi(r, 'llms', '/llms-full.txt');
+            if (r.path === '/.well-known/mcp.json' || r.uriPath === '/mcp.json') bumpAi(r, 'mcp', 'mcp.json');
         }
         // v2: where people came from (a person opening a page), countries (people and bots apart), hours.
         // v3 (12-11): what people open the pages with (browser and version, system, device, an app's built-in browser).
@@ -138,11 +154,12 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         const bump = (map, key, base) => { const x = map.get(key) || { ...base, requests: 0 }; x.requests += 1; map.set(key, x); };
         for (const r of parsed) {
             if (r.who === 'person' && r.kind === 'page' && r.status < 400) {
-                let source = sourceOf(r.ref, r.host);
+                let source = sourceOf(r.ref, r.host, r.query);
                 if (source) {
                     const kept = await knownSources(r.day, r.host);
                     if (!kept.has(source)) { if (kept.size >= MAX_SOURCES) source = '(other)'; else kept.add(source); }
                     bump(sources, `${r.day}|${r.host}|${source}`, { day: r.day, host: r.host, source });
+                    if (AI_SOURCES.has(source)) bumpAi(r, 'referral', source);
                 }
             }
             if (r.client && r.status < 400) {
@@ -159,6 +176,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         out.countries = [...countries.values()];
         out.hours = [...hours.values()];
         out.clients = [...clients.values()];
+        out.aiDays = [...aiDays.values()];
         return out;
     }
 
@@ -188,6 +206,10 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                 await store.db.prepare(`INSERT INTO report_traffic_clients (day, host, browser, version, os, device, app, requests) VALUES (?::date, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (day, host, browser, version, os, device, app) DO UPDATE SET requests = report_traffic_clients.requests + EXCLUDED.requests`)
                     .run(x.day, x.host, x.browser, x.version, x.os, x.device, x.app, x.requests);
+            }
+            for (const x of rows.aiDays || []) {
+                await store.db.prepare(`INSERT INTO report_traffic_ai_days (day, host, kind, name, requests) VALUES (?::date, ?, ?, ?, ?)
+                    ON CONFLICT (day, host, kind, name) DO UPDATE SET requests = report_traffic_ai_days.requests + EXCLUDED.requests`).run(x.day, x.host, x.kind, x.name, x.requests);
             }
             for (const x of rows.hours || []) {
                 await store.db.prepare(`INSERT INTO report_traffic_hours (hour, host, who, requests) VALUES (?::timestamptz, ?, ?, ?)
@@ -245,6 +267,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         const keep = Math.max(30, days);
         const r = await store.db.prepare("DELETE FROM report_traffic_days WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_sources WHERE day < (CURRENT_DATE - ?::int)").run(keep);
+        await store.db.prepare("DELETE FROM report_traffic_ai_days WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_countries WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_clients WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_hours WHERE hour < now() - (?::int * interval '1 day')").run(HOURS_KEPT_DAYS);

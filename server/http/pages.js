@@ -157,7 +157,8 @@ function createPageRoutes(ctx) {
     r.get('/traffic', async (req, res) => {
         const days = traffic.normaliseDays(req.query.days);
         const data = ctx.store ? await traffic.summary(ctx.store, { days }).catch(() => null) : null;
-        return send(req, res, trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }));
+        const ai = ctx.store ? await traffic.aiTraffic(ctx.store, { days: 30 }).catch(() => null) : null;
+        return send(req, res, trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse(), ai }));
     });
     r.get('/traffic/sites/:host', async (req, res) => {
         const host = String(req.params.host || '').toLowerCase();

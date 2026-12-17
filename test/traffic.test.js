@@ -87,7 +87,7 @@ const UA = {
         resolve4: async (h) => (h === 'crawl-66-249-66-1.googlebot.com' ? ['66.249.66.1'] : []),
         resolve6: async () => [],
     };
-    const collector = createTrafficCollector({ store: t.ctx.store, file, verify: createVerifier({ dns }), log: { warn: () => {} } });
+    const collector = createTrafficCollector({ store: t.ctx.store, file, verify: createVerifier({ dns, lists: { 'openai-gptbot': [], 'openai-search': [], 'openai-user': [], perplexity: [] } }), log: { warn: () => {} } });   // empty CIDR lists: GPTBot stays unverified here, no network in tests (12-17, M17)
     const rows = async () => t.ctx.store.db.prepare('SELECT * FROM report_traffic_days ORDER BY host, who, agent, kind, path').all();
     try {
         await check('the collector counts what is new since its place, waits for a half-written line, and follows a rotation', async () => {
