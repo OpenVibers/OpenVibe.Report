@@ -58,6 +58,57 @@ ${rows.length ? `<div class="rp-table is-3" role="table" aria-label="OpenVibe da
 <p class="rp-fine">The same numbers are on <a href="/stats?days=${esc(String(days))}">Every OpenVibe site's numbers</a> and at <a href="/api/v1/stats?days=${esc(String(days))}"><code>/api/v1/stats</code></a>. Blank rows mean the source gave no number for that day, never zero.</p></section>`;
     return layout({ title: `Open data: OpenVibe daily numbers, ${days} days`, description: 'Download page views and new accounts per day across OpenVibe as JSON or CSV under CC BY 4.0. Counts only, open to everyone.', body, active: '/datasets', path: `/datasets${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [datasetsLib.datasetJsonLd(d)] });
 }
+
+/** The weekly State of OpenVibe: dated numbers and topics from the same open sources, with a Markdown-first twin. */
+function state({ stats, rundown, topics } = {}) {
+    const d = stats || {};
+    const T = d.totals || {};
+    const L = d.live || null;
+    const A = d.accounts || null;
+    const C = d.coins || null;
+    const read = d.generated_at || null;
+    const weekEnd = read ? day(read) : '';
+    const readTime = read ? `<time datetime="${esc(read)}">${esc(day(read))}</time>` : '';
+    const facts = [];
+    const add = (label, value, sub = '') => { if (value != null && value !== '') facts.push({ label, value, sub }); };
+    add(`Page views, ${d.window_days || 7} days`, T.pageviews != null ? exact(T.pageviews) : null, T.change_pct != null ? `${Number(T.change_pct) > 0 ? '+' : ''}${T.change_pct}% vs the period before` : '');
+    if (A) add('New accounts', A.new != null ? exact(A.new) : (T.accounts != null ? exact(T.accounts) : null), A.total != null ? `${exact(A.total)} accounts in all` : '');
+    else if (T.accounts != null) add('Accounts', exact(T.accounts));
+    if (T.sites_open != null) add('Sites open', exact(T.sites_open));
+    if (T.services) add('Services up', `${exact(T.services.up)} of ${exact(T.services.checked)}`);
+    if (T.requests_24h != null) add('Requests, 24 h', fmt(T.requests_24h));
+    if (L) {
+        add('Streams', L.streams != null ? fmt(L.streams) : null);
+        add('Hours watched', L.hours_watched != null ? fmt(L.hours_watched) : null);
+        add('Chat messages', L.messages != null ? fmt(L.messages) : null);
+    }
+    if (C) add('OpenCoins earned', C.earned != null ? fmt(C.earned) : null, C.earned_window != null ? `+${fmt(C.earned_window)} this window` : '');
+    const topTopics = ((topics && Array.isArray(topics.topics) && topics.topics) || (rundown && Array.isArray(rundown.trending) && rundown.trending) || []).slice(0, 6);
+    const lead = rundown && rundown.lead ? rundown.lead : null;
+    const leadHTML = lead && lead.title ? `<section aria-labelledby="rp-st-lead-h"><h2 id="rp-st-lead-h">The lead story</h2><p class="rp-summary"><strong><a href="${lead.stream_id ? `/rundown/e/${encodeURIComponent(lead.stream_id)}` : '/rundown'}">${esc(lead.title)}</a></strong>${lead.what ? ` — ${esc(lead.what)}` : ''}</p></section>` : '';
+    const topicsHTML = topTopics.length ? `<section aria-labelledby="rp-st-topics-h"><div class="rp-head-row"><h2 id="rp-st-topics-h">What streamers talked about</h2><a class="rp-more" href="/rundown">The Rundown${kit.icon('chevron')}</a></div><ul class="rp-topics">${topTopics.map((t, i) => topicCard(t, i)).join('')}</ul></section>` : '';
+    const body = `<header class="rp-page-h"><p class="rp-kicker">Weekly state${weekEnd ? ` · week ending ${esc(weekEnd)}` : ''}</p><h1>State of OpenVibe</h1>
+<p class="rp-lede">The week across OpenVibe in dated numbers and topics, from each site's own counts. Counts only, never about a person.${read ? ` Read ${readTime}.` : ''}</p></header>
+<section aria-labelledby="rp-st-num-h"><h2 id="rp-st-num-h">This week in numbers</h2>
+${facts.length ? `<div class="rp-minis">${facts.map((f) => `<div><b>${esc(f.value)}</b><span>${esc(f.label)}${f.sub ? ` · ${esc(f.sub)}` : ''}</span></div>`).join('')}</div>` : '<p class="rp-fine">No numbers answered for this week.</p>'}
+<p class="rp-fine">${read ? `Every fact is dated as of ${readTime}.` : 'Facts carry the source date when the source gives one.'} The same numbers: <a href="/stats?days=7">Every OpenVibe site's numbers</a> and <a href="/api/v1/stats?days=7"><code>/api/v1/stats?days=7</code></a>.</p></section>
+${leadHTML}
+${topicsHTML}
+<section aria-labelledby="rp-st-src-h"><h2 id="rp-st-src-h">Where these come from</h2><p class="rp-fine">Page views come from the shared navbar's anonymous counter; accounts and service status from OpenVibe.Network; streams, chat and topics from OpenVibe.Live. The daily table is downloadable as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=7">Datasets</a>. This page is also available as <a href="/state.md">Markdown</a>.</p></section>`;
+    return layout({
+        title: `State of OpenVibe${weekEnd ? `, week ending ${weekEnd}` : ''}`,
+        description: 'The week across OpenVibe in dated numbers and topics: page views, accounts, sites, services, streams and what streamers talked about.',
+        body, active: '/stats', path: '/state', agent: true,
+        jsonLd: [seo.jsonLd.article({
+            headline: `State of OpenVibe${weekEnd ? `, week ending ${weekEnd}` : ''}`,
+            url: canon('/state'),
+            description: "The week across OpenVibe in dated numbers and topics, from each site's own counts.",
+            datePublished: read || undefined,
+            dateModified: read || undefined,
+            author: 'OpenVibe',
+        })],
+    });
+}
 const NETWORK = 'https://openvibe.network';
 const LIVE = 'https://openvibe.live';
 const BENCH = 'https://openvibe.compare';
@@ -1275,4 +1326,4 @@ function notFound() {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p></header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };
