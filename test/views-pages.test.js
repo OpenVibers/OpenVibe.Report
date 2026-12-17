@@ -38,7 +38,7 @@ const PEOPLE = { total: 80, new: 50, returning: 30 };
 
 function fakeViews({ down = false, hiddenPeople = false } = {}) {
     const asked = [];
-    const state = { hiddenPeople, noBotDays: false };
+    const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false };
     return {
         asked, state,
         async aggregate(q, opts) {
@@ -46,6 +46,7 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             const merged = { ...q, ...extra };
             asked.push({ ...merged, real: !!(opts && opts.real) });
             if (down) return null;
+            const totals = state.noImpressions ? { ...TOTALS, impressions: 0 } : state.noPeople ? { ...TOTALS, people: 0 } : TOTALS;
             const window = { from: '2026-12-10', to: '2026-12-16', real: true };
             const split = {
                 ...(merged.by_hour ? { hours: HOURS } : {}),
@@ -53,14 +54,14 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             };
             const daily = state.noBotDays ? DAILY.map(({ bot_views, ...r }) => r) : DAILY;
             if (q.offset_days) return { ...window, rows: [{ id: 'x', creator: CREATOR }], totals: PREV };
-            if (q.scope === 'creator') return { ...window, rows: [{ id: q.id }], totals: TOTALS, daily, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}), ...split };
-            if (q.scope === 'site') return { ...window, rows: [{ id: 'live', site: 'openvibe.live', views: 300, people: 50 }, { id: 'video', site: 'openvibe.video', views: 200, people: 30 }], totals: TOTALS };
+            if (q.scope === 'creator') return { ...window, rows: [{ id: q.id }], totals, daily, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}), ...split };
+            if (q.scope === 'site') return { ...window, rows: [{ id: 'live', site: 'openvibe.live', views: 300, people: 50 }, { id: 'video', site: 'openvibe.video', views: 200, people: 30 }], totals };
             if (q.scope === 'item' && q.id) {
                 if (q.id === '404') return { ...window, rows: [], totals: {} };
                 const owner = q.id === 'theirs' ? OTHER : CREATOR;
-                return { ...window, rows: [{ id: `live:clip:${q.id}`, service: 'live', kind: 'clip', item_id: q.id, creator: owner }], totals: TOTALS, daily, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}), ...split };
+                return { ...window, rows: [{ id: `live:clip:${q.id}`, service: 'live', kind: 'clip', item_id: q.id, creator: owner }], totals, daily, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}), ...split };
             }
-            if (q.scope === 'item') return { ...window, rows: [{ id: 'live:clip:12', service: 'live', kind: 'clip', item_id: '12', creator: CREATOR, views: 300, people: 50, watched: 60 }, { id: 'media:vod:9', service: 'media', kind: 'vod', item_id: '9', creator: CREATOR, views: 200, people: 30, watched: 40 }], totals: TOTALS };
+            if (q.scope === 'item') return { ...window, rows: [{ id: 'live:clip:12', service: 'live', kind: 'clip', item_id: '12', creator: CREATOR, views: 300, people: 50, watched: 60 }, { id: 'media:vod:9', service: 'media', kind: 'vod', item_id: '9', creator: CREATOR, views: 200, people: 30, watched: 40 }], totals };
             return null;
         },
         async retention(ref) {
@@ -129,6 +130,22 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             assert.ok(hidden.text.includes('Fewer than 5 people, so the split is not shown'), 'the under-5 floor');
             assert.ok(!hidden.text.includes('came back within 30 days'));
             viewsData.state.hiddenPeople = false;
+        });
+
+        await check('click-through and completion are plain rates, shown on both pages and omitted with no base', async () => {
+            const creatorPage = await t.get('/views?days=7', as(creator));
+            assert.ok(creatorPage.text.includes('<h2 id="rp-vw-rates-h">Click-through and completion</h2>'));
+            assert.ok(creatorPage.text.includes('<b>Click-through</b> 10% of impressions became a watch <small>(100 watched after 1,000 times seen in feeds)</small>'), '100 watched of 1,000 impressions is 10%');
+            assert.ok(creatorPage.text.includes('<b>Completion</b> 12.5% of people watched to the end <small>(10 of 80 people)</small>'), '10 of 80 people finished');
+            const itemPage = await t.get('/views/i?service=live&kind=clip&id=12', as(creator));
+            assert.ok(itemPage.text.includes('<b>Click-through</b> 10% of impressions became a watch') && itemPage.text.includes('<b>Completion</b> 12.5% of people watched to the end'), 'the item page shows the same rates');
+            viewsData.state.noImpressions = true;
+            const noImpr = await t.get('/views?days=7', as(creator));
+            assert.ok(!noImpr.text.includes('<b>Click-through</b>') && noImpr.text.includes('<b>Completion</b> 12.5%'), 'no impressions: no click-through rate, completion still shown');
+            viewsData.state.noImpressions = false; viewsData.state.noPeople = true;
+            const noPeople = await t.get('/views?days=7', as(creator));
+            assert.ok(noPeople.text.includes('<b>Click-through</b> 10%') && !noPeople.text.includes('<b>Completion</b>'), 'no people: no completion rate, click-through still shown');
+            viewsData.state.noPeople = false;
         });
 
         await check('an item of theirs: the same, plus how far people watched', async () => {

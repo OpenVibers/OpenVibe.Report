@@ -88,6 +88,29 @@ function truth(doc) {
 </section>`;
 }
 
+/**
+ * The two rates that turn the totals into a story: click-through (impressions that became a watch) and completion
+ * (people who watched to the end). Media sends both as 0–1 fractions; derive the same fractions from its own totals
+ * when an older answer lacks them. No denominator means no rate, never a made-up zero.
+ */
+function rates(doc) {
+    const t = doc.totals || {};
+    const impressions = num(t.impressions);
+    const watched = num(t.watched);
+    const people = num(t.people);
+    const completed = num(t.completed);
+    let click = num(t.click_through);
+    if (click == null && impressions != null && impressions > 0 && watched != null) click = watched / impressions;
+    let completion = num(t.completion);
+    if (completion == null && people != null && people > 0 && completed != null) completion = completed / people;
+    const pct = (x) => Math.round(Math.max(0, Math.min(1, x)) * 1000) / 10;
+    const rows = [];
+    if (click != null && impressions > 0) rows.push(`<li><b>Click-through</b> ${esc(pct(click))}% of impressions became a watch <small>(${exact(watched || 0)} watched after ${exact(impressions)} times seen in feeds)</small></li>`);
+    if (completion != null && people > 0) rows.push(`<li><b>Completion</b> ${esc(pct(completion))}% of people watched to the end <small>(${exact(completed || 0)} of ${exact(people)} people)</small></li>`);
+    if (!rows.length) return '';
+    return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Click-through and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
+}
+
 const STAGE_WORDS = {
     impressions: ['Seen in feeds', 'A card at least half on screen for a second'],
     views: ['Public views', 'Every count above, the public number'],
@@ -263,6 +286,7 @@ ${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this
 ${last48(doc)}
 ${peopleSplit(doc)}
 ${truth(doc)}
+${rates(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${bySite(doc)}${crawlers(doc)}</div></div>`}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
@@ -279,6 +303,7 @@ ${last48(doc)}
 ${peopleSplit(doc)}
 ${curve(retention)}
 ${truth(doc)}
+${rates(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
 <div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true })}</div>
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
@@ -297,4 +322,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord };
+module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates };
