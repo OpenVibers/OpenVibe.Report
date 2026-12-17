@@ -31,13 +31,10 @@ function networkDataset() {
         name: 'Every number on OpenVibe',
         url: 'https://openvibe.report/stats',
         description: 'Page views, visitors, live streams, chat, OpenCoins and service speed across every OpenVibe site, counted by the sites themselves and published as open JSON.',
-        license: datasetsLib.LICENSE,
         creator: 'OpenVibe',
         keywords: ['OpenVibe', 'web analytics', 'live streaming', 'page views', 'service status', 'open data'],
         distribution: [
             { '@type': 'DataDownload', name: 'Network numbers', contentUrl: 'https://openvibe.report/api/v1/stats', encodingFormat: 'application/json' },
-            { '@type': 'DataDownload', name: 'Network daily numbers (JSON)', contentUrl: 'https://openvibe.report/datasets/network-daily.json', encodingFormat: 'application/json' },
-            { '@type': 'DataDownload', name: 'Network daily numbers (CSV)', contentUrl: 'https://openvibe.report/datasets/network-daily.csv', encodingFormat: 'text/csv' },
             { '@type': 'DataDownload', name: 'AI results and cost per task', contentUrl: 'https://openvibe.report/api/v1/ai/results', encodingFormat: 'application/json' },
             { '@type': 'DataDownload', name: 'The Rundown topics', contentUrl: 'https://openvibe.report/api/v1/rundown/topics', encodingFormat: 'application/json' },
         ],

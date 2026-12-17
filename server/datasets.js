@@ -31,9 +31,10 @@ function networkDaily(stats, { days = 30, base = 'https://openvibe.report' } = {
     const byDay = new Map();
     const add = (day, key, value) => {
         const d = cleanDay(day);
-        if (!d) return;
+        const v = amount(value);
+        if (!d || v == null) return;   // observed values only: a missing number is not a zero
         const row = byDay.get(d) || { date: d, page_views: null, new_accounts: null };
-        row[key] = amount(value);
+        row[key] = v;
         byDay.set(d, row);
     };
     const pv = stats && Array.isArray(stats.pageviews_daily) ? stats.pageviews_daily : [];

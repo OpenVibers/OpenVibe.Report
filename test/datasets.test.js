@@ -96,13 +96,13 @@ const jsonLd = (html) => [...html.matchAll(/<script type="application\/ld\+json"
             assert.ok(full.text.includes('### Open datasets') && full.text.includes('URL: https://openvibe.report/datasets'), 'llms-full describes the dataset page');
         });
 
-        await check('stats page keeps the open dataset JSON-LD with the license and downloads', async () => {
+        await check('stats page links the downloads but keeps CC BY only on the daily dataset', async () => {
             const r = await t.get('/stats?days=7');
             assert.strictEqual(r.status, 200);
             assert.ok(r.text.includes('/datasets?days=7'), 'stats links to the downloads');
             const ds = jsonLd(r.text).find((x) => x['@type'] === 'Dataset');
-            assert.ok(ds && ds.license === 'https://creativecommons.org/licenses/by/4.0/', 'stats dataset has its license');
-            assert.ok(ds.distribution.some((d) => d.contentUrl.includes('/datasets/network-daily.csv')), 'stats dataset names the CSV');
+            assert.ok(ds && ds.license === undefined, 'the broad stats Dataset (AI results, Rundown topics too) names no CC BY license');
+            assert.ok(!JSON.stringify(ds).includes('creativecommons.org/licenses/by/4.0'), 'CC BY is not applied to the broad dataset');
         });
 
         await check('CSV cells are safe for spreadsheets and escaped', () => {

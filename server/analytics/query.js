@@ -75,8 +75,15 @@ function daySum(idx, metric, scope, id, from, to) {
     }
     return seen ? total : null;
 }
+// Observed days only: a day with no recorded number is left out, while a recorded zero stays (the
+// export promises no filled missing days; a zero is a real observation).
 function daySeries(idx, metric, scope, id, days) {
-    return days.map((day) => ({ day, n: dayGet(idx, metric, scope, id, day) || 0 }));
+    const out = [];
+    for (const day of days) {
+        const value = dayGet(idx, metric, scope, id, day);
+        if (value != null) out.push({ day, n: value });
+    }
+    return out;
 }
 function winGet(idx, metric, scope, id) {
     const r = idx.win.get(`${scope}|${id}|${metric}`);
@@ -185,7 +192,13 @@ async function reportStats(store, days = 30, { now = () => Date.now() } = {}) {
     let pageviewsDaily = null;
     if (networkHasDaily) pageviewsDaily = daySeries(idx, 'pageviews', 'network', 'network', w.days);
     else if (sites.some((s) => s.daily)) {
-        pageviewsDaily = w.days.map((d) => ({ day: d, n: sites.reduce((a, s) => a + ((s.daily && s.daily.find((x) => x.day === d)) || {}).n || 0, 0) }));
+        // Sum only the days at least one site actually reported; a reported zero is kept, a missing day is not filled.
+        const byDay = new Map();
+        for (const s of sites) for (const p of (s.daily || [])) {
+            if (!p || !p.day || p.n == null) continue;
+            byDay.set(p.day, (byDay.get(p.day) || 0) + Number(p.n));
+        }
+        pageviewsDaily = [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([day, n]) => ({ day, n }));
     }
 
     const accountsTotal = winGet(idx, 'accounts_total', 'network', 'network');
