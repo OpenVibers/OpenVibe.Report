@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const seo = require('openvibe-shared/seo');
+const { robotsGreeting } = require('openvibe-shared/agent-hospitality');
 const express = require('express');
 
 const SITE_NAME = 'OpenVibe.Report';
@@ -40,7 +41,8 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
 
     r.get('/robots.txt', (_req, res) => {
         res.type('text/plain').set('Cache-Control', CACHE).send(
-            '# openvibe.report: the public pages are for search and AI crawlers; the JSON API is not.\n'
+            robotsGreeting().join('\n') + '\n'
+            + '# openvibe.report: the public pages are for search and AI crawlers; the JSON API is not.\n'
             + `# Agent manifest: ${abs('/.well-known/agent.json')}\n`
             + seo.robotsTxt({ sitemaps: [abs('/sitemap.xml')], disallow: ['/api/'] }),
         );
