@@ -178,8 +178,18 @@ function bars(points, label, { h = 140 } = {}) {
     const pts = fillDays((points || []).filter((p) => p && n(p.n) != null).map((p) => ({ day: p.day, n: Number(p.n) || 0 })));
     if (pts.length < 2) return '';
     const max = Math.max(1, ...pts.map((p) => Number(p.n)));
-    const w = 100 / pts.length;
-    const cols = pts.map((p, i) => { const v = Number(p.n); const bh = Math.max(1.5, (v / max) * (h - 18)); return `<rect x="${(i * w + w * 0.14).toFixed(2)}%" y="${(h - bh).toFixed(1)}" width="${(w * 0.72).toFixed(2)}%" height="${bh.toFixed(1)}" rx="3"><title>${esc(day(p.day))}: ${exact(v)}</title></rect>`; }).join('');
+    const times = pts.map((p) => Date.parse(`${p.day}T00:00:00Z`));
+    const t0 = Math.min(...times), t1 = Math.max(...times);
+    const spanDays = Math.max(1, (t1 - t0) / 86400000);
+    const bw = Math.min(12, 100 / Math.max(1, pts.length) * 0.7);
+    const cols = pts.map((p, i) => {
+        const v = Number(p.n);
+        const bh = Math.max(1.5, (v / max) * (h - 18));
+        const frac = (times[i] - t0) / Math.max(1, t1 - t0);
+        const x = Math.max(0, Math.min(100 - bw, 4 + frac * 92 - bw / 2));
+        return `<rect x="${x.toFixed(2)}%" y="${(h - bh).toFixed(1)}" width="${bw.toFixed(2)}%" height="${bh.toFixed(1)}" rx="3"><title>${esc(day(p.day))}: ${exact(v)}</title></rect>`;
+    }).join('');
+    void spanDays;
     const first = pts[0], last = pts[pts.length - 1];
     return `<figure class="rp-bars"><svg viewBox="0 0 100 ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(`${label}: ${pts.map((p) => `${day(p.day)} ${exact(p.n)}`).join(', ')}`)}">${cols}</svg>`
         + `<figcaption><span>${esc(day(first.day))}</span><span>${esc(day(last.day))}</span></figcaption></figure>`;
