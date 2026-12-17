@@ -289,13 +289,19 @@ function createSessionReports({ store, config, log = console, sharing = null }) 
     }
 
     /**
-     * The public reports, newest first, for a page. (The sitemap and Search read listPublic's id order, which is the
-     * cursor its paging needs.)
+     * The public reports, newest first, for a page or feed. Effective public visibility (the sharing system's row,
+     * falling back to the legacy column), newest-first ordering and the limit all happen in SQL before the LIMIT, so
+     * a long history can never hide newer reports behind an ID-ordered first page.
      */
     async function listPublicNewest({ limit = 24 } = {}) {
-        const all = await listPublic({ limit: 500 });
-        return all.sort((a, b) => (String(b.created_at || '') < String(a.created_at || '') ? -1 : String(b.created_at || '') > String(a.created_at || '') ? 1 : (a.id < b.id ? 1 : -1)))
-            .slice(0, Math.max(1, Math.min(200, Number(limit) || 24)));
+        if (!db) return [];
+        const cap = Math.max(1, Math.min(200, Number(limit) || 24));
+        const rows = await db.prepare(`SELECT r.* FROM report_sessions r
+             LEFT JOIN shares s ON s.service = 'report' AND s.kind = 'session-report' AND s.resource_id = r.id
+             WHERE COALESCE(s.audience, CASE r.visibility
+                     WHEN 'public' THEN 'public' WHEN 'unlisted' THEN 'link' ELSE 'private' END) = 'public'
+             ORDER BY r.created_at DESC, r.id DESC LIMIT ?`).all(cap);
+        return rows.map(rowToReport);
     }
 
     /** The public reports written today (the Rundown's "What agents built today"). */

@@ -76,8 +76,10 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
             items,
         }, { format });
         const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
+        // Titles and summaries can leave public access when an owner revokes a report: make every fetch revalidate
+        // the ETag so a cached feed never keeps serving a now-private report.
         res.type(format === 'rss' ? 'application/rss+xml; charset=utf-8' : 'application/atom+xml; charset=utf-8')
-            .set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+            .set('Cache-Control', 'public, max-age=0, must-revalidate').set('ETag', etag);
         if (String(req.headers['if-none-match'] || '').split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
         return res.send(xml);
     }

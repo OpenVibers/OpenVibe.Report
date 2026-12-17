@@ -65,7 +65,7 @@ const atomProblems = (xml) => {
         await check('RSS and Atom list only public reports with valid Atom, escaping and validators', async () => {
             const rss = await t.get('/feed.xml');
             assert.strictEqual(rss.status, 200, rss.text);
-            assert.strictEqual(rss.headers.get('cache-control'), 'public, max-age=300');
+            assert.strictEqual(rss.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
             assert.ok(rss.headers.get('etag'));
             assert.ok(rss.text.includes(`https://openvibe.report/s/${pubId}`));
             assert.ok(rss.text.includes(xmlEsc('Ship the checkout page & tests')));
@@ -84,6 +84,15 @@ const atomProblems = (xml) => {
             assert.strictEqual(entries.length, 1, 'only the one public report');
             assert.ok(!atom.text.includes('Secret private title') && !atom.text.includes('Private summary') && !atom.text.includes('Link-only'), 'nonpublic reports never enter Atom');
             assert.strictEqual((await t.get('/feed.atom', { headers: { 'if-none-match': atom.headers.get('etag') } })).status, 304);
+
+            // Revoking public access removes the title/summary on the next revalidation, not after a stale cache.
+            const beforeEtag = rss.headers.get('etag');
+            await t.ctx.store.db.prepare("UPDATE shares SET audience = 'private' WHERE service = 'report' AND kind = 'session-report' AND resource_id = ?").run(pubId);
+            const after = await t.get('/feed.xml');
+            assert.strictEqual(after.status, 200);
+            assert.ok(!after.text.includes('Ship the checkout page & tests') && !after.text.includes('Asked for a checkout page'), 'revoked report leaves the feed');
+            assert.notStrictEqual(after.headers.get('etag'), beforeEtag, 'revocation changes the validator');
+            assert.strictEqual((await t.get('/feed.xml', { headers: { 'if-none-match': beforeEtag } })).status, 200, 'old cache must revalidate');
         });
 
         await check('head links on pages and llms.txt Feeds line', async () => {
@@ -98,5 +107,29 @@ const atomProblems = (xml) => {
             assert.ok(/Feeds/.test(llms.text));
         });
     } finally { await t.close(); }
+
+    // More than 500 reports: effective-public filtering, newest-first sort and the limit happen in SQL, so the newest
+    // reports are never hidden behind the first 500 ID-ordered rows.
+    const bulk = await boot({ db: true, verifyServiceToken, now: () => Date.parse('2026-12-17T10:00:00Z') });
+    try {
+        const db = bulk.ctx.store.db;
+        const base = Date.parse('2026-12-01T00:00:00Z');
+        for (let i = 1; i <= 510; i++) {
+            await db.prepare(`INSERT INTO report_sessions (id, owner, source, task_ref, task_title, outcome, summary, proof, visibility, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`).run(
+                `rps_BULK${String(i).padStart(22, '0')}`, OWNER, 'codes', `tsk_bulk_${String(i).padStart(4, '0')}`,
+                `Bulk report ${i}`, 'done', `Bulk summary ${i}`, '{}', 'public',
+                new Date(base + i * 60_000).toISOString(), new Date(base + i * 60_000).toISOString(),
+            );
+        }
+        await check('feed sorts and limits newest first in SQL beyond 500 public reports', async () => {
+            const atom = await bulk.get('/feed.atom');
+            assert.strictEqual(atom.status, 200, atom.text);
+            const titles = [...atom.text.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => m[1]);
+            assert.ok(titles.includes('Bulk report 510') && titles.includes('Bulk report 461'), 'newest 50 included');
+            assert.ok(!titles.includes('Bulk report 460') && !titles.includes('Bulk report 1'), 'older reports limited out');
+            assert.strictEqual(titles.filter((t) => /^Bulk report /.test(t)).length, 50, '50 newest reports');
+        });
+    } finally { await bulk.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
