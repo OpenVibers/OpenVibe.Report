@@ -1,0 +1,6 @@
+'use strict';
+const assert=require('assert'), fs=require('fs'), os=require('os'), path=require('path');
+const h=require('openvibe-shared/browser-harness');
+const {boot}=require('./helpers/boot');
+if(!h.findChrome()) throw new Error('Chrome is required for menu-wrapper-focus-chrome');
+(async()=>{const t=await boot();const dir=fs.mkdtempSync(path.join(os.tmpdir(),'menu-ring-'));const b=await h.launch({tmpDir:dir});try{const p=await h.openPage(b,await b.newContext(),{width:1280,height:900});await p.goto(t.base+'/');await p.evaluate(`(()=>{const b=document.querySelector('.ovnav-orb')||document.querySelector('.ovs-orb');if(b)b.click()})()`);await p.evaluate('new Promise(r=>setTimeout(r,400))');const input=await p.evaluate("!!document.querySelector('.ovs-input')");assert.ok(input,'the shared menu opened');await p.evaluate("document.querySelector('.ovs-input').focus()");const shadow=await p.evaluate("getComputedStyle(document.querySelector('.ovs-bar')).boxShadow");assert.ok(shadow && shadow!=='none' && /rgb|color/.test(shadow),`wrapper ring visible: ${shadow}`);}finally{await b.close();await t.close();fs.rmSync(dir,{recursive:true,force:true})}})().catch(e=>{process.stderr.write(String(e.stack||e)+'\n');process.exit(1)});
