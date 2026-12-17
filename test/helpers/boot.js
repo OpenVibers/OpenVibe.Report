@@ -202,6 +202,7 @@ async function boot(opts = {}) {
         ...(opts.searchTrends ? { searchTrends: opts.searchTrends } : {}),
         ...(opts.aiCatalogue ? { aiCatalogue: opts.aiCatalogue } : {}),
         ...(opts.verifyServiceToken ? { verifyServiceToken: opts.verifyServiceToken } : {}),
+        ...(opts.indexnowFetch ? { indexnowFetch: opts.indexnowFetch } : {}),
         ...(opts.shareNetwork ? { shareNetwork: opts.shareNetwork } : {}),
         releaseEnv: { ...process.env, RELEASE_COMMIT: '0000000' },
     });

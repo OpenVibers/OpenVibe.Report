@@ -30,14 +30,14 @@ const TO_VISIBILITY = { private: 'private', link: 'unlisted', public: 'public', 
 const AUDIENCES = ['public', 'link', 'people', 'private'];
 const STAFF_ROLES = ['global_mod', 'admin', 'owner'];
 
-let state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null };
+let state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null, onPublic: null };
 
 /**
  * Build the share store. Called once by the app with the store and config; tests may pass their own network client and
  * notification adapter.
  */
-function init({ store, network = null, events = null, notify = null, onAudienceChange = null } = {}) {
-    state = { store: store || null, shares: null, loaded: false, network, events, notify, onAudienceChange };
+function init({ store, network = null, events = null, notify = null, onAudienceChange = null, onPublic = null } = {}) {
+    state = { store: store || null, shares: null, loaded: false, network, events, notify, onAudienceChange, onPublic };
     return available();
 }
 
@@ -73,6 +73,9 @@ async function defaultAudienceChange(ref, audience, tx) {
         if (index && typeof index.syncReport === 'function') await index.syncReport(ref.id, audience, tx);
     } catch (err) {
         console.warn(`[Sharing] the search copy of ${ref.id} was not updated: ${err.message}`);
+    }
+    if (audience === 'public' && typeof state.onPublic === 'function') {
+        try { state.onPublic(ref.id); } catch { /* a ping failure never fails the owner's save */ }
     }
 }
 
@@ -238,5 +241,5 @@ module.exports = {
     SERVICE, KIND, AUDIENCES, FROM_VISIBILITY, TO_VISIBILITY,
     init, available, register, canView, audienceOf, shareRow, memberSubjects, describe, router, flushDeliveries,
     visibilityFor, audienceFor, viewerOf,
-    _reset() { state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null }; _events = null; },
+    _reset() { state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null, onPublic: null }; _events = null; },
 };
