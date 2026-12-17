@@ -67,7 +67,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                 ...(dayOf(p.generated_at) ? { lastmod: dayOf(p.generated_at) } : {}),
             })),
         ].map((p) => ({ ...p, ...(lastmod && !p.lastmod ? { lastmod } : {}) }));
-        res.type('application/xml').set('Cache-Control', CACHE).send(seo.sitemapXml(pages));
+        res.type('application/xml').set('Cache-Control', 'no-store').send(seo.sitemapXml(pages));
     });
 
     // The site as llms.txt describes it, shared by /llms.txt and /llms-full.txt (SEO-33).

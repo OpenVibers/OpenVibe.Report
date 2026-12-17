@@ -310,3 +310,11 @@ Their first provider offer has the lowest known own-page output price, breaking
 ties by input price; input/output/cached prices always come from that same offer.
 Provider measurements join only routed offers. Other offers display “Not routed
 here”; missing measurements on routed offers display “Not measured yet”.
+
+### Network username rollout
+
+Deploy Network's authoritative alias/identity projection before this release. Current Report profile routes and the sitemap read Network, not delayed username columns. Keep global renames dark until Report's old readers are drained and its 0016 expand and 0017 delayed contract have both applied; the SDK enforces the normal seven-day compatibility window. Do not bypass that gate in production or roll back into the old username reader once handles can be reused. Configure the existing Report service identity resolver and purge pre-change Report profile/API/sitemap edge caches.
+
+Public older snapshots keep site/activity/AI figures, but stream and revenue sections require a fresh identity-bound snapshot. An owner opening /me refreshes that snapshot; successful publish settings remain subject-owned. No private data is transferred or exposed by resolving an old handle. Channel rows without a proven subject are not joined to signed-in creator analytics, and are not silently repaired via the current holder of their old name. Stable share links are /people/<subject>.
+
+Deploy Live’s immutable recap and speaker routes first, then set REPORT_NETWORK_USERNAMES=1 before enabling Network rename. The flag switches person-specific rundown/recap and creator view reads to verified subjects without serving name-keyed caches; public handle aliases use no-store redirects. The network-wide aggregate and agent digest paths still need an end-to-end reindex/cached attribution acceptance test before general availability.

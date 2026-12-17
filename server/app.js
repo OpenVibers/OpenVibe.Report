@@ -92,7 +92,7 @@ async function createApp(opts = {}) {
 
     // `store: null` is a deliberate no-database process (most unit tests); undefined opens the configured one.
     const store = opts.store !== undefined ? opts.store : await openStore(config, { now, log });
-    const network = opts.network || createNetworkClient({ config, fetchImpl, log, now });
+    const network = opts.network || createNetworkClient({ config, fetchImpl, log, now, internalIdentity: opts.shareNetwork });
     const searchTrends = opts.searchTrends || createSearchTrendsClient({ config, fetchImpl, log, now });
     const live = opts.live || createLiveClient({ config, fetchImpl, log, now });
     const billing = opts.billing || createBillingClient({ config, fetchImpl, log, now });

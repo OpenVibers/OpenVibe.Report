@@ -131,7 +131,18 @@ function createLiveClient({ config = {}, fetchImpl = globalThis.fetch, log = con
         return sharedRecap(`recaps:channel:${key}`, `/api/recap/channel/${encodeURIComponent(username)}`, TTL.channelRecaps, 'live channel recaps');
     }
 
-    return { rundown, topics, speed, speedDay, topic, episode, speaker, recap, channelRecaps, cache, baseUrl, ttlMs: TTL, settled: () => Promise.all([...refreshing.values()]) };
+    async function channelBySubject(subject, kind) {
+        if (typeof subject !== 'string' || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject)) return null;
+        const which = kind === 'speaker' ? 'rundown/s' : 'recap/channel';
+        const result = await requestJsonMeta(`${baseUrl}/api/${which}/by-subject/${encodeURIComponent(subject)}`, {
+            fetchImpl, log, timeoutMs, label: 'live channel by immutable account',
+        });
+        if (result.status !== 200) return null;
+        const actual = kind === 'speaker' ? result.data?.user?.subject_id : result.data?.subject_id;
+        return actual === subject ? result.data : null;
+    }
+
+    return { rundown, topics, speed, speedDay, topic, episode, speaker, recap, channelRecaps, channelBySubject, cache, baseUrl, ttlMs: TTL, settled: () => Promise.all([...refreshing.values()]) };
 }
 
 module.exports = { createLiveClient, TTL };

@@ -180,12 +180,12 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
 
     async function save({ subject, person, published, document }) {
         if (!db || !subject) return;
-        await db.prepare(`INSERT INTO report_me_stats (subject, username, display_name, avatar_url, published, snapshot, snapshot_at, updated_at)
-            VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, now(), now())
+        await db.prepare(`INSERT INTO report_me_stats (subject, username, display_name, avatar_url, published, snapshot, snapshot_at, updated_at, stable_identity_snapshot)
+            VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, now(), now(), true)
             ON CONFLICT (subject) DO UPDATE SET
                 username = excluded.username, display_name = excluded.display_name, avatar_url = excluded.avatar_url,
                 published = excluded.published, snapshot = excluded.snapshot, snapshot_at = excluded.snapshot_at,
-                updated_at = now()`)
+                updated_at = now(), stable_identity_snapshot = true`)
             .run(String(subject), person.username, person.display_name, person.avatar_url || null, JSON.stringify(published), JSON.stringify(document));
     }
 
@@ -202,7 +202,7 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
         const notes = [];
         const [history, stats, ai, reports] = await Promise.all([
             network && typeof network.history === 'function' && token ? network.history(token, { limit: HISTORY_LIMIT }).catch(() => null) : Promise.resolve(null),
-            analytics && typeof analytics.channel === 'function' ? analytics.channel(person.username, windowDays).catch(() => null) : Promise.resolve(null),
+            analytics && typeof analytics.channel === 'function' ? analytics.channel(person.username, windowDays, { creatorSubject: subject }).catch(() => null) : Promise.resolve(null),
             aiUsage && typeof aiUsage.forPerson === 'function' ? aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : Promise.resolve(null),
             sessionReports && typeof sessionReports.listForOwner === 'function' ? sessionReports.listForOwner(subject, { limit: 200 }).catch(() => null) : Promise.resolve(null),
         ]);
@@ -222,7 +222,7 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
         if (totals) {
             const streams = int(totals.streams);
             const seconds = n(totals.stream_seconds);
-            if (streams > 0) made.push({ key: 'streams', label: 'Streams', count: streams, unit: 'streams', href: `${liveBase}/@${encodeURIComponent(person.username)}` });
+            if (streams > 0) made.push({ key: 'streams', label: 'Streams', count: streams, unit: 'streams', href: `${liveBase}/u/${encodeURIComponent(subject)}` });
             if (seconds > 0) made.push({ key: 'stream_hours', label: 'Hours streamed', count: Math.round((seconds / 3600) * 10) / 10, unit: 'hours' });
         }
         if (Array.isArray(reports)) {
@@ -283,17 +283,39 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
 
     /** The public document: the snapshot with only the published sections. null when there is no such person/row. */
     async function publicFor(username) {
-        if (!db || !USERNAME_RE.test(String(username || ''))) return null;
-        let row;
-        try { row = await db.prepare('SELECT * FROM report_me_stats WHERE lower(username) = lower(?)').get(String(username)); } catch { return null; }
-        if (!row) return null;
+        if (!db || typeof network?.resolveName !== 'function') return null;
+        const resolved = await network.resolveName(username);
+        return publicForResolution(resolved);
+    }
+
+    // A durable link stays subject-bound through rendering. A redirect to a mutable handle
+    // would perform a second identity lookup after the recipient followed the redirect.
+    async function publicForSubject(subject) {
+        if (!db || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(subject) || typeof network?.resolveSubjects !== 'function') return null;
+        const row = (await network.resolveSubjects([subject]).catch(() => null))?.[subject];
+        if (row?.subject?.id !== subject || !/^[a-z0-9_]{1,32}$/.test(row.username)) return null;
+        return publicForResolution({ subject_id: subject, current: row.username, display_name: row.display_name });
+    }
+
+    async function publicForResolution(resolved) {
+        if (!resolved) return null;
+        const row = await rowFor(resolved.subject_id);
+        if (!row || resolved.subject_id !== row.subject) return null;
         const published = publishedOf(jsonOf(row.published));
         const snapshot = jsonOf(row.snapshot);
-        const person = snapshot && snapshot.person && typeof snapshot.person === 'object'
-            ? snapshot.person
-            : { username: row.username, display_name: row.display_name || row.username, ...(row.avatar_url ? { avatar_url: row.avatar_url } : {}) };
+        const display = typeof resolved.display_name === 'string' && resolved.display_name.toLowerCase() === resolved.current
+            ? resolved.display_name : resolved.current;
+        const person = personOf({ username: resolved.current, display_name: display, avatar_url: row.avatar_url });
+        if (!person) return null;
         const base = snapshot && typeof snapshot === 'object' ? snapshot : {};
         const sections = sectionsFor(base.sections || {}, published, false);
+        if (!row.stable_identity_snapshot) { delete sections.money; delete sections.made; }
+        if (Array.isArray(sections.made?.items)) sections.made = {
+            ...sections.made,
+            items: sections.made.items.map((item) => item.key === 'streams'
+                ? { ...item, href: `${liveBase}/u/${encodeURIComponent(resolved.subject_id)}` }
+                : item),
+        };
         return {
             generated_at: typeof base.generated_at === 'string' ? base.generated_at : iso(timeOf(row.snapshot_at) || timeOf(row.updated_at) || clock()),
             person,
@@ -305,21 +327,23 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
 
     /** The people a sitemap can list: only those who published at least one section. */
     async function listPublished({ limit = 500 } = {}) {
-        if (!db) return [];
-        const cap = Math.max(1, Math.min(2000, Number(limit) || 500));
+        if (!db || typeof network?.resolveSubjects !== 'function') return [];
+        const cap = Math.max(1, Math.min(200, Number(limit) || 500));
         let rows;
-        try { rows = await db.prepare('SELECT username, published, snapshot, snapshot_at, updated_at FROM report_me_stats ORDER BY updated_at DESC LIMIT ?').all(cap); } catch { return []; }
-        return rows.filter((r) => anyPublished(publishedOf(jsonOf(r.published)))).map((r) => {
+        try { rows = await db.prepare(`SELECT subject, published, snapshot, snapshot_at, updated_at FROM report_me_stats WHERE published @> '{\"sites\":true}'::jsonb OR published @> '{\"activity\":true}'::jsonb OR published @> '{\"made\":true}'::jsonb OR published @> '{\"ai\":true}'::jsonb OR published @> '{\"money\":true}'::jsonb ORDER BY updated_at DESC LIMIT ?`).all(cap); } catch { return []; }
+        const wanted = rows.filter((r) => anyPublished(publishedOf(jsonOf(r.published))));
+        const resolved = wanted.length ? await network.resolveSubjects(wanted.map((r) => r.subject)) : {};
+        return wanted.filter((r) => resolved[r.subject]?.subject?.id === r.subject && /^[a-z0-9_]{1,32}$/.test(resolved[r.subject].username)).map((r) => {
             const snapshot = jsonOf(r.snapshot);
             return {
-                username: r.username,
+                username: resolved[r.subject].username,
                 generated_at: snapshot && typeof snapshot.generated_at === 'string' ? snapshot.generated_at : iso(timeOf(r.snapshot_at) || timeOf(r.updated_at) || clock()),
                 updated_at: iso(timeOf(r.updated_at) || clock()),
             };
         });
     }
 
-    return { compute, setPublished, publicFor, listPublished, SECTIONS, publishedOf, anyPublished };
+    return { compute, setPublished, publicFor, publicForSubject, listPublished, SECTIONS, publishedOf, anyPublished };
 }
 
 /**

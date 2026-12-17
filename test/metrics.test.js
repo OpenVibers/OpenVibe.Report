@@ -77,7 +77,7 @@ function billingStub() {
         });
 
         await check('a channel by day: streams, seconds, peak, chatters, messages, watch minutes and weighted average', async () => {
-            const got = await channelStats(store, 'goosely', 7, { now: () => NOW, billing });
+            const got = await channelStats(store, 'goosely', 7, { now: () => NOW, billing, creatorSubject: SUBJECT });
             assert.ok(got, 'no channel analytics');
             assert.strictEqual(got.creator, SUBJECT);
             assert.strictEqual(got.channel, 'goosely');
@@ -88,7 +88,7 @@ function billingStub() {
 
         await check('Billing revenue is quoted with its capability and never derived from an event', async () => {
             const before = billing.calls.length;
-            const got = await channelStats(store, 'goosely', 7, { now: () => NOW, billing });
+            const got = await channelStats(store, 'goosely', 7, { now: () => NOW, billing, creatorSubject: SUBJECT });
             assert.deepStrictEqual(got.revenue, {
                 source: 'billing', capability: 'billing.balance.read', subject: SUBJECT, days: 7, currency: 'vibes-bits',
                 settled_bits: 500, refunded_bits: 100, net_bits: 400, transactions: 2,
@@ -96,6 +96,13 @@ function billingStub() {
             assert.strictEqual(billing.calls.length, before + 1);
         });
 
+        await check('the current holder of a reused handle cannot inherit earlier streams or revenue', async () => {
+            const replacement = 'usr_01J0000000000000000000000Z';
+            const got = await channelStats(store, 'goosely', 7, { now: () => NOW, billing, creatorSubject: replacement });
+            assert.deepStrictEqual(got.streams, []);
+            assert.strictEqual(got.revenue.subject, replacement);
+            assert.strictEqual(await channelStats(store, 'goosely', 7, { now: () => NOW, billing }), null);
+        });
         await check('the flat report.metric@1 view exposes the same numbers in windows and days', async () => {
             const got = await metrics(store, { scope: 'network', scopeId: 'network', days: 7, now: () => NOW });
             assert.strictEqual(got.window_days, 7);
