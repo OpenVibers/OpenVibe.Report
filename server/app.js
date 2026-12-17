@@ -371,16 +371,27 @@ async function createApp(opts = {}) {
 
     // ── Crawl artifacts, then the pages ─────────────────────
     app.use(createDiscoveryRoutes(ctx));
-    // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json and each twinned page's Markdown twin. It
-    // mounts after the page routes, which keep their own cache policy and answer the HTML (with the discovery links),
-    // and before the 404, so an unknown twin is still a 404. A .md path skips the page routes (http/pages.js).
+    // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json and each twinned page's Markdown twin.
+    // It mounts before the page routes so Accept negotiation reaches it; .md paths skip the page routes (http/pages.js).
     const publicPages = createPublicPages(ctx);
-    app.use(require('./http/arena').createArenaRoutes(ctx));
-    app.use(createPageRoutes({ ...ctx, publicPages }));
+    // /rundown is The Rundown (canonical OpenVibe.Live): keep its twin's Live canonical even though the agent layer
+    // now mounts ahead of the HTML routes for Accept negotiation (#2350).
+    app.get('/rundown.md', async (_req, res, next) => {
+        try {
+            const page = await publicPages.rundown();
+            if (!page || !page.html) return next();
+            const body = require('openvibe-shared/agent-layer').markdownTwin({ html: page.html, canonical: 'https://openvibe.live/rundown' });
+            res.set('Content-Type', 'text/markdown; charset=utf-8').set('Cache-Control', PAGE_CACHE).send(body);
+        } catch (err) { next(err); }
+    });
+    // Mount before the HTML page routes so Accept: text/markdown is negotiated for the home, /stats, /traffic and
+    // /design instead of the HTML route answering first (UI note #2350). .md paths still skip the page router.
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
         render: require('./agent-pages').createAgentPages({ publicPages }).renderPublicPage,
     });
+    app.use(require('./http/arena').createArenaRoutes(ctx));
+    app.use(createPageRoutes({ ...ctx, publicPages }));
     app.use((_req, res) => {
         res.status(404).set('Cache-Control', PAGE_CACHE).type('html').send(views.notFound());
     });

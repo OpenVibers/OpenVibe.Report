@@ -168,8 +168,29 @@ document.addEventListener('DOMContentLoaded', function () { try { if (window.Ope
 }
 
 // ── Charts: server-drawn SVG, crisp at any size, each with its numbers for screen readers ──
+/** Reserve a bar slot for every calendar day between the first and last point, zeros included (UI note #2006:
+ * six bars claimed Dec 9, 10, 11, 13, 15, 16 while Dec 12 and 14 vanished). */
+function fillDays(points) {
+    const by = new Map();
+    for (const p of (points || [])) {
+        const day = String((p && p.day) || '').slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day)) by.set(day, Number(p.n) || 0);
+    }
+    const keys = [...by.keys()].sort();
+    if (keys.length < 2) return keys.map((day) => ({ day, n: by.get(day) }));
+    const out = [];
+    const at = new Date(`${keys[0]}T00:00:00Z`);
+    const end = new Date(`${keys[keys.length - 1]}T00:00:00Z`);
+    while (at <= end && out.length < 400) {
+        const d = at.toISOString().slice(0, 10);
+        out.push({ day: d, n: by.get(d) || 0 });
+        at.setUTCDate(at.getUTCDate() + 1);
+    }
+    return out;
+}
+
 function bars(points, label, { h = 140 } = {}) {
-    const pts = (points || []).filter((p) => p && n(p.n) != null);
+    const pts = fillDays((points || []).filter((p) => p && n(p.n) != null).map((p) => ({ day: p.day, n: Number(p.n) || 0 })));
     if (pts.length < 2) return '';
     const max = Math.max(1, ...pts.map((p) => Number(p.n)));
     const w = 100 / pts.length;
