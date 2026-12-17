@@ -264,6 +264,7 @@ function layout({ title, description, canonical = null, path = null, robots = 'i
         navbar,
         footer,
         head: `${appIcon.headTags({ site: 'report' })}
+${seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', title: 'OpenVibe.Report — public agent reports' })}
 <link rel="stylesheet" href="${esc(ovServe.url('kit.css'))}">
 <link rel="stylesheet" href="${esc(ovServe.url('kit-data.css'))}">
 <link rel="stylesheet" href="${esc(ovServe.url('room.css'))}">

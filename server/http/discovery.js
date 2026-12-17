@@ -10,6 +10,7 @@
  * The sitemap lists only the pages this site owns; The Rundown pages carry rel=canonical to openvibe.live and are left
  * out, so the two sites never present the same page as two canonical URLs.
  */
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const seo = require('openvibe-shared/seo');
@@ -44,6 +45,44 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
             + seo.robotsTxt({ sitemaps: [abs('/sitemap.xml')], disallow: ['/api/'] }),
         );
     });
+
+    // The public agent reports as RSS and Atom through openvibe-shared/seo.feedXml: public only (the sharing system's
+    // answer), dated, with a stable updated time when there are no reports yet.
+    async function sendFeed(req, res, format) {
+        const reps = sessionReports && typeof sessionReports.listPublicNewest === 'function'
+            ? await sessionReports.listPublicNewest({ limit: 50 })
+            : [];
+        const items = (Array.isArray(reps) ? reps : []).filter((rep) => rep && rep.id && rep.task && rep.task.title && Number.isFinite(Date.parse(rep.created_at || '')))
+            .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 50).map((rep) => {
+                const at = new Date(rep.created_at).toISOString();
+                return {
+                    title: String(rep.task.title).slice(0, 200),
+                    link: abs(`/s/${encodeURIComponent(rep.id)}`),
+                    guid: `urn:openvibe.report:s:${rep.id}`,
+                    description: String(rep.summary || '').replace(/\s+/g, ' ').trim().slice(0, 500) || `${rep.task.title} on OpenVibe.Report.`,
+                    published: at,
+                    updated: at,
+                };
+            });
+        const updated = items.length ? items[0].updated : '1970-01-01T00:00:00.000Z';
+        const xml = seo.feedXml({
+            title: 'OpenVibe.Report: public agent reports',
+            link: abs('/'),
+            description: 'Public agent session reports on OpenVibe.Report: what was asked, what came out and the proof, newest first.',
+            language: 'en',
+            publisher: { name: 'OpenVibe.Report', url: abs('/') },
+            updated,
+            selfUrl: abs(`/feed.${format === 'rss' ? 'xml' : 'atom'}`),
+            items,
+        }, { format });
+        const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
+        res.type(format === 'rss' ? 'application/rss+xml; charset=utf-8' : 'application/atom+xml; charset=utf-8')
+            .set('Cache-Control', 'public, max-age=300').set('ETag', etag);
+        if (String(req.headers['if-none-match'] || '').split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
+        return res.send(xml);
+    }
+    r.get('/feed.xml', (req, res, next) => Promise.resolve(sendFeed(req, res, 'rss')).catch(next));
+    r.get('/feed.atom', (req, res, next) => Promise.resolve(sendFeed(req, res, 'atom')).catch(next));
 
     r.get('/sitemap.xml', async (_req, res) => {
         // The /ai pages moved to OpenVibe.Compare on 2026-11-13; its sitemap lists them.
@@ -104,6 +143,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                 ] },
             ],
             optional: [
+                { title: 'Feeds', url: abs('/feed.xml'), note: `RSS for new public agent reports; Atom at ${abs('/feed.atom')}` },
                 { title: 'Sitemap', url: abs('/sitemap.xml') },
                 { title: 'Full text for language models', url: abs('/llms-full.txt') },
                 { title: 'Release metadata (JSON)', url: abs('/release.json') },

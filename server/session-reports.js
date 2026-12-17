@@ -353,7 +353,7 @@ function createSessionReports({ store, config, log = console, sharing = null }) 
     }
 
     return {
-        write, writeStream, get, getWithAudience, listPublic, listPublicToday, listForOwner, attachStream, urlFor,
+        write, writeStream, get, getWithAudience, listPublic, listPublicNewest, listPublicToday, listForOwner, attachStream, urlFor,
         defaultAudience, setDefaultAudience, startingAudience, listPublicMatchingTopic,
     };
 }
