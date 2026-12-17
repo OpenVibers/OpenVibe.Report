@@ -42,11 +42,18 @@ function networkDataset() {
 }
 
 /** The open dataset page: daily numbers with JSON and CSV downloads under CC BY 4.0. */
-function datasets({ dataset, days = 30 } = {}) {
+function datasets({ dataset, live = null, days = 30 } = {}) {
     const d = dataset || { name: datasetsLib.NAME, description: datasetsLib.DESCRIPTION, license: datasetsLib.LICENSE, license_name: datasetsLib.LICENSE_NAME, window_days: days, rows: [] };
     const tabs = [7, 30, 90].map((x) => `<a href="/datasets?days=${x}"${Number(days) === x ? ' aria-current="page"' : ''}>${x} days</a>`).join('');
     const rows = Array.isArray(d.rows) ? d.rows : [];
     const tableRows = rows.map((r) => `<div class="rp-tr" role="row"><span role="cell">${esc(r.date)}</span><span role="cell" data-l="Page views">${r.page_views == null ? '—' : exact(r.page_views)}</span><span role="cell" data-l="New accounts">${r.new_accounts == null ? '—' : exact(r.new_accounts)}</span></div>`).join('');
+    const liveRows = live && Array.isArray(live.rows) ? live.rows : [];
+    const liveTable = liveRows.map((r) => `<div class="rp-tr" role="row"><span role="cell">${esc(r.date)}</span><span role="cell" data-l="Streams">${r.streams == null ? '—' : exact(r.streams)}</span><span role="cell" data-l="Creators">${r.creators == null ? '—' : exact(r.creators)}</span><span role="cell" data-l="Stream hours">${r.stream_hours == null ? '—' : `${exact(r.stream_hours)}${r.stream_hours_complete === false ? '*' : ''}`}</span><span role="cell" data-l="Peak viewers">${r.peak_viewers == null ? '—' : `${exact(r.peak_viewers)}${r.peak_viewers_complete === false ? '*' : ''}`}</span></div>`).join('');
+    const liveSection = live ? `<section aria-labelledby="rp-ds-live-h"><h2 id="rp-ds-live-h">OpenVibe.Live public streams and creators (${esc(String(days))} days)</h2>
+<p class="rp-fine">Ended public streams on OpenVibe.Live, aggregated by day from the approved public projection: stream count, distinct public creators, stream hours (from stream duration) and peak viewers. Only producer-verified public-eligible streams and public-approved fields are included; creator-only analytics are left out. Days with fewer than ${esc(String(live.min_creators_per_day || 5))} distinct public creators are withheld completely, so no one creator's exact metrics are disclosed. Missing duration or peak stays unknown, never zero; * marks partial stream hours or an incomplete peak. Counts only, never about a person. The Live dataset files are <a href="${esc(live.license)}">${esc(live.license_name || 'CC BY 4.0')}</a>; the licence covers these dataset outputs only, not the underlying Live data.</p>
+<p><a class="rp-btn" href="/datasets/live-daily.json?days=${esc(String(days))}" download>Download JSON</a> <a class="rp-btn is-quiet" href="/datasets/live-daily.csv?days=${esc(String(days))}" download>Download CSV</a></p>
+${liveRows.length ? `<div class="rp-table is-5" role="table" aria-label="OpenVibe.Live daily public streams and creators"><div class="rp-tr rp-th" role="row"><span role="columnheader">Date</span><span role="columnheader">Streams</span><span role="columnheader">Creators</span><span role="columnheader">Hours</span><span role="columnheader">Peak viewers</span></div>${liveTable}</div>` : `<p class="rp-fine">No public days with at least ${esc(String(live.min_creators_per_day || 5))} distinct public creators in this window yet.</p>`}
+<p class="rp-fine">Blank cells mean the source gave no number for that day or measure, never zero. Withheld sparse days are omitted, not shown as zero. The same data: <a href="/datasets/live-daily.json?days=${esc(String(days))}"><code>/datasets/live-daily.json</code></a>.</p></section>` : '';
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open data</p><h1>OpenVibe's daily numbers, free to reuse</h1>
 <p class="rp-lede">Page views across every OpenVibe site and new accounts per day, as OpenVibe.Network publishes them. Download the table as JSON or CSV under <a href="${esc(d.license)}">${esc(d.license_name || 'CC BY 4.0')}</a>. Counts only, never about a person.</p>
 <nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>
@@ -56,8 +63,9 @@ function datasets({ dataset, days = 30 } = {}) {
 <section aria-labelledby="rp-ds-t-h"><h2 id="rp-ds-t-h">Daily numbers (${esc(String(days))} days)</h2>
 ${rows.length ? `<div class="rp-table is-3" role="table" aria-label="OpenVibe daily numbers"><div class="rp-tr rp-th" role="row"><span role="columnheader">Date</span><span role="columnheader">Page views</span><span role="columnheader">New accounts</span></div>${tableRows}</div>` : '<p class="rp-fine">No daily series yet for this window.</p>'}
 <p class="rp-fine">The same numbers are on <a href="/stats?days=${esc(String(days))}">Every OpenVibe site's numbers</a> and at <a href="/api/v1/stats?days=${esc(String(days))}"><code>/api/v1/stats</code></a>. Blank rows mean the source gave no number for that day, never zero.</p></section>
+${liveSection}
 ${promptBlock([askPrompt(`Using the JSON and CSV downloads, explain OpenVibe's daily numbers for the last ${days} days and compare page views with new accounts.`, `/datasets?days=${days}`)])}`;
-    return layout({ title: `Open data: OpenVibe daily numbers, ${days} days`, description: 'Download page views and new accounts per day across OpenVibe as JSON or CSV under CC BY 4.0. Counts only, open to everyone.', body, active: '/datasets', path: `/datasets${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [datasetsLib.datasetJsonLd(d)] });
+    return layout({ title: `Open data: OpenVibe daily numbers, ${days} days`, description: 'Download page views and new accounts per day across OpenVibe as JSON or CSV under CC BY 4.0. Counts only, open to everyone.', body, active: '/datasets', path: `/datasets${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [datasetsLib.datasetJsonLd(d), ...(live ? [datasetsLib.datasetJsonLd(live)] : [])] });
 }
 
 /** The weekly State of OpenVibe: dated numbers and topics from the same open sources, with a Markdown-first twin. */

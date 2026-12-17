@@ -29,7 +29,7 @@ const ALLOWED_TOPICS = new Set(['live.stream.ended', 'live.stream.started', 'net
 
 const hashOf = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
-const int = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : null);
+const int = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Math.round(Number(v)));
 const dayOf = (value) => {
     if (value == null || value === '') return null;
     if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
@@ -261,6 +261,33 @@ async function recordFrame(t, topic, payload, occurredAt, source) {
     return 'frame:recorded';
 }
 
+/**
+ * Public eligibility for the open dataset source: fail closed and require the producer's explicit answer. Live's
+ * envelope visibility is public unconditionally, so only a strict boolean payload.dataset_eligible === true (with
+ * an explicit is_nsfw === false and a public envelope) is accepted; missing, string or ambiguous events are rejected.
+ */
+function isPublicStreamEvent(event, payload, source) {
+    if (source !== 'live' || !event || event.event_type !== 'live.stream.ended' || event.visibility !== 'public') return false;
+    const p = payload && typeof payload === 'object' ? payload : {};
+    if (p.dataset_eligible !== true || p.is_nsfw !== false) return false;
+    for (const key of ['visibility', 'audience']) {
+        if (p[key] != null && String(p[key]).toLowerCase() !== 'public') return false;
+    }
+    for (const key of ['is_private', 'private', 'is_unlisted', 'unlisted', 'is_test', 'test', 'is_banned', 'banned', 'deleted']) {
+        if (p[key] === true || p[key] === 1 || p[key] === '1') return false;
+    }
+    return true;
+}
+
+/** Opaque creator key from the verified stable subject only; a mutable username never counts as a creator. */
+const PUBLIC_SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+function publicCreatorKey(payload) {
+    const channel = payload && payload.channel && typeof payload.channel === 'object' ? payload.channel : {};
+    const subject = channel.subject && typeof channel.subject === 'object' ? channel.subject : null;
+    if (!subject || subject.type !== 'user' || !PUBLIC_SUBJECT_RE.test(String(subject.id || ''))) return null;
+    return crypto.createHash('sha256').update(`subject:${subject.id}`).digest('hex');
+}
+
 async function recordStream(t, event, payload, occurredAt, source) {
     const p = payload && typeof payload === 'object' ? payload : {};
     const streamId = Number(p.stream_id);
@@ -284,8 +311,23 @@ async function recordStream(t, event, payload, occurredAt, source) {
             new Date(startedMs).toISOString(), new Date(endedMs).toISOString(), duration,
             int(stats.peak_viewers), num(stats.avg_viewers), int(stats.unique_chatters), int(stats.messages), int(stats.watch_minutes),
             JSON.stringify({ stream_id: streamId, channel: p.channel, title: p.title || null, category: p.category || null, started_at: p.started_at || null, ended_at: p.ended_at || null, duration_seconds: duration, stats }));
-    if (existing) return 'stream:updated';   // a corrected copy: replace the facts, never count the stream twice
     const day = new Date(startedMs).toISOString().slice(0, 10);
+    // The public dataset source is separate from the internal creator table: only approved public fields, and only
+    // for public-eligible events. A correction that becomes nonpublic removes the stream from it.
+    const creatorKey = publicCreatorKey(p);
+    if (isPublicStreamEvent(event, p, source) && creatorKey) {
+        // Missing duration stays NULL (unknown); an explicit 0 is a real zero and stays 0.
+        const publicDuration = int(p.duration_seconds);
+        const publicPeak = int(stats.peak_viewers);
+        await t.prepare(`INSERT INTO report_public_live_streams (stream_id, day, started_at, ended_at, creator_key, duration_seconds, peak_viewers)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(stream_id) DO UPDATE SET day = excluded.day, started_at = excluded.started_at, ended_at = excluded.ended_at,
+                creator_key = excluded.creator_key, duration_seconds = excluded.duration_seconds, peak_viewers = excluded.peak_viewers, received_at = now()`)
+            .run(streamId, day, new Date(startedMs).toISOString(), new Date(endedMs).toISOString(), creatorKey, publicDuration, publicPeak);
+    } else {
+        await t.prepare('DELETE FROM report_public_live_streams WHERE stream_id = ?').run(streamId);
+    }
+    if (existing) return 'stream:updated';   // a corrected copy: replace the facts, never count the stream twice
     await addDay(t, 'streams', 'channel', channel, day, 1, 'count', source || 'live');
     await addDay(t, 'stream_seconds', 'channel', channel, day, duration, 'seconds', source || 'live');
     await addDay(t, 'unique_chatters', 'channel', channel, day, int(stats.unique_chatters) || 0, 'count', source || 'live');

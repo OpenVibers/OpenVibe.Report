@@ -39,7 +39,7 @@ const CACHE = 'public, max-age=120';
 const COMPARE = 'https://openvibe.compare';
 
 /** The pages the agent layer twins: their data, then the view. Each returns { html } or null (nothing to show). */
-function createPublicPages({ config, sessionReports, network, live, bench, aiCatalogue = null, analytics = null, viewsData = null, store = null }) {
+function createPublicPages({ config, sessionReports, network, live, bench, aiCatalogue = null, analytics = null, viewsData = null, store = null, now = () => Date.now() }) {
     const numbers = (days) => (analytics ? analytics.stats(days) : network.stats(days));
 
     async function home() {
@@ -74,7 +74,8 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         if (!data) return null;
         const windowDays = normaliseDays(days);
         const dataset = datasetsLib.networkDaily(data, { days: windowDays, base: config && config.baseUrl });
-        return { html: views.datasets({ dataset, days: windowDays }) };
+        const liveDataset = store ? await datasetsLib.liveDaily(store, { days: windowDays, base: config && config.baseUrl, now }).catch(() => null) : null;
+        return { html: views.datasets({ dataset, live: liveDataset, days: windowDays }) };
     }
 
     function developers() {
@@ -130,6 +131,10 @@ function createPageRoutes(ctx) {
         const stats = await numbers(days);
         return stats ? datasetsLib.networkDaily(stats, { days, base: String(ctx.config.baseUrl).replace(/\/+$/, '') }) : null;
     };
+    const liveDatasetFor = async (req) => {
+        const days = normaliseDays(req.query.days);
+        return ctx.store ? datasetsLib.liveDaily(ctx.store, { days, base: String(ctx.config.baseUrl).replace(/\/+$/, ''), now: ctx.now || (() => Date.now()) }).catch(() => null) : null;
+    };
     // Open data downloads: the daily numbers as JSON and CSV under CC BY 4.0. Nothing private or per-person is in them.
     r.get('/datasets/network-daily.json', async (req, res) => {
         const ds = await datasetFor(req);
@@ -141,6 +146,20 @@ function createPageRoutes(ctx) {
         const ds = await datasetFor(req);
         if (!ds) return res.status(404).type('text/plain; charset=utf-8').send('The open numbers did not answer for this window.');
         return res.status(200).set('Cache-Control', CACHE).set('Content-Disposition', `attachment; filename="openvibe-network-daily-${ds.window_days}d.csv"`)
+            .type('text/csv; charset=utf-8').send(datasetsLib.toCsv(ds));
+    });
+    // OpenVibe.Live's daily streams and viewers as JSON and CSV under CC BY 4.0 (the same report_streams analytics the
+    // creator dashboard reads; counts only, no person data). No database means the dataset is not offered.
+    r.get('/datasets/live-daily.json', async (req, res) => {
+        const ds = await liveDatasetFor(req);
+        if (!ds) return contracts.http.sendProblem(res, 404, 'report.stats_not_found', { detail: 'The Live daily dataset is not available in this window.', ctx: req.ov });
+        return res.status(200).set('Cache-Control', CACHE).set('Content-Disposition', `attachment; filename="openvibe-live-daily-${ds.window_days}d.json"`)
+            .type('application/json; charset=utf-8').send(JSON.stringify(ds, null, 2) + '\n');
+    });
+    r.get('/datasets/live-daily.csv', async (req, res) => {
+        const ds = await liveDatasetFor(req);
+        if (!ds) return res.status(404).type('text/plain; charset=utf-8').send('The Live daily dataset is not available in this window.');
+        return res.status(200).set('Cache-Control', CACHE).set('Content-Disposition', `attachment; filename="openvibe-live-daily-${ds.window_days}d.csv"`)
             .type('text/csv; charset=utf-8').send(datasetsLib.toCsv(ds));
     });
     // The Rundown's pages canonicalise to OpenVibe.Live, and so does its Markdown twin: the generic agent layer

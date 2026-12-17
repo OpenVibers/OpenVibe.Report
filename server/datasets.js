@@ -73,19 +73,103 @@ function toCsv(dataset) {
     return [columns.join(','), ...rows.map((row) => columns.map((c) => csvCell(row && row[c])).join(','))].join('\r\n') + '\r\n';
 }
 
+const LIVE_ID = 'openvibe-live-daily';
+const LIVE_NAME = 'OpenVibe.Live daily public streams and creators';
+const LIVE_DESCRIPTION = 'Ended public OpenVibe.Live streams per day from the approved public projection: stream count, distinct public creators, stream hours (from stream duration) and peak viewers. Only public-eligible streams and public-approved fields are included; creator-only analytics are left out. Events require producer-verified dataset eligibility from Live. Days with fewer than 5 distinct public creators are withheld so no one creator\'s exact metrics can be inferred. Missing duration or peak stays unknown, and partial totals are labelled. Counts only, never about a person. CC BY 4.0 covers these dataset outputs only, not the underlying Live data.';
+const LIVE_MIN_CREATORS = 5;
+const LIVE_PUBLIC_FIELDS = ['streams', 'creators', 'stream_hours', 'peak_viewers'];
+
+/**
+ * OpenVibe.Live daily open dataset from the approved public source `report_public_live_streams` (the public, non-full
+ * projection of network.creator-analytics-result@1: streams, stream_seconds and peak_viewers). The internal creator
+ * table and its full-only fields (avg viewers, chatters, messages, watch minutes) are never read here.
+ *
+ * Sparse days: a day with fewer than LIVE_MIN_CREATORS distinct public-eligible creators is omitted completely (no
+ * row, count or metric), so one creator's streams can never expose their exact metrics. Missing duration or peak is
+ * NULL / unknown, not zero; the *_complete flags label partial totals (false when any included stream lacks a value).
+ */
+async function liveDaily(store, { days = 30, base = 'https://openvibe.report', now = () => Date.now() } = {}) {
+    if (!store || !store.db) return null;
+    const windowDays = normaliseDays(days);
+    const root = String(base || 'https://openvibe.report').replace(/\/+$/, '');
+    const nowMs = Number(now()) || Date.now();
+    const today = new Date(nowMs);
+    const end = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
+    const start = end - windowDays * 86_400_000;
+    const rows = await store.db.many(`SELECT creator_key, started_at, ended_at, duration_seconds, peak_viewers
+        FROM report_public_live_streams WHERE started_at >= $1 AND started_at < $2 ORDER BY started_at`, [new Date(start).toISOString(), new Date(end).toISOString()]);
+    const byDay = new Map();
+    for (const r of rows || []) {
+        const started = new Date(r && r.started_at);
+        if (!Number.isFinite(started.getTime())) continue;
+        const date = started.toISOString().slice(0, 10);
+        const row = byDay.get(date) || { date, streams: 0, creators: new Set(), seconds: 0, knownDuration: 0, unknownDuration: 0, missingPeak: 0, peak: null, hasPeak: false, latestEnded: null };
+        row.streams += 1;
+        if (r.creator_key) row.creators.add(String(r.creator_key));
+        const dur = amount(r.duration_seconds);
+        if (dur == null || dur < 0) row.unknownDuration += 1;
+        else { row.seconds += dur; row.knownDuration += 1; }
+        const peak = amount(r.peak_viewers);
+        if (peak != null && peak >= 0) { row.hasPeak = true; row.peak = row.peak == null ? peak : Math.max(row.peak, peak); }
+        else row.missingPeak += 1;
+        const ended = new Date(r && r.ended_at);
+        if (Number.isFinite(ended.getTime()) && (!row.latestEnded || ended.getTime() > row.latestEnded.getTime())) row.latestEnded = ended;
+        byDay.set(date, row);
+    }
+    const out = [];
+    let latest = null;
+    for (const r of [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date))) {
+        if (r.creators.size < LIVE_MIN_CREATORS) continue;   // sparse-day suppression: disclose nothing about this day
+        out.push({
+            date: r.date,
+            streams: r.streams,
+            creators: r.creators.size,
+            stream_hours: r.knownDuration > 0 ? Math.round((r.seconds / 3600) * 10) / 10 : null,
+            stream_hours_complete: r.unknownDuration === 0,
+            peak_viewers: r.hasPeak ? r.peak : null,
+            peak_viewers_complete: r.missingPeak === 0,
+        });
+        if (r.latestEnded && (!latest || r.latestEnded.getTime() > latest.getTime())) latest = r.latestEnded;
+    }
+    const updated = latest ? latest.toISOString() : null;
+    return {
+        id: LIVE_ID,
+        name: LIVE_NAME,
+        description: LIVE_DESCRIPTION,
+        license: LICENSE,
+        license_name: LICENSE_NAME,
+        license_scope: 'Dataset outputs only (CC BY 4.0); the underlying OpenVibe.Live data is not relicensed.',
+        source: 'live.stream.ended public projection (network.creator-analytics-result@1 public fields)',
+        source_fields: LIVE_PUBLIC_FIELDS,
+        eligibility: 'Producer-verified: payload.dataset_eligible === true and is_nsfw === false from Live; public envelope; no private, unlisted, test or banned flags; creator key is the hash of the verified stable channel.subject (usr_…), never a mutable username.',
+        min_creators_per_day: LIVE_MIN_CREATORS,
+        sparse_days: `Days with fewer than ${LIVE_MIN_CREATORS} distinct public-eligible creators are omitted completely: no row, count or metric is disclosed.`,
+        partial_totals: 'stream_hours sums known durations only and peak_viewers is the highest known peak; the *_complete flags are false when any included public stream has an unknown duration or peak. Missing is never treated as zero.',
+        page: `${root}/datasets?days=${windowDays}`,
+        updated,
+        generated_at: updated,
+        window_days: windowDays,
+        columns: ['date', 'streams', 'creators', 'stream_hours', 'stream_hours_complete', 'peak_viewers', 'peak_viewers_complete'],
+        rows: out,
+    };
+}
+
 function datasetJsonLd(dataset) {
     const base = String(dataset.page || '').replace(/\/datasets(?:\?.*)?$/, '');
     const q = `?days=${dataset.window_days || 30}`;
+    const live = dataset.id === LIVE_ID;
     const node = seo.jsonLd.dataset({
         name: dataset.name,
         url: dataset.page,
         description: dataset.description,
         license: dataset.license,
         creator: { '@type': 'Organization', name: 'OpenVibe', url: 'https://openvibe.network' },
-        keywords: ['OpenVibe', 'page views', 'new accounts', 'open data', 'CC BY 4.0'],
+        keywords: live
+            ? ['OpenVibe', 'OpenVibe.Live', 'streams', 'creators', 'stream hours', 'peak viewers', 'open data', 'CC BY 4.0']
+            : ['OpenVibe', 'page views', 'new accounts', 'open data', 'CC BY 4.0'],
         distribution: [
-            { '@type': 'DataDownload', name: 'OpenVibe network daily numbers (JSON)', encodingFormat: 'application/json', contentUrl: `${base}/datasets/network-daily.json${q}` },
-            { '@type': 'DataDownload', name: 'OpenVibe network daily numbers (CSV)', encodingFormat: 'text/csv', contentUrl: `${base}/datasets/network-daily.csv${q}` },
+            { '@type': 'DataDownload', name: `${dataset.name} (JSON)`, encodingFormat: 'application/json', contentUrl: `${base}/datasets/${live ? 'live-daily' : 'network-daily'}.json${q}` },
+            { '@type': 'DataDownload', name: `${dataset.name} (CSV)`, encodingFormat: 'text/csv', contentUrl: `${base}/datasets/${live ? 'live-daily' : 'network-daily'}.csv${q}` },
         ],
     });
     return {
@@ -96,4 +180,4 @@ function datasetJsonLd(dataset) {
     };
 }
 
-module.exports = { LICENSE, LICENSE_NAME, ID, NAME, DESCRIPTION, networkDaily, csvCell, toCsv, datasetJsonLd };
+module.exports = { LICENSE, LICENSE_NAME, ID, NAME, DESCRIPTION, LIVE_ID, LIVE_NAME, LIVE_DESCRIPTION, LIVE_MIN_CREATORS, LIVE_PUBLIC_FIELDS, networkDaily, liveDaily, csvCell, toCsv, datasetJsonLd };
