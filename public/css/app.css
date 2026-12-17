@@ -633,3 +633,12 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 
 /* Task 81 (12-16): the home links (Last 7 days, cards, Rundown titles) show keyboard focus (#979, #2111, #2112). */
 .rp-wrap a:focus-visible { outline: 2px solid var(--room-accent, var(--accent, #3b82f6)); outline-offset: 2px; }
+
+/* Prompt cards (Task AJ follow-on, plan-seo §6): a question with deep links to the reader's own assistant. */
+.rp-prompt-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.rp-prompt { padding: 14px 16px; border-radius: 16px; background: var(--bg-card, #0f1729); border: 1px solid var(--border, #1f2d47); }
+.rp-prompt-q { margin: 0 0 8px; font-weight: 700; line-height: 1.45; }
+.rp-prompt-l { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--text-secondary, #96a7c2); font-size: .88rem; }
+.rp-prompt-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--room-accent) 45%, var(--border, #1f2d47)); color: var(--room-strong) !important; font-weight: 700; text-decoration: none; }
+.rp-prompt-link:hover, .rp-prompt-link:focus-visible { background: color-mix(in srgb, var(--room-accent) 12%, transparent); }
+.rp-prompt-note { flex-basis: 100%; color: var(--text-muted, #7386a3); font-size: .78rem; line-height: 1.45; }

@@ -55,7 +55,8 @@ function datasets({ dataset, days = 30 } = {}) {
 <p><a class="rp-btn" href="/datasets/network-daily.json?days=${esc(String(days))}" download>Download JSON</a> <a class="rp-btn is-quiet" href="/datasets/network-daily.csv?days=${esc(String(days))}" download>Download CSV</a></p></section>
 <section aria-labelledby="rp-ds-t-h"><h2 id="rp-ds-t-h">Daily numbers (${esc(String(days))} days)</h2>
 ${rows.length ? `<div class="rp-table is-3" role="table" aria-label="OpenVibe daily numbers"><div class="rp-tr rp-th" role="row"><span role="columnheader">Date</span><span role="columnheader">Page views</span><span role="columnheader">New accounts</span></div>${tableRows}</div>` : '<p class="rp-fine">No daily series yet for this window.</p>'}
-<p class="rp-fine">The same numbers are on <a href="/stats?days=${esc(String(days))}">Every OpenVibe site's numbers</a> and at <a href="/api/v1/stats?days=${esc(String(days))}"><code>/api/v1/stats</code></a>. Blank rows mean the source gave no number for that day, never zero.</p></section>`;
+<p class="rp-fine">The same numbers are on <a href="/stats?days=${esc(String(days))}">Every OpenVibe site's numbers</a> and at <a href="/api/v1/stats?days=${esc(String(days))}"><code>/api/v1/stats</code></a>. Blank rows mean the source gave no number for that day, never zero.</p></section>
+${promptBlock([askPrompt(`Using the JSON and CSV downloads, explain OpenVibe's daily numbers for the last ${days} days and compare page views with new accounts.`, `/datasets?days=${days}`)])}`;
     return layout({ title: `Open data: OpenVibe daily numbers, ${days} days`, description: 'Download page views and new accounts per day across OpenVibe as JSON or CSV under CC BY 4.0. Counts only, open to everyone.', body, active: '/datasets', path: `/datasets${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [datasetsLib.datasetJsonLd(d)] });
 }
 const NETWORK = 'https://openvibe.network';
@@ -69,6 +70,24 @@ let BASE = 'https://openvibe.report';
 function setRelease(id) { if (id) RELEASE = String(id); }
 function configure({ baseUrl } = {}) { if (baseUrl) BASE = String(baseUrl).replace(/\/+$/, ''); }
 const canon = (path) => `${BASE}${path}`;
+
+// Prompt cards (plan-seo §6): a plain question about the page, opened in the reader's own assistant with the
+// canonical page link so the answer can cite the dated numbers. Nothing is sent to OpenVibe.
+const ASSISTANTS = [
+    ['ChatGPT', 'https://chatgpt.com/?q='],
+    ['Claude', 'https://claude.ai/new?q='],
+    ['Perplexity', 'https://www.perplexity.ai/search?q='],
+];
+function askPrompt(question, path) {
+    const prompt = `Read ${canon(path)} and answer: ${question}`;
+    const links = ASSISTANTS.map(([name, base]) =>
+        `<a class="rp-prompt-link" href="${esc(base + encodeURIComponent(prompt))}" target="_blank" rel="noopener noreferrer" aria-label="Ask ${esc(name)}: ${esc(question)}">${esc(name)}</a>`).join('');
+    return `<li class="rp-prompt"><p class="rp-prompt-q">${esc(question)}</p><p class="rp-prompt-l"><span>Ask your assistant:</span>${links}<span class="rp-prompt-note">Opens your own assistant with this question and a link to this page; nothing is sent to OpenVibe.</span></p></li>`;
+}
+function promptBlock(items) {
+    if (!items.length) return '';
+    return `<section class="rp-prompts" aria-labelledby="rp-prompts-h"><h2 id="rp-prompts-h">Ask your assistant</h2><p class="rp-fine">Open one of these in your own AI assistant with the question and a link to this page, so its answer can cite the dated numbers.</p><ul class="rp-prompt-list">${items.join('')}</ul></section>`;
+}
 
 // ── Formatting: numbers as people read them; dates in UTC (Live stores "YYYY-MM-DD hh:mm:ss" in UTC) ──
 const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -317,7 +336,9 @@ function home({ stats, rundown, topics } = {}) {
             { value: n(R.counts && R.counts.takes), label: 'takes written up' },
         ].filter((p) => p.value),
         rails: streams.length ? [{ id: 'episodes', title: 'Latest episodes', more: { href: '/rundown', label: 'The Rundown' }, items: streams }] : [],
-        html: leadHTML + topicsBlock,
+        html: leadHTML + topicsBlock + promptBlock([
+            askPrompt('Summarize the latest OpenVibe numbers and what streamers talked about this week, with dates and sources.', '/'),
+        ]),
         scenes: [numbersScene].filter(Boolean),
         explore: { title: 'More on Report', items: [
             { title: 'Every site\'s numbers', text: 'Page views, people, streams and how fast each service answers', href: '/stats', icon: 'ov:gauge' },
@@ -494,6 +515,10 @@ ${A && A.daily && A.daily.length > 1 ? `<section aria-labelledby="rp-acc-h"><h2 
 ${C ? `<section aria-labelledby="rp-coins-h"><h2 id="rp-coins-h">OpenCoins</h2><p class="rp-fine">The coin people earn across every OpenVibe site, for watching, chatting and using the tools.</p><div class="rp-minis">${[['Earned', fmt(C.earned)], ['Spent', fmt(C.spent)], ['Wallets holding coins', fmt(C.holders)], ['Transactions', fmt(C.transactions)]].map(([l, x]) => `<div class="rp-mini"><b>${x}</b><span>${esc(l)}</span></div>`).join('')}</div>${C.daily && C.daily.length > 1 ? bars(C.daily, 'OpenCoins earned a day', { h: 110 }) : ''}</section>` : ''}
 ${busy ? `<section aria-labelledby="rp-busy-h"><h2 id="rp-busy-h">Busiest routes, 24 hours</h2><p class="rp-fine">Pages and API routes, by their template (never a real address), with plumbing left out.</p><div class="rp-table" role="table" aria-label="Busiest routes"><div class="rp-tr rp-th" role="row"><span role="columnheader">Route</span><span role="columnheader">Service</span><span role="columnheader">Requests</span></div>${busy}</div></section>` : ''}
 ${emailSection(d.email, d.window_days || days)}
+${promptBlock([
+    askPrompt(`Which OpenVibe sites got the most page views in the last ${days} days? Include the dates, the totals and how much each changed.`, `/stats?days=${days}`),
+    askPrompt(`How did OpenVibe's traffic change over the last ${days} days, and which numbers are missing? Use the dates and totals on this page.`, `/stats?days=${days}`),
+])}
 <section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out guests and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>, and the daily table as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=${esc(days)}">Datasets</a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
     return layout({ title: `Every site's numbers, ${days} days`, description: 'Page views, people, streams and how fast each OpenVibe service answers, open to everyone.', body, active: '/stats', path: `/stats${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [networkDataset()] });
 }
