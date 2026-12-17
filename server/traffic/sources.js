@@ -23,20 +23,21 @@ const NAMED = [
 /** The referral sources that are AI chat search (the daily AI table's referral kind, 12-17 M17). */
 const AI_SOURCES = new Set(['ChatGPT', 'Perplexity', 'Claude', 'Gemini', 'Copilot', 'You.com', 'Phind']);
 
-/** Campaign tags that name their AI source even when the referrer is empty (a copied chat link). */
+/** Campaign tags that name their AI source when the referrer names none (a copied chat link). A tag is a
+ * referral signal anyone can paste onto any link — never verification — so a referrer that names its
+ * source outranks it (12-17, D19 review). */
 const UTM_SOURCES = { 'chatgpt.com': 'ChatGPT' };
 
 function sourceOf(referrer, host, query = '') {
     const utm = String(query || '').includes('utm_source=') ? String(new URLSearchParams(String(query)).get('utm_source') || '').toLowerCase() : '';
-    if (utm && UTM_SOURCES[utm]) return UTM_SOURCES[utm];
     const r = String(referrer || '').trim();
-    if (!r || r === '-') return 'Direct';
+    if (!r || r === '-') return (utm && UTM_SOURCES[utm]) || 'Direct';
     let ref;
-    try { ref = new URL(r).hostname.toLowerCase(); } catch { return 'Direct'; }
-    if (!ref) return 'Direct';
+    try { ref = new URL(r).hostname.toLowerCase(); } catch { return (utm && UTM_SOURCES[utm]) || 'Direct'; }
+    if (!ref) return (utm && UTM_SOURCES[utm]) || 'Direct';
     const h = String(host || '').toLowerCase();
-    if (ref === h || ref === `www.${h}` || `www.${ref}` === h) return null;   // a page of the same site: not an arrival
-    for (const [re, name] of NAMED) if (re.test(ref)) return name;
+    if (ref === h || ref === `www.${h}` || `www.${ref}` === h) return (utm && UTM_SOURCES[utm]) || null;   // a page of the same site: not an arrival (a copied chat link's tag still names its source)
+    for (const [re, name] of NAMED) if (re.test(ref)) return name;   // the referrer outranks the tag: a signal, not verification
     return ref.replace(/^www\./, '').slice(0, 80);
 }
 

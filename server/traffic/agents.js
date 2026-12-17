@@ -37,7 +37,7 @@ const ROWS = [
     ['OpenVibe', 'own', /openvibe/i],
     // AI assistants: a person asked, the assistant fetches (cited answers).
     ['ChatGPT-User', 'ai_assistant', /ChatGPT-User/i, { cidr: 'openai-user' }],
-    ['Claude-User', 'ai_assistant', /Claude-User/i],
+    ['Claude-User', 'ai_assistant', /Claude-User/i, { cidr: 'anthropic' }],
     ['Perplexity-User', 'ai_assistant', /Perplexity-User/i],
     ['MistralAI-User', 'ai_assistant', /MistralAI-User/i],
     ['Meta fetcher', 'ai_assistant', /meta-externalfetcher/i],
@@ -46,10 +46,10 @@ const ROWS = [
     // AI crawlers: training sets and AI search indexes.
     ['OAI-SearchBot', 'ai_crawler', /OAI-SearchBot/i, { cidr: 'openai-search' }],
     ['GPTBot', 'ai_crawler', /GPTBot/i, { cidr: 'openai-gptbot' }],
-    // Anthropic publishes no address list to check against (12-17, checked): ClaudeBot and Claude-SearchBot
-    // count as claimed, unverified — the traffic page says so — until Anthropic documents a method.
-    ['Claude-SearchBot', 'ai_crawler', /Claude-SearchBot/i],
-    ['ClaudeBot', 'ai_crawler', /ClaudeBot|anthropic-ai|Claude-Web/i],
+    // Anthropic publishes one combined address list for its bots (claude.com/crawling/bots.json, linked
+    // from its crawler article): a ClaudeBot claim proves only from inside those ranges (12-17, D19 review).
+    ['Claude-SearchBot', 'ai_crawler', /Claude-SearchBot/i, { cidr: 'anthropic' }],
+    ['ClaudeBot', 'ai_crawler', /ClaudeBot|anthropic-ai|Claude-Web/i, { cidr: 'anthropic' }],
     ['PerplexityBot', 'ai_crawler', /PerplexityBot/i, { cidr: 'perplexity' }],
     ['CCBot', 'ai_crawler', /CCBot/i],
     ['Bytespider', 'ai_crawler', /Bytespider/i],

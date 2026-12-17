@@ -35,6 +35,7 @@ const UA = {
         assert.strictEqual(sourceOf('', 'openvibe.live', 'utm_source=chatgpt.com'), 'ChatGPT');
         assert.strictEqual(sourceOf('https://openvibe.live/c/alice', 'openvibe.live', 'x=1&utm_source=chatgpt.com'), 'ChatGPT', 'a copied chat link keeps its campaign');
         assert.strictEqual(sourceOf('', 'openvibe.live', 'utm_source=somewhere-else'), 'Direct', 'an unmapped campaign is not a source');
+        assert.strictEqual(sourceOf('https://www.google.com/search?q=x', 'openvibe.live', 'utm_source=chatgpt.com'), 'Google', 'a referrer that names its source outranks a campaign tag (signal, not verification)');
         assert.ok(AI_SOURCES.has('You.com') && AI_SOURCES.has('Phind') && AI_SOURCES.has('ChatGPT'));
     });
 
@@ -45,6 +46,7 @@ const UA = {
             'https://openai.com/searchbot.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '198.51.100.0/25' }] },
             'https://openai.com/chatgpt-user.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '192.0.2.0/24' }] },
             'https://www.perplexity.ai/perplexitybot.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '192.0.2.128/25' }] },
+            'https://claude.com/crawling/bots.json': { creationTime: '2026-12-08T00:00:00Z', prefixes: [{ ipv4Prefix: '216.73.216.0/22' }, { ipv4Prefix: '34.162.230.222/32' }] },
         };
         assert.deepStrictEqual(parsePrefixList(JSON.stringify(RECORDED['https://openai.com/gptbot.json'])), ['203.0.113.0/24', '2001:db8:1::/48']);
         assert.deepStrictEqual(parsePrefixList('198.51.100.0/24\n2001:db8:1::/48 junk'), ['198.51.100.0/24', '2001:db8:1::/48']);
@@ -62,9 +64,15 @@ const UA = {
         assert.strictEqual(await verify('192.0.2.129', { cidr: 'perplexity' }), 'yes');
         assert.strictEqual(await verify('198.51.100.9', { cidr: 'openai-gptbot' }), '', 'outside the published ranges: unverified, never guessed');
         assert.ok(fetched.includes('https://openai.com/gptbot.json') && fetched.includes('https://www.perplexity.ai/perplexitybot.json'), 'the checked URLs are the ones fetched');
-        // Anthropic publishes no list (checked 12-17): ClaudeBot is claimed, unverified, by design.
-        assert.ok(!classify('Mozilla/5.0 (compatible; ClaudeBot/1.0; +https://www.anthropic.com)').verify, 'ClaudeBot carries no verification');
-        assert.ok(!classify('Mozilla/5.0 (compatible; Claude-SearchBot/1.0)').verify, 'nor does Claude-SearchBot');
+        // Anthropic publishes one combined list (claude.com/crawling/bots.json, checked 12-17): its bots
+        // carry the cidr claim and prove from inside the ranges, claimed-only outside them.
+        assert.deepStrictEqual(classify('Mozilla/5.0 (compatible; ClaudeBot/1.0; +https://www.anthropic.com)').verify, { cidr: 'anthropic' });
+        assert.deepStrictEqual(classify('Mozilla/5.0 (compatible; Claude-SearchBot/1.0)').verify, { cidr: 'anthropic' });
+        assert.deepStrictEqual(classify('Mozilla/5.0 (compatible; Claude-User/1.0)').verify, { cidr: 'anthropic' });
+        assert.strictEqual(await verify('216.73.217.9', { cidr: 'anthropic' }), 'yes', 'inside 216.73.216.0/22');
+        assert.strictEqual(await verify('34.162.230.222', { cidr: 'anthropic' }), 'yes');
+        assert.strictEqual(await verify('203.0.113.9', { cidr: 'anthropic' }), '', 'outside Anthropic ranges: unverified');
+        assert.ok(fetched.includes('https://claude.com/crawling/bots.json'), 'Anthropic list at its published URL');
     });
 
     const t = await boot({ db: true });
