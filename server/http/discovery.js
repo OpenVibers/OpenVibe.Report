@@ -111,8 +111,19 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                 { title: 'OpenVibe.Live', url: 'https://openvibe.live', note: 'the streams, The Rundown and the after-show reports' },
             ],
         });
+    const commandLine = () => `## Command line
+
+Public JSON and Markdown with curl and jq:
+
+\`\`\`sh
+curl -fsS '${abs('/api/v1/stats?days=7')}' | jq '{pageviews: .totals.pageviews, sites: .totals.sites_open}'
+curl -fsS '${abs('/api/v1/rundown')}' | jq '.on_air | length'
+curl -fsS '${abs('/api/v1/design-health')}' | jq '.sites | length'
+curl -fsS -H 'Accept: text/markdown' '${abs('/state')}' | head -20
+\`\`\`
+`;
     r.get('/llms.txt', (_req, res) => {
-        res.type('text/plain').set('Cache-Control', CACHE).send(seo.llmsTxt(llmsSite()));
+        res.type('text/plain').set('Cache-Control', CACHE).send(`${seo.llmsTxt(llmsSite())}\n${commandLine()}`);
     });
     // The same, in full (SEO-33): what the site is, then every page llms.txt lists with what it holds.
     r.get('/llms-full.txt', (_req, res) => {
@@ -122,6 +133,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
             sections: [
                 { title: 'About', pages: [{ title: d.name, url: abs('/'), text: [d.summary, d.details].filter(Boolean).join('\n\n') }] },
                 ...(d.sections || []).map((x) => ({ title: x.title, pages: (x.links || []).map((l) => ({ title: l.title, url: l.url, text: l.note || '' })) })),
+                { title: 'Command line', pages: [{ title: 'curl and jq recipes', url: abs('/llms.txt'), text: commandLine().replace(/^## Command line\n\n/, '') }] },
             ],
         }));
     });
