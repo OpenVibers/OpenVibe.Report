@@ -22,6 +22,9 @@ const { boot, check, done } = require('./helpers/boot');
             const ld = [...r.text.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1])).flatMap((b) => b['@graph'] || [b]);
             const article = ld.find((x) => x['@type'] === 'Article');
             assert.ok(article && article.headline.includes('State of OpenVibe') && article.url === 'https://openvibe.report/state', 'Article JSON-LD');
+            assert.strictEqual(article.datePublished, undefined, 'article is not dated by each stats refresh');
+            assert.strictEqual(article.dateModified, undefined, 'article is not modified by each stats refresh');
+            assert.ok(r.text.includes('These stat numbers were read'), 'the read time is attributed to the stats numbers, not every source');
         });
 
         await check('Markdown twin and Accept negotiation', async () => {
@@ -32,6 +35,33 @@ const { boot, check, done } = require('./helpers/boot');
             const acc = await t.get('/state', { headers: { accept: 'text/markdown' } });
             assert.match(acc.headers.get('content-type') || '', /^text\/markdown/);
             assert.match(acc.headers.get('vary') || '', /Accept/i);
+        });
+
+        await check('unknown New accounts is omitted; a reported zero stays zero; only weekly trending topics are shown', async () => {
+            const missing = await boot({ data: { stats: {
+                generated_at: '2026-10-28T12:00:00.000Z', window_days: 7,
+                totals: { pageviews: 100, accounts: 999, sites_open: 2 },
+                accounts: { total: 999 },
+                accounts_extra: null,
+            }, topics: { topics: [{ slug: 'older-topic', title: 'Older all-history topic', kind: 'tech', takes: 5, streamers: 2 }] } } });
+            try {
+                const r = await missing.get('/state');
+                assert.strictEqual(r.status, 200, r.text);
+                assert.ok(!r.text.includes('New accounts'), 'missing accounts.new is not filled from all-time accounts');
+                assert.ok(r.text.includes('Accounts') && r.text.includes('999'), 'known total accounts remains an Accounts fact');
+                assert.ok(!r.text.includes('Older all-history topic'), 'the all-history topics feed is not used for the weekly page');
+                assert.ok(r.text.includes('Seattle'), 'weekly rundown.trending supplies the topics');
+            } finally { await missing.close(); }
+            const zero = await boot({ data: { stats: {
+                generated_at: '2026-10-28T12:00:00.000Z', window_days: 7,
+                totals: { pageviews: 100, accounts: 50, sites_open: 2 },
+                accounts: { total: 50, new: 0, prev: 3 },
+            } } });
+            try {
+                const r = await zero.get('/state');
+                assert.strictEqual(r.status, 200, r.text);
+                assert.ok(r.text.includes('New accounts') && r.text.includes('<b>0</b>'), 'a real zero new-account count is shown');
+            } finally { await zero.close(); }
         });
 
         await check('sitemap and llms list the weekly state page', async () => {

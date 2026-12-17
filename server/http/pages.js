@@ -64,9 +64,9 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
     }
 
     async function state() {
-        const [stats, rundown, topics] = await Promise.all([numbers(7), live.rundown(), live.topics()]);
+        const [stats, rundown] = await Promise.all([numbers(7), live.rundown()]);
         if (!stats) return null;
-        return { html: views.state({ stats, rundown, topics }) };
+        return { html: views.state({ stats, rundown }) };
     }
 
     async function datasets(days) {
