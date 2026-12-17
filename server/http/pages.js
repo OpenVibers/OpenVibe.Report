@@ -63,6 +63,12 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return data ? { html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay }) } : null;
     }
 
+    async function state() {
+        const [stats, rundown] = await Promise.all([numbers(7), live.rundown()]);
+        if (!stats) return null;
+        return { html: views.state({ stats, rundown }) };
+    }
+
     async function datasets(days) {
         const data = await numbers(days);
         if (!data) return null;
@@ -91,7 +97,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, datasets, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, state, datasets, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -202,6 +208,12 @@ function createPageRoutes(ctx) {
         const data = ctx.store && agent ? await traffic.bot(ctx.store, agent, { days }).catch(() => null) : null;
         if (!data) return notFound(req, res);
         return send(req, res, trafficViews.botView({ data, days }));
+    });
+
+    r.get('/state', async (req, res) => {
+        const page = await publicPages.state();
+        if (!page) return notFound(req, res);
+        return send(req, res, page.html);
     });
 
     r.get('/stats', async (req, res) => {

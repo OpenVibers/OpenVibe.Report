@@ -57,6 +57,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
         const pages = [
             { loc: abs('/'), changefreq: 'daily', priority: 1.0 },
             { loc: abs('/stats'), changefreq: 'daily', priority: 0.9 },
+            { loc: abs('/state'), changefreq: 'weekly', priority: 0.8 },
             { loc: abs('/datasets'), changefreq: 'daily', priority: 0.9 },
             { loc: abs('/traffic'), changefreq: 'daily', priority: 0.8 },
             { loc: abs('/design'), changefreq: 'weekly', priority: 0.6 },
@@ -82,6 +83,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                 { title: 'Start here', links: [
                     { title: 'OpenVibe.Report', url: abs('/'), note: 'the Report room' },
                     { title: 'Open numbers', url: abs('/stats'), note: 'page views, accounts and traffic for every OpenVibe site' },
+                    { title: 'State of OpenVibe', url: abs('/state'), note: 'the week in dated numbers and topics, with a Markdown twin' },
                     { title: 'Open datasets', url: abs('/datasets'), note: 'daily page views and new accounts as JSON and CSV under CC BY 4.0' },
                     { title: 'Who visits OpenVibe', url: abs('/traffic'), note: 'people and bots on every site, and who reads llms.txt, robots.txt and sitemaps' },
                     { title: 'Design health', url: abs('/design'), note: 'how closely each site follows the shared design kit, read from its code; per site at /design/<site>' },
