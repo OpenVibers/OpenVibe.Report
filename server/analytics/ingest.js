@@ -261,11 +261,15 @@ async function recordFrame(t, topic, payload, occurredAt, source) {
     return 'frame:recorded';
 }
 
-/** Public eligibility for the open dataset source: fail closed unless the event and payload say public. */
+/**
+ * Public eligibility for the open dataset source: fail closed and require the producer's explicit answer. Live's
+ * envelope visibility is public unconditionally, so only a strict boolean payload.dataset_eligible === true (with
+ * an explicit is_nsfw === false and a public envelope) is accepted; missing, string or ambiguous events are rejected.
+ */
 function isPublicStreamEvent(event, payload, source) {
-    if (source !== 'live' || !event || event.visibility !== 'public') return false;
+    if (source !== 'live' || !event || event.event_type !== 'live.stream.ended' || event.visibility !== 'public') return false;
     const p = payload && typeof payload === 'object' ? payload : {};
-    if (p.is_nsfw === true || p.is_nsfw === 1 || p.is_nsfw === '1') return false;
+    if (p.dataset_eligible !== true || p.is_nsfw !== false) return false;
     for (const key of ['visibility', 'audience']) {
         if (p[key] != null && String(p[key]).toLowerCase() !== 'public') return false;
     }
@@ -273,6 +277,15 @@ function isPublicStreamEvent(event, payload, source) {
         if (p[key] === true || p[key] === 1 || p[key] === '1') return false;
     }
     return true;
+}
+
+/** Opaque creator key: the producer's subject when present, else the public channel username. */
+function publicCreatorKey(payload) {
+    const channel = payload && payload.channel && typeof payload.channel === 'object' ? payload.channel : {};
+    const subject = channel.subject && typeof channel.subject.id === 'string' ? channel.subject.id : null;
+    const username = typeof channel.username === 'string' ? channel.username.toLowerCase() : null;
+    const raw = subject ? `subject:${subject}` : username ? `channel:${username}` : null;
+    return raw ? crypto.createHash('sha256').update(raw).digest('hex') : null;
 }
 
 async function recordStream(t, event, payload, occurredAt, source) {
@@ -301,15 +314,16 @@ async function recordStream(t, event, payload, occurredAt, source) {
     const day = new Date(startedMs).toISOString().slice(0, 10);
     // The public dataset source is separate from the internal creator table: only approved public fields, and only
     // for public-eligible events. A correction that becomes nonpublic removes the stream from it.
-    if (isPublicStreamEvent(event, p, source)) {
+    const creatorKey = publicCreatorKey(p);
+    if (isPublicStreamEvent(event, p, source) && creatorKey) {
         // Missing duration stays NULL (unknown); an explicit 0 is a real zero and stays 0.
         const publicDuration = int(p.duration_seconds);
         const publicPeak = int(stats.peak_viewers);
-        await t.prepare(`INSERT INTO report_public_live_streams (stream_id, day, started_at, ended_at, duration_seconds, peak_viewers)
-            VALUES (?, ?, ?, ?, ?, ?)
+        await t.prepare(`INSERT INTO report_public_live_streams (stream_id, day, started_at, ended_at, creator_key, duration_seconds, peak_viewers)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(stream_id) DO UPDATE SET day = excluded.day, started_at = excluded.started_at, ended_at = excluded.ended_at,
-                duration_seconds = excluded.duration_seconds, peak_viewers = excluded.peak_viewers, received_at = now()`)
-            .run(streamId, day, new Date(startedMs).toISOString(), new Date(endedMs).toISOString(), publicDuration, publicPeak);
+                creator_key = excluded.creator_key, duration_seconds = excluded.duration_seconds, peak_viewers = excluded.peak_viewers, received_at = now()`)
+            .run(streamId, day, new Date(startedMs).toISOString(), new Date(endedMs).toISOString(), creatorKey, publicDuration, publicPeak);
     } else {
         await t.prepare('DELETE FROM report_public_live_streams WHERE stream_id = ?').run(streamId);
     }

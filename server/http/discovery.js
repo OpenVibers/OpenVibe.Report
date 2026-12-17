@@ -137,7 +137,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                     { title: 'Open stats (JSON)', url: abs('/api/v1/stats?days=7'), note: '?days=7, 30 or 90' },
                     { title: 'Open dataset (JSON)', url: abs('/datasets/network-daily.json?days=30'), note: 'daily page views and new accounts, CC BY 4.0' },
                     { title: 'Open dataset (CSV)', url: abs('/datasets/network-daily.csv?days=30'), note: 'the same table for spreadsheets' },
-                    { title: 'OpenVibe.Live daily dataset (JSON)', url: abs('/datasets/live-daily.json?days=30'), note: 'public streams, stream hours and peak viewers per day, CC BY 4.0' },
+                    { title: 'OpenVibe.Live daily dataset (JSON)', url: abs('/datasets/live-daily.json?days=30'), note: 'public stream creators, stream hours and peak viewers per day, CC BY 4.0' },
                     { title: 'OpenVibe.Live daily dataset (CSV)', url: abs('/datasets/live-daily.csv?days=30'), note: 'the same Live table for spreadsheets' },
                     { title: 'Design health (JSON)', url: abs('/api/v1/design-health'), note: 'every site; /api/v1/design-health/<site> for one' },
                     { title: 'The Rundown (JSON)', url: abs('/api/v1/rundown') },
