@@ -7,8 +7,8 @@
  *   createVerifier({ dns, fetchImpl, lists, listTtlMs }) → verify(address, suffixes | { cidr }) → 'yes' | 'no' | ''
  *   ('' = could not tell: a lookup failed)
  *
- * Some crawlers publish address ranges instead of names (12-17, M17): GPTBot and friends (OpenAI),
- * PerplexityBot, ClaudeBot (Anthropic). Their rows carry { cidr: '<list>' }; the verifier fetches the
+ * Some crawlers publish address ranges instead of names (12-17, M17): GPTBot, OAI-SearchBot and
+ * ChatGPT-User (OpenAI, one list each) and PerplexityBot. Their rows carry { cidr: '<list>' }; the verifier fetches the
  * publisher's list (LISTS below), caches it for a day, and says yes only when the address is inside a
  * published prefix. A list that cannot be fetched verifies nobody — never a guess from the name alone.
  *
@@ -90,10 +90,14 @@ function createVerifier({ dns = dnsPromises, now = () => Date.now(), max = 20000
 
 /** Where each published range list lives (12-17, M17). A wrong or moved URL verifies nobody: the count
  * simply stays unverified, so check these when a bot goes dark. */
+// Checked 12-17 (Claude): each publisher's JSON ({ creationTime, prefixes: [{ ipv4Prefix | ipv6Prefix }] }).
+// The old .txt guesses 404 or hit a bot wall; Anthropic publishes no list, so ClaudeBot has no entry and
+// stays claimed-but-unverified (said on the traffic page) until Anthropic documents a way to check.
 const LISTS = {
-    openai: { url: 'https://openai.com/gptbot.txt' },
-    perplexity: { url: 'https://www.perplexity.ai/perplexitybot.txt' },
-    anthropic: { url: 'https://www.anthropic.com/claudebot.txt' },
+    'openai-gptbot': { url: 'https://openai.com/gptbot.json' },
+    'openai-search': { url: 'https://openai.com/searchbot.json' },
+    'openai-user': { url: 'https://openai.com/chatgpt-user.json' },
+    perplexity: { url: 'https://www.perplexity.ai/perplexitybot.json' },
 };
 
 const CIDR_TOKEN = /^[0-9a-fA-F:.]+\/\d{1,3}$/;

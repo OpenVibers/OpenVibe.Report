@@ -36,7 +36,7 @@ const ROWS = [
     // OpenVibe's own probes, services and Link.
     ['OpenVibe', 'own', /openvibe/i],
     // AI assistants: a person asked, the assistant fetches (cited answers).
-    ['ChatGPT-User', 'ai_assistant', /ChatGPT-User/i, { cidr: 'openai' }],
+    ['ChatGPT-User', 'ai_assistant', /ChatGPT-User/i, { cidr: 'openai-user' }],
     ['Claude-User', 'ai_assistant', /Claude-User/i],
     ['Perplexity-User', 'ai_assistant', /Perplexity-User/i],
     ['MistralAI-User', 'ai_assistant', /MistralAI-User/i],
@@ -44,10 +44,12 @@ const ROWS = [
     ['DuckAssistBot', 'ai_assistant', /DuckAssistBot/i],
     ['Google Gemini fetcher', 'ai_assistant', /Google-(?:NotebookLM|Gemini)/i],
     // AI crawlers: training sets and AI search indexes.
-    ['OAI-SearchBot', 'ai_crawler', /OAI-SearchBot/i, { cidr: 'openai' }],
-    ['GPTBot', 'ai_crawler', /GPTBot/i, { cidr: 'openai' }],
-    ['Claude-SearchBot', 'ai_crawler', /Claude-SearchBot/i, { cidr: 'anthropic' }],
-    ['ClaudeBot', 'ai_crawler', /ClaudeBot|anthropic-ai|Claude-Web/i, { cidr: 'anthropic' }],
+    ['OAI-SearchBot', 'ai_crawler', /OAI-SearchBot/i, { cidr: 'openai-search' }],
+    ['GPTBot', 'ai_crawler', /GPTBot/i, { cidr: 'openai-gptbot' }],
+    // Anthropic publishes no address list to check against (12-17, checked): ClaudeBot and Claude-SearchBot
+    // count as claimed, unverified — the traffic page says so — until Anthropic documents a method.
+    ['Claude-SearchBot', 'ai_crawler', /Claude-SearchBot/i],
+    ['ClaudeBot', 'ai_crawler', /ClaudeBot|anthropic-ai|Claude-Web/i],
     ['PerplexityBot', 'ai_crawler', /PerplexityBot/i, { cidr: 'perplexity' }],
     ['CCBot', 'ai_crawler', /CCBot/i],
     ['Bytespider', 'ai_crawler', /Bytespider/i],

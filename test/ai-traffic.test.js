@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const { boot, check, done } = require('./helpers/boot');
 const { sourceOf, AI_SOURCES } = require('../server/traffic/sources');
+const { classify } = require('../server/traffic/agents');
 const { createVerifier, parsePrefixList, ipInCidr } = require('../server/traffic/verify');
 const { createTrafficCollector } = require('../server/traffic/collect');
 const trafficQuery = require('../server/traffic/query');
@@ -24,6 +25,7 @@ const UA = {
     google: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
     gpt: 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.4; +https://openai.com/gptbot)',
     perplexity: 'Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://www.perplexity.ai/perplexitybot)',
+    chatgpt: 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot',
 };
 
 (async () => {
@@ -36,37 +38,59 @@ const UA = {
         assert.ok(AI_SOURCES.has('You.com') && AI_SOURCES.has('Phind') && AI_SOURCES.has('ChatGPT'));
     });
 
-    await check('published ranges: JSON and text lists parse; membership is by prefix, family-matched', async () => {
-        assert.deepStrictEqual(parsePrefixList(JSON.stringify({ prefixesv4: [{ prefix: '203.0.113.0/24' }], prefixesv6: ['2001:db8::/32'] })), ['203.0.113.0/24', '2001:db8::/32']);
+    await check('published ranges: the recorded publisher JSON parses (ipv4Prefix/ipv6Prefix); membership by prefix', async () => {
+        // Recorded copies of each publisher's JSON shape (checked 12-17: {creationTime, prefixes:[{ipv4Prefix|ipv6Prefix}]}).
+        const RECORDED = {
+            'https://openai.com/gptbot.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '203.0.113.0/24' }, { ipv6Prefix: '2001:db8:1::/48' }] },
+            'https://openai.com/searchbot.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '198.51.100.0/25' }] },
+            'https://openai.com/chatgpt-user.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '192.0.2.0/24' }] },
+            'https://www.perplexity.ai/perplexitybot.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '192.0.2.128/25' }] },
+        };
+        assert.deepStrictEqual(parsePrefixList(JSON.stringify(RECORDED['https://openai.com/gptbot.json'])), ['203.0.113.0/24', '2001:db8:1::/48']);
         assert.deepStrictEqual(parsePrefixList('198.51.100.0/24\n2001:db8:1::/48 junk'), ['198.51.100.0/24', '2001:db8:1::/48']);
         assert.strictEqual(ipInCidr('203.0.113.9', '203.0.113.0/24'), true);
         assert.strictEqual(ipInCidr('203.0.114.9', '203.0.113.0/24'), false);
         assert.strictEqual(ipInCidr('2001:db8::1', '2001:db8::/32'), true);
         assert.strictEqual(ipInCidr('2001:db9::1', '2001:db8::/32'), false);
         assert.strictEqual(ipInCidr('203.0.113.9', '2001:db8::/32'), false, 'families never mix');
-        const verify = createVerifier({ lists: { openai: ['203.0.113.0/24'] } });
-        assert.strictEqual(await verify('203.0.113.9', { cidr: 'openai' }), 'yes');
-        assert.strictEqual(await verify('198.51.100.9', { cidr: 'openai' }), '', 'outside the published ranges: unverified, never guessed');
+        const fetched = [];
+        const verify = createVerifier({ fetchImpl: async (url) => { fetched.push(url); return RECORDED[url] ? { ok: true, text: async () => JSON.stringify(RECORDED[url]) } : { ok: false, status: 404 }; } });
+        assert.strictEqual(await verify('203.0.113.9', { cidr: 'openai-gptbot' }), 'yes');
+        assert.strictEqual(await verify('203.0.113.9', { cidr: 'openai-search' }), '', 'each OpenAI bot has its own list');
+        assert.strictEqual(await verify('198.51.100.9', { cidr: 'openai-search' }), 'yes');
+        assert.strictEqual(await verify('192.0.2.9', { cidr: 'openai-user' }), 'yes');
+        assert.strictEqual(await verify('192.0.2.129', { cidr: 'perplexity' }), 'yes');
+        assert.strictEqual(await verify('198.51.100.9', { cidr: 'openai-gptbot' }), '', 'outside the published ranges: unverified, never guessed');
+        assert.ok(fetched.includes('https://openai.com/gptbot.json') && fetched.includes('https://www.perplexity.ai/perplexitybot.json'), 'the checked URLs are the ones fetched');
+        // Anthropic publishes no list (checked 12-17): ClaudeBot is claimed, unverified, by design.
+        assert.ok(!classify('Mozilla/5.0 (compatible; ClaudeBot/1.0; +https://www.anthropic.com)').verify, 'ClaudeBot carries no verification');
+        assert.ok(!classify('Mozilla/5.0 (compatible; Claude-SearchBot/1.0)').verify, 'nor does Claude-SearchBot');
     });
 
     const t = await boot({ db: true });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-ai-traffic-'));
     const file = path.join(dir, 'ov-traffic.log');
     const dns = { reverse: async () => ['host.evil.example'], resolve4: async () => [], resolve6: async () => [] };
+    const RECORDED = {
+        'https://openai.com/gptbot.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '203.0.113.0/24' }] },
+        'https://openai.com/chatgpt-user.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '192.0.2.0/24' }] },
+        'https://www.perplexity.ai/perplexitybot.json': { creationTime: '2026-01-01T00:00:00.000Z', prefixes: [{ ipv4Prefix: '192.0.2.128/25' }] },
+    };
     const collector = createTrafficCollector({ store: t.ctx.store, file,
-        verify: createVerifier({ dns, lists: { openai: ['203.0.113.0/24'], perplexity: ['198.51.100.0/24'], anthropic: [] } }), log: { warn: () => {} } });
+        verify: createVerifier({ dns, fetchImpl: async (url) => RECORDED[url] ? { ok: true, text: async () => JSON.stringify(RECORDED[url]) } : { ok: false, status: 404 } }), log: { warn: () => {} } });
     try {
         await check('the collector tallies referrals, twins, llms/mcp fetches and proven crawlers by site and day', async () => {
             fs.writeFileSync(file,
                 line({ u: '/', ua: UA.person, ref: 'https://chatgpt.com/c/abc', sec: 1 })
                 + line({ u: '/loops', ua: UA.person, q: 'utm_source=chatgpt.com', sec: 2 })
                 + line({ u: '/llms.txt', ua: UA.gpt, a: '203.0.113.9', sec: 3 })
-                + line({ u: '/docs/whip.md', ua: UA.perplexity, a: '198.51.100.9', sec: 4 })
+                + line({ u: '/docs/whip.md', ua: UA.perplexity, a: '192.0.2.129', sec: 4 })
+                + line({ u: '/c/alice', ua: UA.chatgpt, a: '192.0.2.9', sec: 8 })
                 + line({ u: '/loops', ua: UA.person, acc: 'text/markdown', sec: 5 })
                 + line({ u: '/.well-known/mcp.json', ua: UA.person, sec: 6 })
                 + line({ u: '/robots.txt', ua: UA.google, a: '203.0.113.9', sec: 7 }));
             const out = await collector.runOnce();
-            assert.strictEqual(out.lines, 7);
+            assert.strictEqual(out.lines, 8);
             const ai = await trafficQuery.aiTraffic(t.ctx.store, { days: 30 });
             const get = (kind, name) => ai.kinds.find((k) => k.kind === kind && k.name === name);
             assert.strictEqual(get('referral', 'ChatGPT').total, 2, 'referrer plus utm_source');
@@ -75,11 +99,12 @@ const UA = {
             assert.strictEqual(get('mcp', 'mcp.json').total, 1);
             assert.strictEqual(get('crawler', 'GPTBot').total, 1, 'in the published ranges');
             assert.strictEqual(get('crawler', 'PerplexityBot').total, 1);
+            assert.strictEqual(get('crawler', 'ChatGPT-User').total, 1, 'the assistant fetcher, proven by OpenAI ranges, counts too');
             assert.strictEqual(get('crawler', 'Googlebot'), undefined, 'a spoofed Googlebot from elsewhere is not verified, so not counted here');
             assert.strictEqual(get('referral', 'ChatGPT').series.length, 30, 'the series is zero-filled over the window');
             assert.strictEqual(get('referral', 'ChatGPT').series.at(-1).n, 2, 'today carries the count');
             assert.strictEqual(ai.sites[0].host, 'openvibe.codes');
-            assert.strictEqual(ai.totals.crawler, 2);
+            assert.strictEqual(ai.totals.crawler, 3);
         });
     } finally {
         await t.close();
