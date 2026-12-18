@@ -43,6 +43,7 @@ const createAiExchangeConfig = require('./ai-exchange-config').create;
 const { createSearchIndex } = require('./search-index');
 const { createSessionReports } = require('./session-reports');
 const { createMeStats } = require('./me-stats');
+const { createViewVisibility } = require('./view-visibility');
 const { createPopularity } = require('./popularity');
 const { createSessionReportRoutes } = require('./http/session-reports');
 const sharing = require('./sharing');
@@ -117,6 +118,8 @@ async function createApp(opts = {}) {
     // snapshot is stored here; the public page reads only what the person published. With no store, /me computes but
     // nothing can be published.
     const meStats = opts.meStats || createMeStats({ store, network, analytics, aiUsage, sessionReports, config, now, log });
+    // "Show my real numbers": the creator's opt-in to put their real view numbers on their public /u page.
+    const viewVisibility = opts.viewVisibility || createViewVisibility({ store, now, log });
     // The front door's and "Try next"'s numbers: Report's own tables, five-minute memo, aggregate only.
     const popularity = opts.popularity || createPopularity({ store, now, log });
     // The sharing system (openvibe-sdk/share, share.v1): a report's four audiences live in its share row, the owner's
@@ -136,7 +139,7 @@ async function createApp(opts = {}) {
     });
 
     const viewsData = opts.viewsData || createViewsClient({ config, fetchImpl, log, now });
-    const ctx = { config, log, fetchImpl, now, store, network, searchTrends, live, billing, bench, aiCatalogue, analytics, shadow, sso, aiUsage, aiExchange, searchIndex, exchangeConfig, sessionReports, meStats, popularity, viewsData, indexnow };
+    const ctx = { config, log, fetchImpl, now, store, network, searchTrends, live, billing, bench, aiCatalogue, analytics, shadow, sso, aiUsage, aiExchange, searchIndex, exchangeConfig, sessionReports, meStats, viewVisibility, popularity, viewsData, indexnow };
     const app = express();
     if (indexnow.keyFile) app.use(indexnow.client.keyFile);
     if (exchangeConfig) exchangeConfig.mount(app);
@@ -283,6 +286,26 @@ async function createApp(opts = {}) {
             log.error('[OpenVibe.Report] the stats switches failed:', err && err.message ? String(err.message).slice(0, 200) : err);
         }
         return res.redirect(303, '/me');
+    });
+    // The "Show my real numbers" switch on /views, as a plain form (works whole without JavaScript): same origin only,
+    // signed in only, answers /views again with the new choice in force. The person is always the session's subject.
+    app.post('/views/show-real', express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const user = req.user;
+        const daysRaw = Number(req.body && req.body.days);
+        const back = [7, 30, 90].includes(daysRaw) ? `/views?days=${daysRaw}` : '/views';
+        if (!user || !user.subject_id) return res.redirect(303, '/auth/login?next=%2Fviews');
+        if (!req.headers['x-requested-with'] && !['same-origin', 'same-site'].includes(String(req.headers['sec-fetch-site'] || ''))) {
+            return contracts.http.sendProblem(res, 403, 'report.csrf', { detail: 'Cross-site request refused', ctx: req.ov });
+        }
+        const raw = req.body && req.body.show_real;
+        const value = Array.isArray(raw) ? raw[raw.length - 1] : raw;
+        try {
+            await viewVisibility.set({ user, showReal: value === 'true' });
+        } catch (err) {
+            log.error('[OpenVibe.Report] the show-real switch failed:', err && err.message ? String(err.message).slice(0, 200) : err);
+        }
+        return res.redirect(303, back);
     });
     // The owner's default for the reports they make from now on (their own page, /you). Signed in only, same-origin
     // only, and it changes nothing about a report that already exists — the sheet changes those one by one.

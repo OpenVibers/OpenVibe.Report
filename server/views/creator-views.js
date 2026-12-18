@@ -65,7 +65,7 @@ ${tile('Watch time', esc(watchTime(t.watch_seconds)), '', c.watch_seconds, num(t
  * What the public number is made of: real watches, the rest people saw but did not stay for (feed scroll-pasts, hovers,
  * quick opens) and crawlers. The honest answer to "how many of my views are real".
  */
-function truth(doc) {
+function truth(doc, { shared = false } = {}) {
     const t = doc.totals || {};
     const views = num(t.views) || 0;
     const watchedCount = num(t.watched);
@@ -85,7 +85,7 @@ function truth(doc) {
 <li><i class="is-glance"></i><b>${exact(glance)}</b> seen without staying <span>${pc(glance)}%</span></li>
 <li><i class="is-bot"></i><b>${exact(bots)}</b> crawlers <span>${pc(bots)}%</span></li>
 </ul>
-<p class="rp-fine">Public views count every time your thing was put in front of someone: half a card on screen for a second, a hover preview, an open, a play, a crawler. Watched counts only when a person stayed, a few per address a day. Only you and admins see this side.</p>
+<p class="rp-fine">Public views count every time ${shared ? 'a thing was' : 'your thing was'} put in front of someone: half a card on screen for a second, a hover preview, an open, a play, a crawler. Watched counts only when a person stayed, a few per address a day. ${shared ? 'The creator chose to share this side with everyone.' : 'Only you and admins see this side.'}</p>
 </section>`;
 }
 
@@ -297,12 +297,49 @@ function crawlers(doc, { daySpark = false } = {}) {
 
 const fine = (json) => `<p class="rp-fine">How each number is counted: <a href="https://openvibe.media/docs/views">the views guide</a>. ${json ? `<a href="${esc(json)}">These numbers as JSON</a>.` : ''}</p>`;
 
-function viewsPage({ user, doc, days = 30 } = {}) {
+/** The plain "Show my real numbers" switch: the creator chooses whether the real side is on their public page. */
+function showRealPanel({ username, showReal = false, days = 30 } = {}) {
+    const name = String(username || '');
+    const publicPath = `/u/${encodeURIComponent(name)}`;
+    return `<section class="rp-share rp-vw-share" id="rp-show-real" aria-labelledby="rp-show-real-h"><h2 id="rp-show-real-h">Show my real numbers</h2>
+<p class="rp-lede">Your real numbers — the people who actually watched beside the public views — are private to you and admins. Turn this on and anyone can see them on your public page at <a href="${esc(publicPath)}">${esc(publicPath)}</a>. You can turn it off again at any time.</p>
+<form class="rp-publish" method="post" action="/views/show-real">
+<input type="hidden" name="days" value="${esc(String(days))}">
+<fieldset><legend class="rp-sr">Real numbers</legend><ul><li class="rp-publish-row"><label><input type="hidden" name="show_real" value="false"><input class="rp-switch" type="checkbox" role="switch" name="show_real" value="true"${showReal ? ' checked' : ''}> <b>Show my real numbers</b></label> <span class="rp-fine">· ${showReal ? `Public now at /u/${esc(name)}` : 'Only you and admins'}</span></li></ul>
+${kit.button({ label: 'Save', icon: 'check' })}
+</fieldset></form></section>`;
+}
+
+/** The public view numbers a creator chose to show, on their /u page (all from Media, through viewsDocs.meDoc). */
+function publicViewsSection(doc, { username = '', days = 30 } = {}) {
+    const who = String(username || 'the creator');
+    const from = doc && doc.from ? String(doc.from) : '';
+    const to = doc && doc.to ? String(doc.to) : '';
+    const window = from && to ? ` ${esc(from)} to ${esc(to)}.` : '';
+    const head = `<section class="rp-vw-sec rp-vw-public" id="rp-u-views" aria-labelledby="rp-u-views-h"><h2 id="rp-u-views-h">Views, opened up</h2>
+<p class="rp-lede"><a href="/u/${encodeURIComponent(who)}">@${esc(who)}</a> chose to show their real view numbers: the public views everyone sees beside the people who actually watched.${window}</p>`;
+    if (!doc || !doc.totals) return `${head}<p class="rp-fine">The view numbers did not answer just now.</p></section>`;
+    const body = `${head}
+${headline(doc)}
+${peopleSplit(doc)}
+${truth(doc, { shared: true })}
+${rates(doc)}
+${funnel(doc)}
+${daily(doc)}
+<div class="rp-vw-cols">${byKind(doc)}${bySite(doc)}</div>
+${crawlers(doc)}
+</section>`;
+    return body;
+}
+
+function viewsPage({ user, doc, days = 30, showReal = false, canShare = false } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
+    const username = String((user && user.username) || '');
     const t = doc.totals || {};
     const empty = !(num(t.views) > 0);
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p><h1>Who really watched, ${esc(name)}</h1>
 <p class="rp-lede">Everything you post has two numbers: the public views everyone sees, and the people who actually watched, which only you see.</p>${tabs('/views', days)}</div></header>
+${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
 ${last48(doc)}
 ${peopleSplit(doc)}
@@ -343,4 +380,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind };
+module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, showRealPanel, publicViewsSection };

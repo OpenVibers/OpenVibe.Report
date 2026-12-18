@@ -135,6 +135,13 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         return ctx.store ? datasetsLib.liveDaily(ctx.store, { days, base: String(ctx.config.baseUrl).replace(/\/+$/, ''), now: ctx.now || (() => Date.now()) }).catch(() => null) : null;
     };
+    // "Show my real numbers": a creator's opt-in rows, and the public view numbers rendered from Media's own answer.
+    const sharedVisibility = async (username) => (ctx.viewVisibility ? ctx.viewVisibility.publicFor(username).catch(() => null) : null);
+    const sharedVisibilityForSubject = async (subject) => (ctx.viewVisibility ? ctx.viewVisibility.publicForSubject(subject).catch(() => null) : null);
+    const publicViewsHtml = async (subject, username) => {
+        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30).catch(() => null) : null;
+        return creatorViews.publicViewsSection(doc, { username });
+    };
     // Open data downloads: the daily numbers as JSON and CSV under CC BY 4.0. Nothing private or per-person is in them.
     r.get('/datasets/network-daily.json', async (req, res) => {
         const ds = await datasetFor(req);
@@ -375,7 +382,8 @@ function createPageRoutes(ctx) {
         const days = viewsDocs.viewDays(req.query.days) || 30;
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days).catch(() => null) : null;
         if (!doc) return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
-        return send(req, res, creatorViews.viewsPage({ user, doc, days }), 200, 'private, no-store');
+        const showReal = ctx.viewVisibility ? await ctx.viewVisibility.settingForOwner(user).catch(() => false) : false;
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, canShare: Boolean(ctx.viewVisibility && ctx.viewVisibility.available) }), 200, 'private, no-store');
     });
 
     r.get('/views/i', async (req, res) => {
@@ -398,7 +406,10 @@ function createPageRoutes(ctx) {
         const doc = await ctx.meStats?.publicForSubject(req.params.subject);
         if (!doc) return notFound(req, res);
         const published = ctx.meStats.anyPublished(doc.published);
-        return send(req, res, published ? views.publicStats({ doc }) : views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+        const shared = await sharedVisibilityForSubject(req.params.subject);
+        if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+        const viewsHtml = shared ? await publicViewsHtml(req.params.subject, shared.username) : '';
+        return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
     });
 
     r.get('/u/:username', async (req, res) => {
@@ -406,11 +417,24 @@ function createPageRoutes(ctx) {
         if (!isUsername(username)) return notFound(req, res);
         res.set('Cache-Control', 'private, no-store');
         const doc = ctx.meStats ? await ctx.meStats.publicFor(username) : null;
-        if (!doc) return notFound(req, res);
-        const current = doc.person.username;
-        if (current !== username) return res.redirect(302, `/u/${encodeURIComponent(current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
-        const published = ctx.meStats.anyPublished(doc.published);
-        return send(req, res, published ? views.publicStats({ doc }) : views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+        if (doc) {
+            const current = doc.person.username;
+            if (current !== username) return res.redirect(302, `/u/${encodeURIComponent(current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+            const published = ctx.meStats.anyPublished(doc.published);
+            const shared = await sharedVisibility(current);
+            if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+            const viewsHtml = shared ? await publicViewsHtml(shared.subject, shared.username) : '';
+            return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
+        }
+        // No me-stats snapshot: a creator who turned on "Show my real numbers" still has their public views page.
+        const shared = await sharedVisibility(username);
+        if (!shared) return notFound(req, res);
+        if (shared.username.toLowerCase() !== username.toLowerCase()) {
+            return res.redirect(302, `/u/${encodeURIComponent(shared.username)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+        }
+        const viewsHtml = await publicViewsHtml(shared.subject, shared.username);
+        const person = { username: shared.username, display_name: shared.display_name || shared.username, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
+        return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
     });
 
     // A person's own numbers (plan L41 R1). Signed out: what it is and a sign-in. Signed in: their channel's streams and

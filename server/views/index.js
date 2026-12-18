@@ -1340,7 +1340,7 @@ function meError({ user } = {}) {
     return layout({ title: 'Your stats', robots: 'noindex, nofollow', body: `<header class="rp-page-h"><p class="rp-kicker">Your stats</p><h1><span${nameAttr({ subject: user && (user.subject || user.subject_id), username: user && user.username })}>${esc(name)}</span>, your numbers did not load</h1><p class="rp-lede">One of the sources did not answer. Nothing is shown as a zero. Try again in a moment; <a href="/you">your streams, AI and Rundown</a> are still here.</p></header>` });
 }
 
-function publicStats({ doc } = {}) {
+function publicStats({ doc, viewsHtml = '' } = {}) {
     const person = doc.person || {};
     const username = String(person.username || '');
     const name = String(person.display_name || username);
@@ -1348,12 +1348,13 @@ function publicStats({ doc } = {}) {
     const any = Object.values(doc.published || {}).some(Boolean);
     const body = `<header class="rp-page-h">${kit.mark({ name, src: person.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Public stats</p><h1><span${nameAttr({ subject: person.subject, username })}>${esc(name)}</span>’s OpenVibe</h1>
 <p class="rp-lede">The numbers <span${nameAttr({ subject: person.subject, username })}>${esc(name)}</span> chose to publish. Private by default: nothing else is here.</p></div></header>
+${viewsHtml}
 ${s.sites ? kit.section({ title: 'Sites used', count: (s.sites.month || []).length, note: STAT_PUBLIC_NOTE.sites, body: statSites(s.sites), id: 'rp-u-sites' }) : ''}
 ${s.activity ? kit.section({ title: 'Activity', note: STAT_PUBLIC_NOTE.activity, body: statActivity(s.activity), id: 'rp-u-activity' }) : ''}
 ${s.made ? kit.section({ title: 'Things made', note: STAT_PUBLIC_NOTE.made, body: statMade(s.made, { publicView: true }), id: 'rp-u-made' }) : ''}
 ${s.ai ? kit.section({ title: 'AI', note: STAT_PUBLIC_NOTE.ai, body: statAi(s.ai, { publicView: true }), id: 'rp-u-ai' }) : ''}
 ${s.money ? kit.section({ title: 'Vibes', note: STAT_PUBLIC_NOTE.money, body: statMoney(s.money), id: 'rp-u-money' }) : ''}
-<p class="rp-fine">Published ${whenTag(doc.generated_at)} · ${any ? 'only the sections above' : 'no sections'} · <a href="/stats">the network’s open numbers</a>.</p>`;
+<p class="rp-fine">${doc.generated_at ? `Published ${whenTag(doc.generated_at)} · ` : ''}${any ? 'only the sections above' : (viewsHtml ? 'only what is shown above' : 'no sections')} · <a href="/stats">the network’s open numbers</a>.</p>`;
     return layout({
         title: `${name}: OpenVibe stats`,
         description: `${name}’s OpenVibe numbers: the sites they used, their activity and what they made. Only the sections they made public.`,

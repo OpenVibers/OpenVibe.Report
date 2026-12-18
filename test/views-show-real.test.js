@@ -1,0 +1,141 @@
+'use strict';
+// "Show my real numbers" (plan views-analytics-1216): the creator's plain switch on /views. Off by default; when on,
+// anyone can see the real numbers on the creator's public page /u/<name>, and turning it off hides them again.
+// The subject is always the signed-in session's; cross-site posts are refused; a source that does not answer leaves
+// the view numbers out, never invented. The store is a real migrated PGlite, so the switch is tested where it lives.
+//   node test/views-show-real.test.js
+const assert = require('assert');
+const crypto = require('crypto');
+const { createSsoClient } = require('openvibe-sdk/sso');
+const { boot, check, done } = require('./helpers/boot');
+
+const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+function token(claims) {
+    const head = b64({ alg: 'RS256', typ: 'JWT', kid: 'test' });
+    const now = Math.floor(Date.now() / 1000);
+    const body = b64({ iss: 'https://openvibe.network', aud: ['openvibe.network'], iat: now, exp: now + 600, ...claims });
+    const sig = crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), privateKey).toString('base64url');
+    return `${head}.${body}.${sig}`;
+}
+const MAKER = 'usr_01JTESTCREATOR00000000000000';
+const OTHER = 'usr_01JTESTOTHER0000000000000000';
+const maker = token({ sub: '7', subject_id: MAKER, username: 'maker', display_name: 'Maker' });
+const someone = token({ sub: '8', subject_id: OTHER, username: 'someone', display_name: 'Someone' });
+
+const TOTALS = { views: 500, impressions: 1000, previews: 80, opens: 20, plays: 300, bot_views: 25, watched: 100, people: 80, engaged: 40, completed: 10, watch_seconds: 7260, avg_watch_seconds: 72.6 };
+const PREV = { views: 400, impressions: 900, previews: 60, opens: 10, plays: 200, bot_views: 20, watched: 50, people: 40, engaged: 20, completed: 5, watch_seconds: 3600, avg_watch_seconds: 72 };
+const DAILY = [{ day: '2026-12-14', views: 100, watched: 20, bot_views: 4 }, { day: '2026-12-15', views: 150, watched: 30, bot_views: 6 }, { day: '2026-12-16', views: 250, watched: 50, bot_views: 8 }];
+
+function fakeViews() {
+    const state = { down: false };
+    const asked = [];
+    return {
+        state, asked,
+        async aggregate(q, opts) {
+            const merged = { ...q, ...((opts && opts.extra) || {}) };
+            asked.push({ ...merged, real: !!(opts && opts.real) });
+            if (state.down) return null;
+            const window = { from: '2026-12-10', to: '2026-12-16', real: true };
+            if (q.offset_days) return { ...window, rows: [{ id: 'x', creator: MAKER }], totals: PREV };
+            if (q.scope === 'creator') return {
+                ...window,
+                rows: [{ id: q.id }],
+                totals: TOTALS,
+                daily: DAILY,
+                ...(q.by_agent ? { bots: [{ agent: 'GPTBot', views: 4 }] } : {}),
+                ...(merged.by_hour ? { hours: [] } : {}),
+                ...(merged.people ? { people: { total: 80, new: 50, returning: 30 } } : {}),
+                ...(merged.by_kind ? { by_kind: [{ service: 'live', kind: 'clip', views: 300, people: 50, watched: 60 }] } : {}),
+            };
+            if (q.scope === 'site') return { ...window, rows: [{ id: 'live', site: 'openvibe.live', views: 300, people: 50 }], totals: TOTALS };
+            if (q.scope === 'item') return { ...window, rows: [{ id: 'live:clip:12', service: 'live', kind: 'clip', item_id: '12', creator: MAKER, views: 300, people: 50, watched: 60 }], totals: TOTALS };
+            return null;
+        },
+        async retention() { return null; },
+        top: async () => null, creator: async () => null, site: async () => null, counts: async () => ({}),
+    };
+}
+
+(async () => {
+    const sso = createSsoClient({ site: 'report', baseUrl: 'https://openvibe.report', clientId: 'report', clientSecret: 'x', networkUrl: 'https://openvibe.network', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) });
+    const viewsData = fakeViews();
+    const t = await boot({ db: true, sso, viewsData, now: () => Date.UTC(2026, 11, 17, 12, 0, 0) });
+    const as = (tok) => ({ headers: { cookie: `ov_token=${tok}` } });
+    const form = (tok, body) => ({ headers: { ...as(tok).headers, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }, method: 'POST', body });
+    try {
+        await check('off by default: the switch is a plain form, signed out cannot post, and /u shows no view numbers', async () => {
+            const page = await t.get('/views?days=7', as(maker));
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('id="rp-show-real"') && page.text.includes('action="/views/show-real"'), 'the switch form is on the creator views page');
+            assert.ok(page.text.includes('Show my real numbers') && page.text.includes('Only you and admins'), 'plain wording and the off state');
+            assert.ok(page.text.includes(`href="/u/maker"`), 'it names the public page the switch changes');
+            assert.ok(!/name="show_real" value="true" checked/.test(page.text), 'unchecked by default');
+            const cross = await t.get('/views/show-real', { method: 'POST', headers: { ...as(maker).headers, 'content-type': 'application/x-www-form-urlencoded' }, body: 'show_real=true' });
+            assert.strictEqual(cross.status, 403, 'a cross-site post is refused');
+            const out = await t.get('/views/show-real', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }, body: 'show_real=true' });
+            assert.strictEqual(out.status, 303);
+            assert.strictEqual(out.headers.get('location'), '/auth/login?next=%2Fviews');
+            const before = viewsData.asked.length;
+            const pub = await t.get('/u/maker');
+            assert.strictEqual(pub.status, 404, 'nothing is public before the switch is turned on');
+            assert.strictEqual(viewsData.asked.length, before, 'no view numbers are read for a private page');
+            assert.ok(!pub.text.includes('rp-u-views') && !pub.text.includes('<b>1 in 5</b>') && !pub.text.includes('80 people:'));
+        });
+
+        await check('turning it on publishes the real numbers on /u/<name>, with the public views beside them', async () => {
+            const post = await t.get('/views/show-real', form(maker, 'days=7&show_real=false&show_real=true'));
+            assert.strictEqual(post.status, 303);
+            assert.strictEqual(post.headers.get('location'), '/views?days=7');
+            const page = await t.get('/views?days=7', as(maker));
+            assert.ok(/name="show_real" value="true" checked/.test(page.text), 'the switch reads back on');
+            assert.ok(page.text.includes('Public now at /u/maker'), 'the page says where the numbers are public');
+            const pub = await t.get('/u/maker');
+            assert.strictEqual(pub.status, 200);
+            assert.strictEqual(pub.headers.get('cache-control'), 'private, no-store');
+            assert.match(pub.headers.get('content-type') || '', /^text\/html/);
+            assert.match(pub.text, /<meta name="robots" content="index, follow">/);
+            assert.ok(pub.text.includes('id="rp-u-views"') && pub.text.includes('Views, opened up'), 'the public views section');
+            assert.ok(pub.text.includes('chose to show their real view numbers'), 'the page says the creator chose this');
+            assert.ok(pub.text.includes('<b>1 in 5</b> public views was someone who really watched.'), 'the real numbers are there: 100 watched of 500 public views');
+            assert.ok(pub.text.includes('80 people: 50 new, 30 came back within 30 days'), 'the people split is there');
+            assert.ok(pub.text.includes('<b>Watched per impression</b> 10%') && pub.text.includes('<b>Completion</b> 12.5%'), 'the rates are there');
+            assert.ok(pub.text.includes('OpenVibe.Live') && pub.text.includes('Clip'), 'by site and by kind are there');
+            assert.ok(pub.text.includes('The creator chose to share this side with everyone.'), 'the honesty note says it is shared');
+            assert.ok(!pub.text.includes('Only you and admins see this side.'), 'never the private-only wording on a shared page');
+            assert.ok(pub.text.includes('@maker'), 'names the creator');
+            assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.id === MAKER && q.real === true), 'Media is read as the first-party service for the opted-in creator');
+            assert.strictEqual((await t.get('/api/v1/u/maker/stats')).status, 404, 'the public stats API contract is unchanged');
+        });
+
+        await check('another person cannot switch it off or read it as their own; off hides it again', async () => {
+            const other = await t.get('/views/show-real', form(someone, 'show_real=false'));
+            assert.strictEqual(other.status, 303);
+            assert.strictEqual(other.headers.get('location'), '/views');
+            assert.strictEqual((await t.get('/u/maker')).status, 200, 'someone else\'s post did not change maker\'s switch');
+            assert.strictEqual((await t.get('/u/someone')).status, 404, 'someone never turned theirs on');
+            const off = await t.get('/views/show-real', form(maker, 'show_real=false'));
+            assert.strictEqual(off.status, 303);
+            const page = await t.get('/views', as(maker));
+            assert.ok(!/name="show_real" value="true" checked/.test(page.text), 'the switch reads back off');
+            assert.ok(page.text.includes('Only you and admins'));
+            const pub = await t.get('/u/maker');
+            assert.strictEqual(pub.status, 404, 'turning it off hides the public view numbers');
+            assert.ok(!pub.text.includes('rp-u-views') && !pub.text.includes('<b>1 in 5</b>'));
+        });
+
+        await check('Media down: the opted-in page says the numbers did not answer, never invents a zero', async () => {
+            await t.get('/views/show-real', form(maker, 'show_real=true'));
+            viewsData.state.down = true;
+            const pub = await t.get('/u/maker');
+            assert.strictEqual(pub.status, 200);
+            assert.ok(pub.text.includes('id="rp-u-views"') && pub.text.includes('The view numbers did not answer just now.'));
+            assert.ok(!pub.text.includes('<b>1 in 5</b>') && !pub.text.includes('80 people:'), 'no fabricated numbers while Media is down');
+            viewsData.state.down = false;
+            assert.ok((await t.get('/u/maker')).text.includes('<b>1 in 5</b>'), 'numbers return once Media answers again');
+        });
+    } finally {
+        await t.close();
+    }
+    done('views show real');
+})();
