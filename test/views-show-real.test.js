@@ -77,7 +77,7 @@ function fakeViews() {
     };
     const t = await boot({ db: true, sso, viewsData, fetchImpl, now: () => Date.UTC(2026, 11, 17, 12, 0, 0) });
     const as = (tok) => ({ headers: { cookie: `ov_token=${tok}` } });
-    const form = (tok, body) => ({ headers: { ...as(tok).headers, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }, method: 'POST', body });
+    const form = (tok, body) => ({ headers: { ...as(tok).headers, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin', origin: 'https://openvibe.report' }, method: 'POST', body });
     try {
         await check('off by default: the switch is a plain form, signed out cannot post, and /u shows no view numbers', async () => {
             const page = await t.get('/views?days=7', as(maker));
@@ -88,6 +88,12 @@ function fakeViews() {
             assert.ok(!/name="show_real" value="true" checked/.test(page.text), 'unchecked by default');
             const cross = await t.get('/views/show-real', { method: 'POST', headers: { ...as(maker).headers, 'content-type': 'application/x-www-form-urlencoded' }, body: 'show_real=true' });
             assert.strictEqual(cross.status, 403, 'a cross-site post is refused');
+            // Sibling subdomains are same-site, not same-origin: the consent route must refuse them too.
+            const sibling = await t.get('/views/show-real', { method: 'POST', headers: { ...as(maker).headers, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-site', origin: 'https://other.openvibe.report' }, body: 'show_real=true' });
+            assert.strictEqual(sibling.status, 403, 'a same-site sibling origin is refused');
+            const missingOrigin = await t.get('/views/show-real', { method: 'POST', headers: { ...as(maker).headers, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }, body: 'show_real=true' });
+            assert.strictEqual(missingOrigin.status, 403, 'an absent Origin is refused');
+            assert.strictEqual((await t.get('/u/maker')).status, 404, 'refused posts left consent off');
             const out = await t.get('/views/show-real', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }, body: 'show_real=true' });
             assert.strictEqual(out.status, 303);
             assert.strictEqual(out.headers.get('location'), '/auth/login?next=%2Fviews');

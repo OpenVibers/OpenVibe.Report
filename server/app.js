@@ -295,7 +295,10 @@ async function createApp(opts = {}) {
         const daysRaw = Number(req.body && req.body.days);
         const back = [7, 30, 90].includes(daysRaw) ? `/views?days=${daysRaw}` : '/views';
         if (!user || !user.subject_id) return res.redirect(303, '/auth/login?next=%2Fviews');
-        if (!req.headers['x-requested-with'] && !['same-origin', 'same-site'].includes(String(req.headers['sec-fetch-site'] || ''))) {
+        // The consent form is plain HTML and must be strictly same-origin: an exact Origin header (never same-site,
+        // which includes sibling subdomains, and never an arbitrary request header).
+        const expectedOrigin = new URL(config.baseUrl).origin;
+        if (req.headers.origin !== expectedOrigin) {
             return contracts.http.sendProblem(res, 403, 'report.csrf', { detail: 'Cross-site request refused', ctx: req.ov });
         }
         const raw = req.body && req.body.show_real;
