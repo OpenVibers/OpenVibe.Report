@@ -38,7 +38,7 @@ const PEOPLE = { total: 80, new: 50, returning: 30 };
 
 function fakeViews({ down = false, hiddenPeople = false } = {}) {
     const asked = [];
-    const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false, noWatched: false, noCompleted: false, zeroWatched: false, zeroCompleted: false, noKinds: false };
+    const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false, noWatched: false, noCompleted: false, zeroWatched: false, zeroCompleted: false, noKinds: false, bigTotal: false };
     return {
         asked, state,
         async aggregate(q, opts) {
@@ -47,7 +47,8 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             asked.push({ ...merged, real: !!(opts && opts.real) });
             if (down) return null;
             const { watched: _withheld, completed: _withheldDone, ...withoutCounts } = TOTALS;
-            const totals = state.noImpressions ? { ...TOTALS, impressions: 0 }
+            const totals = state.bigTotal ? { ...TOTALS, views: 1000 }
+                : state.noImpressions ? { ...TOTALS, impressions: 0 }
                 : state.noPeople ? { ...TOTALS, people: 0 }
                 : state.noWatched ? { ...withoutCounts, completed: TOTALS.completed, completion: 0.125, click_through: 0.1 }
                 : state.noCompleted ? { ...withoutCounts, watched: TOTALS.watched, completion: 0.125 }
@@ -180,6 +181,11 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             assert.ok(r.text.includes('<b>300</b> views · 50 people · 60 watched'), 'views plus the real watchers for that kind');
             assert.ok(r.text.includes('<b>200</b> views · 30 people · 40 watched'));
             assert.ok(r.text.includes('style="width:60.0%"') && r.text.includes('style="width:40.0%"'), 'shares of the creator total');
+            viewsData.state.bigTotal = true;
+            const truncated = await t.get('/views?days=7', as(creator));
+            assert.ok(truncated.text.includes('style="width:30.0%"') && truncated.text.includes('style="width:20.0%"'), 'a capped 50-row response uses doc.totals.views as the denominator');
+            assert.ok(!truncated.text.includes('style="width:60.0%"'), 'never the sum of the returned rows');
+            viewsData.state.bigTotal = false;
             viewsData.state.noKinds = true;
             const none = await t.get('/views?days=7', as(creator));
             assert.ok(!none.text.includes('rp-vw-kind-h'), 'no by_kind rows: no empty section');

@@ -163,7 +163,8 @@ function daily(doc) {
 function byKind(doc) {
     const rows = (doc.by_kind || []).filter((r) => r && r.kind && num(r.views) > 0);
     if (!rows.length) return '';
-    const total = rows.reduce((n, r) => n + (num(r.views) || 0), 0);
+    // Media caps by_kind at 50 rows, so shares use the creator's full view total, not just the returned rows.
+    const total = num(doc.totals && doc.totals.views) || 0;
     const list = rows.slice(0, 12).map((r) => {
         const share = total > 0 ? Math.round(((num(r.views) || 0) / total) * 1000) / 10 : 0;
         const detail = [num(r.people) != null ? `${fmt(r.people)} people` : null, num(r.watched) != null ? `${fmt(r.watched)} watched` : null].filter(Boolean).join(' · ');
