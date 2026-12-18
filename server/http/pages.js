@@ -146,6 +146,16 @@ function createPageRoutes(ctx) {
         } catch { return null; }
     };
     const sharedVisibilityForSubject = async (subject) => (ctx.viewVisibility ? ctx.viewVisibility.publicForSubject(subject).catch(() => null) : null);
+    const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+    // Verify a durable subject through Network before rendering its page, and get its verified-current handle.
+    const resolveSubject = async (subject) => {
+        if (!SUBJECT_RE.test(String(subject || '')) || !ctx.network || typeof ctx.network.resolveSubjects !== 'function') return null;
+        try {
+            const row = (await ctx.network.resolveSubjects([subject]).catch(() => null))?.[subject];
+            if (!row || !row.subject || row.subject.id !== subject || typeof row.username !== 'string' || !/^[a-z0-9_]{1,32}$/.test(row.username)) return null;
+            return { subject_id: subject, current: row.username, display_name: typeof row.display_name === 'string' && row.display_name ? row.display_name : row.username };
+        } catch { return null; }
+    };
     const publicViewsHtml = async (subject, username) => {
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30).catch(() => null) : null;
         return creatorViews.publicViewsSection(doc, { username });
@@ -413,17 +423,21 @@ function createPageRoutes(ctx) {
     r.get('/people/:subject', async (req, res) => {
         res.set('Cache-Control', 'private, no-store');
         const subject = req.params.subject;
+        // Verify the subject and get its current handle first: a stored visibility row is not proof of identity, and
+        // a gone or unverified subject never falls back to the old handle stored beside its consent.
+        const identity = await resolveSubject(subject);
+        if (!identity) return notFound(req, res);
         const doc = await ctx.meStats?.publicForSubject(subject);
         const shared = await sharedVisibilityForSubject(subject);
         if (!doc) {
             if (!shared) return notFound(req, res);
-            const person = { username: shared.username, display_name: shared.display_name || shared.username, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
-            const viewsHtml = await publicViewsHtml(subject, shared.username);
+            const person = { username: identity.current, display_name: identity.display_name || identity.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
+            const viewsHtml = await publicViewsHtml(subject, identity.current);
             return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
         }
         const published = ctx.meStats.anyPublished(doc.published);
         if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
-        const viewsHtml = shared ? await publicViewsHtml(subject, doc.person.username || shared.username) : '';
+        const viewsHtml = shared ? await publicViewsHtml(subject, doc.person.username || identity.current) : '';
         return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
     });
 
