@@ -23,6 +23,7 @@ const OTHER = 'usr_01J0000000000000000000000B';
 const maker = token({ sub: '7', subject_id: MAKER, username: 'maker', display_name: 'Maker' });
 const someone = token({ sub: '8', subject_id: OTHER, username: 'someone', display_name: 'Someone' });
 const newMaker = token({ sub: '9', subject_id: OTHER, username: 'maker', display_name: 'New Maker' });
+const badHandle = token({ sub: '10', subject_id: MAKER, username: 'not a handle!', display_name: 'Maker' });
 
 const TOTALS = { views: 500, impressions: 1000, previews: 80, opens: 20, plays: 300, bot_views: 25, watched: 100, people: 80, engaged: 40, completed: 10, watch_seconds: 7260, avg_watch_seconds: 72.6 };
 const PREV = { views: 400, impressions: 900, previews: 60, opens: 10, plays: 200, bot_views: 20, watched: 50, people: 40, engaged: 20, completed: 5, watch_seconds: 3600, avg_watch_seconds: 72 };
@@ -42,7 +43,7 @@ function fakeViews() {
             if (q.scope === 'creator') return {
                 ...window,
                 rows: [{ id: q.id }],
-                totals: TOTALS,
+                totals: q.id === MAKER ? TOTALS : { ...TOTALS, views: 1000, watched: 100, people: 10, engaged: 5, completed: 2 },
                 daily: DAILY,
                 ...(q.by_agent ? { bots: [{ agent: 'GPTBot', views: 4 }] } : {}),
                 ...(merged.by_hour ? { hours: [] } : {}),
@@ -66,10 +67,12 @@ function fakeViews() {
         someone: { subject_id: OTHER, current: 'someone', display_name: 'Someone' },
     };
     const fallback = stubFetch();
+    let resolveQueue = [];
     const fetchImpl = async (url, options) => {
         const path = new URL(String(url)).pathname;
         const m = /^\/api\/v1\/users\/names\/([^/]+)$/.exec(path);
         if (m) {
+            if (resolveQueue.length) return Response.json(resolveQueue.shift());
             const value = active[decodeURIComponent(m[1]).toLowerCase()];
             return value ? Response.json(value) : new Response(null, { status: 404 });
         }
@@ -201,6 +204,37 @@ function fakeViews() {
             } finally {
                 t.ctx.viewVisibility.set = original;
             }
+        });
+
+        await check('a valid subject can revoke without a usable handle', async () => {
+            await t.ctx.viewVisibility.set({ user: { subject_id: MAKER, username: 'makerdev', display_name: 'Maker Dev' }, showReal: true });
+            assert.strictEqual(await t.ctx.viewVisibility.settingForOwner({ subject_id: MAKER }), true, 'consent is on');
+            const off = await t.get('/views/show-real', form(badHandle, 'show_real=false'));
+            assert.strictEqual(off.status, 303);
+            assert.strictEqual(off.headers.get('location'), '/views', 'revoking with an unusable handle succeeds, without a save error');
+            assert.strictEqual(await t.ctx.viewVisibility.settingForOwner({ subject_id: MAKER }), false, 'a valid subject can always turn their real numbers off');
+        });
+
+        await check("a mutable handle is resolved once per /u page, so one person's page never carries another's analytics", async () => {
+            // Set up a public me-stats snapshot for subject A under the handle 'maker'.
+            await t.ctx.meStats.setPublished({
+                user: { id: 7, subject_id: MAKER, username: 'maker', display_name: 'Maker' },
+                token: maker, days: 7, published: { sites: true },
+            });
+            await t.ctx.viewVisibility.set({ user: { subject_id: MAKER, username: 'maker', display_name: 'Maker' }, showReal: true });
+            await t.ctx.viewVisibility.set({ user: { subject_id: OTHER, username: 'maker', display_name: 'New Maker' }, showReal: true });
+            // The handle resolver races: 'maker' resolves to A on the first lookup and to B on any second lookup.
+            resolveQueue = [
+                { subject_id: MAKER, current: 'maker', display_name: 'Maker' },
+                { subject_id: OTHER, current: 'maker', display_name: 'New Maker' },
+                { subject_id: OTHER, current: 'maker', display_name: 'New Maker' },
+            ];
+            const page = await t.get('/u/maker');
+            assert.strictEqual(page.status, 200);
+            assert.strictEqual(resolveQueue.length, 2, 'the handle was resolved exactly once');
+            assert.ok(page.text.includes('id="rp-u-views"') && page.text.includes('<b>1 in 5</b>'), 'A\'s page carries A\'s analytics');
+            assert.ok(!page.text.includes('<b>1 in 10</b>'), 'B\'s analytics never appear on A\'s page');
+            resolveQueue = [];
         });
     } finally {
         await t.close();

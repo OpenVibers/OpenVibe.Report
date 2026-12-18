@@ -10,6 +10,7 @@
  * fresh from Media by the views client when the public page is rendered.
  */
 const USERNAME_RE = /^[A-Za-z0-9_]{1,32}$/;
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 function personOf(user) {
     const username = String((user && user.username) || '').trim();
@@ -44,16 +45,23 @@ function createViewVisibility({ store = null, now = () => Date.now(), log = cons
         const person = personOf(user);
         const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
         if (!db) throw new Error('view visibility: no database');
-        if (!person || !subject) throw new Error('view visibility: a signed-in person is required');
+        if (!SUBJECT_RE.test(subject)) throw new Error('view visibility: a signed-in person is required');
         const value = showReal === true;
+        // Turning the numbers on needs a usable handle for the public page; revoking is keyed by the verified subject
+        // and must work even when the session carries no usable handle (e.g. a cleared or changed profile name).
+        if (!person) {
+            if (value) throw new Error('view visibility: a signed-in person is required');
+            await db.prepare('UPDATE report_view_visibility SET show_real = false, updated_at = now() WHERE subject = ?').run(subject);
+            return false;
+        }
         await db.prepare(`INSERT INTO report_view_visibility (subject, username, display_name, avatar_url, show_real, updated_at)
             VALUES (?, ?, ?, ?, ?, now())
             ON CONFLICT (subject) DO UPDATE SET show_real = excluded.show_real, updated_at = now()`)
-            .run(String(subject), person.username, person.display_name, person.avatar_url, value);
+            .run(subject, person.username, person.display_name, person.avatar_url, value);
         // Keep the display snapshot fresh for durable /people links; a stale or failed refresh never changes consent.
         try {
             await db.prepare('UPDATE report_view_visibility SET username = ?, display_name = ?, avatar_url = ? WHERE subject = ?')
-                .run(person.username, person.display_name, person.avatar_url, String(subject));
+                .run(person.username, person.display_name, person.avatar_url, subject);
         } catch (err) {
             if (log && typeof log.warn === 'function') log.warn('[OpenVibe.Report] view visibility details were not refreshed:', (err && err.message) || 'database error');
         }

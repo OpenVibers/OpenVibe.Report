@@ -431,26 +431,30 @@ function createPageRoutes(ctx) {
         const { username } = req.params;
         if (!isUsername(username)) return notFound(req, res);
         res.set('Cache-Control', 'private, no-store');
-        const doc = ctx.meStats ? await ctx.meStats.publicFor(username) : null;
+        // Resolve the mutable handle exactly once: the public snapshot, consent and view numbers all use this one
+        // verified subject, so a rename or handle reuse between two lookups can never pair one person's page with
+        // another person's analytics.
+        const resolved = await resolveHandle(username);
+        if (!resolved) return notFound(req, res);
+        const subject = resolved.subject_id;
+        const doc = ctx.meStats && typeof ctx.meStats.publicForResolved === 'function'
+            ? await ctx.meStats.publicForResolved(resolved) : null;
         if (doc) {
             const current = doc.person.username;
             if (current !== username) return res.redirect(302, `/u/${encodeURIComponent(current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
-            const resolved = await resolveHandle(current);
-            const shared = resolved ? await sharedVisibilityForSubject(resolved.subject_id) : null;
+            const shared = await sharedVisibilityForSubject(subject);
             const published = ctx.meStats.anyPublished(doc.published);
             if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
-            const viewsHtml = shared ? await publicViewsHtml(resolved.subject_id, resolved.current || current) : '';
+            const viewsHtml = shared ? await publicViewsHtml(subject, resolved.current || current) : '';
             return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
         }
-        // No me-stats snapshot: resolve the handle through Network and read the creator's consent by verified subject.
-        const resolved = await resolveHandle(username);
-        if (!resolved) return notFound(req, res);
+        // No me-stats snapshot: the same resolved subject decides consent and the creator's view numbers.
         if (resolved.current.toLowerCase() !== username.toLowerCase()) {
             return res.redirect(302, `/u/${encodeURIComponent(resolved.current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
         }
-        const shared = await sharedVisibilityForSubject(resolved.subject_id);
+        const shared = await sharedVisibilityForSubject(subject);
         if (!shared) return notFound(req, res);
-        const viewsHtml = await publicViewsHtml(resolved.subject_id, resolved.current);
+        const viewsHtml = await publicViewsHtml(subject, resolved.current);
         const person = { username: resolved.current, display_name: resolved.display_name || resolved.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
         return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
     });
