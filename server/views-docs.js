@@ -8,6 +8,8 @@
 const viewsNumbers = require('./views-numbers');
 
 const REF_SERVICE = /^[a-z][a-z0-9-]{1,39}$/;
+// Media #641 filters the pinned SDK 0.216.0 does not forward yet: views by hour, by kind and new vs returning people.
+const EXTRA_FILTERS = { by_hour: 1, people: 1, by_kind: 1 };
 const REF_KIND = /^[a-z][a-z0-9_]{1,39}$/;
 
 /** Network role admin or owner reads every creator's numbers. */
@@ -23,7 +25,7 @@ function viewDays(raw) {
 /** The signed-in creator's own views over `days`, or null when Media did not answer any part. */
 async function meDoc(viewsData, subject, days) {
     const [current, sites, items, previous] = await Promise.all([
-        viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1, by_agent: 1 }, { real: true }),
+        viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS }),
         viewsData.aggregate({ scope: 'site', creator: subject, days, limit: 50 }, { real: true }),
         viewsData.aggregate({ scope: 'item', creator: subject, days, limit: 20 }, { real: true }),
         viewsData.aggregate({ scope: 'creator', id: subject, days, offset_days: days }, { real: true }),
@@ -40,6 +42,12 @@ async function meDoc(viewsData, subject, days) {
         top_items: items.rows,
         // Which crawlers looked (Media 0036, by_agent): [{ agent, views }], an empty list from a Media without it.
         bots: Array.isArray(current.bots) ? current.bots : [],
+        // Views by hour (Media 0037, by_hour): the last 48 UTC hours, oldest first, zero hours included.
+        hours: Array.isArray(current.hours) ? current.hours : [],
+        // New vs returning people (Media, people): { total, new, returning } or { total, hidden: true } below 5.
+        people: current.people && typeof current.people === 'object' ? current.people : null,
+        // Views and real watchers split by service and kind (Media by_kind): [{ service, kind, views, ...real }].
+        by_kind: Array.isArray(current.by_kind) ? current.by_kind : [],
     };
 }
 
@@ -58,7 +66,7 @@ function refOf(q) {
  */
 async function itemDoc(viewsData, { user, subject, ref, days }) {
     const { service, kind, id } = ref;
-    const current = await viewsData.aggregate({ scope: 'item', service, kind, id, days, by_day: 1, by_agent: 1 }, { real: true });
+    const current = await viewsData.aggregate({ scope: 'item', service, kind, id, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS });
     if (!current) return { status: 'down' };
     if (!current.rows.length) return { status: 'not_found' };
     const creator = current.rows[0].creator || null;
@@ -79,6 +87,8 @@ async function itemDoc(viewsData, { user, subject, ref, days }) {
             by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
             by_day: current.daily || [],
             bots: Array.isArray(current.bots) ? current.bots : [],
+            hours: Array.isArray(current.hours) ? current.hours : [],
+            people: current.people && typeof current.people === 'object' ? current.people : null,
         },
     };
 }

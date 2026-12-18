@@ -43,6 +43,7 @@ const createAiExchangeConfig = require('./ai-exchange-config').create;
 const { createSearchIndex } = require('./search-index');
 const { createSessionReports } = require('./session-reports');
 const { createMeStats } = require('./me-stats');
+const { createViewVisibility } = require('./view-visibility');
 const { createPopularity } = require('./popularity');
 const { createSessionReportRoutes } = require('./http/session-reports');
 const sharing = require('./sharing');
@@ -92,7 +93,7 @@ async function createApp(opts = {}) {
 
     // `store: null` is a deliberate no-database process (most unit tests); undefined opens the configured one.
     const store = opts.store !== undefined ? opts.store : await openStore(config, { now, log });
-    const network = opts.network || createNetworkClient({ config, fetchImpl, log, now });
+    const network = opts.network || createNetworkClient({ config, fetchImpl, log, now, internalIdentity: opts.shareNetwork });
     const searchTrends = opts.searchTrends || createSearchTrendsClient({ config, fetchImpl, log, now });
     const live = opts.live || createLiveClient({ config, fetchImpl, log, now });
     const billing = opts.billing || createBillingClient({ config, fetchImpl, log, now });
@@ -108,18 +109,23 @@ async function createApp(opts = {}) {
     // AI Exchange analytics (G-P9, flag off): Billing's settlements, aggregated. No database, no ledger.
     const aiExchange = opts.aiExchange !== undefined ? opts.aiExchange : (store ? createAiExchange({ store, now, log }) : null);
     const shadow = opts.shadow || (store ? createShadow({ store, network, now, log }) : null);
+    // IndexNow: the key file and one ping when a public report is published (unset INDEXNOW_KEY = off).
+    const indexnow = opts.indexnow || require('./indexnow').createReportIndexNow({ config, fetch: opts.indexnowFetch || null, log });
+    const announceReport = (id) => indexnow.publish('/s/' + encodeURIComponent(id), () => sharing.isPublicReport(id));
     // The report of every agent session (Agent Streams S3): one table, one route, one page.
-    const sessionReports = opts.sessionReports || (store ? createSessionReports({ store, config, log }) : null);
+    const sessionReports = opts.sessionReports || (store ? createSessionReports({ store, config, log, onPublic: announceReport }) : null);
     // A person's own numbers (the owner, 2026-11-09): the five sections and the per-section publish switches. The
     // snapshot is stored here; the public page reads only what the person published. With no store, /me computes but
     // nothing can be published.
     const meStats = opts.meStats || createMeStats({ store, network, analytics, aiUsage, sessionReports, config, now, log });
+    // "Show my real numbers": the creator's opt-in to put their real view numbers on their public /u page.
+    const viewVisibility = opts.viewVisibility || createViewVisibility({ store, now, log });
     // The front door's and "Try next"'s numbers: Report's own tables, five-minute memo, aggregate only.
     const popularity = opts.popularity || createPopularity({ store, now, log });
     // The sharing system (openvibe-sdk/share, share.v1): a report's four audiences live in its share row, the owner's
     // Share sheet changes it, and every read path asks canView (server/sharing.js). Built before the session-report
     // writer, so the first write registers its row.
-    if (store) sharing.init({ store, network: opts.shareNetwork || null, events: opts.shareEvents || null, notify: opts.shareNotify || null });
+    if (store) sharing.init({ store, network: opts.shareNetwork || null, events: opts.shareEvents || null, notify: opts.shareNotify || null, onPublic: announceReport });
     // The Rundown topic pages in OpenVibe.Search (started by server/index.js, never under REPORT_DRILL).
     const searchIndex = opts.searchIndex || (store ? createSearchIndex({ config, store, live, sessionReports, log }) : null);
     if (searchIndex) require('./search-index').setInstance(searchIndex);
@@ -133,8 +139,9 @@ async function createApp(opts = {}) {
     });
 
     const viewsData = opts.viewsData || createViewsClient({ config, fetchImpl, log, now });
-    const ctx = { config, log, fetchImpl, now, store, network, searchTrends, live, billing, bench, aiCatalogue, analytics, shadow, sso, aiUsage, aiExchange, searchIndex, exchangeConfig, sessionReports, meStats, popularity, viewsData };
+    const ctx = { config, log, fetchImpl, now, store, network, searchTrends, live, billing, bench, aiCatalogue, analytics, shadow, sso, aiUsage, aiExchange, searchIndex, exchangeConfig, sessionReports, meStats, viewVisibility, popularity, viewsData, indexnow };
     const app = express();
+    if (indexnow.keyFile) app.use(indexnow.client.keyFile);
     if (exchangeConfig) exchangeConfig.mount(app);
     // GET /openapi.json (SEO-3): this service's public API as OpenAPI 3.1, generated from the contracts
     // (openvibe-contracts); the operations they mark internal-only are left out.
@@ -280,6 +287,31 @@ async function createApp(opts = {}) {
         }
         return res.redirect(303, '/me');
     });
+    // The "Show my real numbers" switch on /views, as a plain form (works whole without JavaScript): same origin only,
+    // signed in only, answers /views again with the new choice in force. The person is always the session's subject.
+    app.post('/views/show-real', express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const user = req.user;
+        const daysRaw = Number(req.body && req.body.days);
+        const back = [7, 30, 90].includes(daysRaw) ? `/views?days=${daysRaw}` : '/views';
+        if (!user || !user.subject_id) return res.redirect(303, '/auth/login?next=%2Fviews');
+        // The consent form is plain HTML and must be strictly same-origin: an exact Origin header (never same-site,
+        // which includes sibling subdomains, and never an arbitrary request header).
+        const expectedOrigin = new URL(config.baseUrl).origin;
+        if (req.headers.origin !== expectedOrigin) {
+            return contracts.http.sendProblem(res, 403, 'report.csrf', { detail: 'Cross-site request refused', ctx: req.ov });
+        }
+        const raw = req.body && req.body.show_real;
+        const value = Array.isArray(raw) ? raw[raw.length - 1] : raw;
+        try {
+            await ctx.viewVisibility.set({ user, showReal: value === 'true' });
+        } catch (err) {
+            log.error('[OpenVibe.Report] the show-real switch failed:', err && err.message ? String(err.message).slice(0, 200) : err);
+            const sep = back.includes('?') ? '&' : '?';
+            return res.redirect(303, `${back}${sep}error=${encodeURIComponent('Your setting could not be saved. Try again.')}`);
+        }
+        return res.redirect(303, back);
+    });
     // The owner's default for the reports they make from now on (their own page, /you). Signed in only, same-origin
     // only, and it changes nothing about a report that already exists — the sheet changes those one by one.
     app.post('/api/v1/me/session-reports/default', express.json({ limit: '2kb' }), async (req, res) => {
@@ -371,12 +403,34 @@ async function createApp(opts = {}) {
 
     // ── Crawl artifacts, then the pages ─────────────────────
     app.use(createDiscoveryRoutes(ctx));
-    // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json and each twinned page's Markdown twin. It
-    // mounts after the page routes, which keep their own cache policy and answer the HTML (with the discovery links),
-    // and before the 404, so an unknown twin is still a 404. A .md path skips the page routes (http/pages.js).
+    // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json and each twinned page's Markdown twin.
     const publicPages = createPublicPages(ctx);
+    // /rundown is The Rundown (canonical OpenVibe.Live): keep its twin's Live canonical even though the agent layer
+    // now mounts ahead of the HTML routes for Accept negotiation (#2350).
+    app.get('/rundown.md', async (_req, res, next) => {
+        try {
+            const page = await publicPages.rundown();
+            if (!page || !page.html) return next();
+            const body = require('openvibe-shared/agent-layer').markdownTwin({ html: page.html, canonical: 'https://openvibe.live/rundown' });
+            res.set('Content-Type', 'text/markdown; charset=utf-8').set('Cache-Control', PAGE_CACHE).send(body);
+        } catch (err) { next(err); }
+    });
     app.use(require('./http/arena').createArenaRoutes(ctx));
     app.use(createPageRoutes({ ...ctx, publicPages }));
+    // The agent layer answers only twin requests; the page routes skip their HTML for Accept: text/markdown, so
+    // ordinary HTML keeps the page cache (120 s), not the agent layer's 300 (#2350 review). Enforce 120 if any
+    // HTML reaches the layer anyway.
+    app.use((req, res, next) => {
+        const setHeader = res.setHeader.bind(res);
+        res.setHeader = (name, value) => {
+            if (String(name).toLowerCase() === 'cache-control' && /max-age=300/.test(String(value))
+                && !req.path.endsWith('.md') && req.accepts(['html', 'text/markdown']) !== 'text/markdown') {
+                return setHeader(name, PAGE_CACHE);
+            }
+            return setHeader(name, value);
+        };
+        next();
+    });
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
         render: require('./agent-pages').createAgentPages({ publicPages }).renderPublicPage,

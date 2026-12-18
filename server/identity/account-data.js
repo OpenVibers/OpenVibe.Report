@@ -12,6 +12,7 @@ const SERVICE = 'report';
 const TABLES = [
     { table: 'report_sessions', subject: 'owner', value: (usr) => usr, file: 'session_reports.json', erase: 'delete' },
     { table: 'report_session_defaults', subject: 'owner_subject', value: (usr) => usr, file: 'session_report_defaults.json', erase: 'delete' },
+    { table: 'report_view_visibility', subject: 'subject', value: (usr) => usr, file: 'view_visibility.json', erase: 'delete' },
 ];
 
 function create({ db, log = console } = {}) {
@@ -36,7 +37,7 @@ function create({ db, log = console } = {}) {
                 }
             }
         },
-        note: 'Your agent session reports and how you share them. The network\'s metrics and the Rundown are not yours to export.',
+        note: 'Your agent session reports, how you share them and your Show my real numbers choice. The network\'s metrics and the Rundown are not yours to export.',
         log,
     });
 }

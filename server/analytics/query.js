@@ -75,8 +75,15 @@ function daySum(idx, metric, scope, id, from, to) {
     }
     return seen ? total : null;
 }
+// Observed days only: a day with no recorded number is left out, while a recorded zero stays (the
+// export promises no filled missing days; a zero is a real observation).
 function daySeries(idx, metric, scope, id, days) {
-    return days.map((day) => ({ day, n: dayGet(idx, metric, scope, id, day) || 0 }));
+    const out = [];
+    for (const day of days) {
+        const value = dayGet(idx, metric, scope, id, day);
+        if (value != null) out.push({ day, n: value });
+    }
+    return out;
 }
 function winGet(idx, metric, scope, id) {
     const r = idx.win.get(`${scope}|${id}|${metric}`);
@@ -185,7 +192,13 @@ async function reportStats(store, days = 30, { now = () => Date.now() } = {}) {
     let pageviewsDaily = null;
     if (networkHasDaily) pageviewsDaily = daySeries(idx, 'pageviews', 'network', 'network', w.days);
     else if (sites.some((s) => s.daily)) {
-        pageviewsDaily = w.days.map((d) => ({ day: d, n: sites.reduce((a, s) => a + ((s.daily && s.daily.find((x) => x.day === d)) || {}).n || 0, 0) }));
+        // Sum only the days at least one site actually reported; a reported zero is kept, a missing day is not filled.
+        const byDay = new Map();
+        for (const s of sites) for (const p of (s.daily || [])) {
+            if (!p || !p.day || p.n == null) continue;
+            byDay.set(p.day, (byDay.get(p.day) || 0) + Number(p.n));
+        }
+        pageviewsDaily = [...byDay].sort(([a], [b]) => a.localeCompare(b)).map(([day, n]) => ({ day, n }));
     }
 
     const accountsTotal = winGet(idx, 'accounts_total', 'network', 'network');
@@ -241,14 +254,14 @@ async function reportStats(store, days = 30, { now = () => Date.now() } = {}) {
 }
 
 /** A creator's streaming analytics from report_streams, plus Billing's revenue read (never a computed amount). */
-async function channelStats(store, channel, days = 30, { now = () => Date.now(), billing = null } = {}) {
+async function channelStats(store, channel, days = 30, { now = () => Date.now(), billing = null, creatorSubject = null } = {}) {
     if (!store || !store.db) return null;
     const d = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
     const nowMs = now();
     const since = new Date(nowMs - d * DAY).toISOString();
-    const rows = await store.db.many(`SELECT * FROM report_streams WHERE (lower(channel) = lower($1) OR creator_subject = $2) AND started_at >= $3 ORDER BY started_at DESC`, [String(channel || ''), String(channel || ''), since]);
-    let creator = null;
-    for (const r of rows) if (r.creator_subject) { creator = r.creator_subject; break; }
+    if (!/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(creatorSubject)) return null;
+    const creator = creatorSubject;
+    const rows = await store.db.many('SELECT * FROM report_streams WHERE creator_subject = $1 AND started_at >= $2 ORDER BY started_at DESC', [creator, since]);
     const revenue = creator && billing && typeof billing.revenue === 'function'
         ? await billing.revenue({ subject: creator, days: d, now: nowMs }).catch(() => null)
         : null;
@@ -283,7 +296,7 @@ async function channelStats(store, channel, days = 30, { now = () => Date.now(),
         for (const k of ['peak_viewers', 'avg_viewers', 'unique_chatters', 'messages', 'watch_minutes']) if (r[k] != null) out[k] = Number(r[k]);
         return out;
     });
-    return { creator, channel: rows[0] ? rows[0].channel : String(channel), days: d, full: true, totals, daily, streams, revenue };
+    return { creator, channel: String(channel), days: d, full: true, totals, daily, streams, revenue };
 }
 
 /** The flat report.metric@1 view: one row per number, with its day or window. */

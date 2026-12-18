@@ -48,6 +48,8 @@ async function startNetworkStub() {
     try {
         await t.ctx.sessionReports.write(report(A, 'A builds a page'));
         await t.ctx.sessionReports.write(report(B, 'B fixes a bug'));
+        await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(A, 'alice_vis', 'Alice');
+        await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(B, 'bob_vis', 'Bob');
         const send = (ev, secret = SECRET) => t.get('/internal/account-events', { method: 'POST', body: bodyOf(ev), headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(bodyOf(ev), secret) } });
 
         await check('a bad signature is refused', async () => {
@@ -63,6 +65,7 @@ async function startNetworkStub() {
             const text = JSON.stringify(part.body);
             assert.ok(text.includes('A builds a page'), "A's report is in it");
             assert.ok(!text.includes('B fixes a bug'), "B's is not");
+            assert.ok(text.includes('view_visibility.json') && text.includes('alice_vis') && !text.includes('bob_vis'), "A's Show my real numbers consent is exported, B's is not");
         });
 
         await check("a deletion erases A's reports and keeps B's", async () => {
@@ -70,6 +73,8 @@ async function startNetworkStub() {
             assert.strictEqual(res.status, 200, res.text);
             const left = await t.ctx.store.db.prepare('SELECT owner FROM report_sessions').all();
             assert.deepStrictEqual(left.map((r) => r.owner), [B]);
+            const consent = await t.ctx.store.db.prepare('SELECT subject FROM report_view_visibility').all();
+            assert.deepStrictEqual(consent.map((r) => r.subject), [B], "A's consent row is erased and B's remains");
             assert.ok(stub.calls.some((c) => c.url === `/internal/account-deletions/${DEL}/confirmations`), 'the deletion is confirmed to Network');
         });
     } finally {

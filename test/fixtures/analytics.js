@@ -71,6 +71,7 @@ function streamEnded(streamId, { channel = 'goosely', startedAt, endedAt, durati
         event_id: `evt_TESTSTREAM${streamId}`,
         event_type: 'live.stream.ended',
         source: 'live',
+        visibility: 'public',
         occurred_at: endedAt,
         payload: {
             stream_id: streamId,

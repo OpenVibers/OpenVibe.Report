@@ -3,7 +3,7 @@
 /**
  * The crawl artifacts: robots.txt allows the public pages and disallows the API; sitemap.xml is the pages this site
  * owns (not The Rundown, which canonicalises to OpenVibe.Live); llms.txt names the site and its machine-readable
- * answers. All three are public for an hour.
+ * answers. Static crawl docs cache for an hour; the sitemap carries current handles and is never stored.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -30,7 +30,7 @@ const STATUS_UPDATED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ST
             const r = await t.get('/sitemap.xml');
             assert.strictEqual(r.status, 200);
             assert.match(r.headers.get('content-type') || '', /^application\/xml/);
-            assert.strictEqual(r.headers.get('cache-control'), 'public, max-age=3600');
+            assert.strictEqual(r.headers.get('cache-control'), 'no-store');
             for (const p of ['/', '/stats', '/design']) {   // /ai moved to OpenVibe.Compare (2026-11-13)
                 assert.ok(r.text.includes(`<loc>https://openvibe.report${p}</loc>`), `no ${p} entry`);
             }
@@ -68,6 +68,16 @@ const STATUS_UPDATED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ST
             }
             const rundownTwin = await t.get('/rundown.md');
             assert.ok(rundownTwin.text.includes('canonical: "https://openvibe.live/rundown"'), 'the twin canonicalises to Live');
+            for (const htmlPath of ['/', '/stats', '/traffic', '/design']) {
+                const htmlPage = await t.get(htmlPath);
+                assert.strictEqual(htmlPage.headers.get('cache-control'), 'public, max-age=120', `${htmlPath} keeps the 120 s HTML cache`);
+            }
+            for (const p of ['/', '/stats', '/traffic', '/design']) {
+                const acc = await t.get(p, { headers: { accept: 'text/markdown' } });
+                assert.match(acc.headers.get('content-type') || '', /^text\/markdown/, `${p} negotiates Markdown`);
+                assert.match(acc.headers.get('vary') || '', /Accept/i, `${p} varies on Accept`);
+            }
+
             // Every own-site twin llms.txt lists answers (11-28: /traffic.md and /ai/arena.md were 404s to agents; the
             // Arena lives on Compare since 11-13 and is linked there).
             const twins = [...r.text.matchAll(/\]\((https:\/\/openvibe\.report\/[^)\s]*\.md)\)/g)].map((m) => m[1].replace('https://openvibe.report', ''));

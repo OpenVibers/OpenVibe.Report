@@ -6,7 +6,7 @@
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
-const { stats, expected, NOW } = require('./fixtures/analytics');
+const { stats, expected, NOW, DAYS } = require('./fixtures/analytics');
 
 (async () => {
     const network = await boot({ now: () => NOW });
@@ -40,6 +40,45 @@ const { stats, expected, NOW } = require('./fixtures/analytics');
             assert.ok(!r.text.includes('77,408'), 'the Network stub must not be read when the source is report');
         });
     } finally { await report.close(); }
+
+    const gap = await boot({ db: true, now: () => NOW, env: { REPORT_SOURCE: 'report' } });
+    try {
+        // Report's source has a recorded zero day, an observed day and missing days in between. Exports keep the
+        // zero and the observed value and leave the missing days out instead of filling them with zeros.
+        const sparse = JSON.parse(JSON.stringify(stats));
+        sparse.pageviews_daily = [];
+        sparse.accounts = { ...sparse.accounts, daily: [{ day: DAYS[1], n: 0 }, { day: DAYS[4], n: 2 }] };
+        sparse.sites[0].daily = [{ day: DAYS[1], n: 0 }, { day: DAYS[3], n: 25 }];
+        await gap.ctx.analytics.ingestStats(sparse);
+        await check('REPORT_SOURCE=report exports observed days only, keeping a recorded zero', async () => {
+            const r = await gap.get('/api/v1/stats?days=7');
+            assert.strictEqual(r.status, 200);
+            const body = r.json();
+            assert.deepStrictEqual(body.pageviews_daily, [
+                { day: DAYS[1], n: 0 },
+                { day: DAYS[3], n: 25 },
+            ], 'missing days are absent, the recorded zero and observed value stay');
+            assert.deepStrictEqual(body.accounts.daily, [
+                { day: DAYS[1], n: 0 },
+                { day: DAYS[4], n: 2 },
+            ], 'account days follow the same observed-only rule');
+            const j = await gap.get('/datasets/network-daily.json?days=7');
+            assert.strictEqual(j.status, 200);
+            assert.deepStrictEqual(JSON.parse(j.text).rows, [
+                { date: DAYS[1], page_views: 0, new_accounts: 0 },
+                { date: DAYS[3], page_views: 25, new_accounts: null },
+                { date: DAYS[4], page_views: null, new_accounts: 2 },
+            ], 'the JSON download has no filled missing days and keeps the real zero');
+            const c = await gap.get('/datasets/network-daily.csv?days=7');
+            assert.strictEqual(c.text, [
+                'date,page_views,new_accounts',
+                `${DAYS[1]},0,0`,
+                `${DAYS[3]},25,`,
+                `${DAYS[4]},,2`,
+                '',
+            ].join('\r\n'), 'the CSV matches the JSON rows');
+        });
+    } finally { await gap.close(); }
 
     const empty = await boot({ db: true, now: () => NOW, env: { REPORT_SOURCE: 'report' } });
     try {

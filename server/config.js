@@ -45,6 +45,7 @@ function load(env = process.env) {
         networkUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
         // OpenVibe.Search: the trending searches and their counts (/searches; data/search-trends.js).
         searchUrl: trim(env.OV_SEARCH_INTERNAL_URL || 'http://127.0.0.1:4710'),
+        identityHandles: env.REPORT_NETWORK_USERNAMES === '1',
         networkPublicUrl,
         networkInternalUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
         liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),
@@ -117,6 +118,10 @@ function load(env = process.env) {
             trafficIntervalMs: Math.max(15_000, int(env.REPORT_TRAFFIC_INTERVAL_MS, 60_000)),
             trafficRetentionDays: Math.max(30, int(env.REPORT_TRAFFIC_RETENTION_DAYS, 400)),
         },
+
+        // IndexNow (openvibe-shared/indexnow): when INDEXNOW_KEY is set (8–128 alphanumeric), Report serves its key
+        // file and pings search engines when a public report is published. Unset leaves it completely off.
+        indexnow: { key: String(env.INDEXNOW_KEY || '').trim() },
 
         // One caller may make this many API requests a minute (express-rate-limit, keyed by address).
         apiRateLimitPerMinute: Math.max(1, int(env.REPORT_API_RATE_LIMIT_PER_MIN, 120)),

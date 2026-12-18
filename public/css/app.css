@@ -72,6 +72,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 
 /* Tiles: one number each, with its window. */
 .rp-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 44%), 1fr)); gap: 12px; margin-top: 22px; }
+@media (min-width: 520px) and (max-width: 1120px) { .rp-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .rp-tile { position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 104px; padding: 14px 16px; border-radius: 16px; background: linear-gradient(160deg, color-mix(in srgb, var(--room-accent) 10%, transparent), transparent 70%), var(--bg-card, #0f1729); border: 1px solid var(--border, #1f2d47); min-width: 0; overflow: hidden; }
 .rp-tile-l { font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted, #7386a3); }
 .rp-tile-v { font-size: 1.8rem; font-weight: 850; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
@@ -104,6 +105,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .rp-tr { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(0, 1fr)); gap: 12px; align-items: center; padding: 11px 16px; border-top: 1px solid var(--border, #1f2d47); font-variant-numeric: tabular-nums; }
 .rp-table.is-3 .rp-tr { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
 .rp-table.is-4 .rp-tr { grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)); }
+.rp-table.is-5 .rp-tr { grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(0, 1fr)); }
 .rp-table.is-6 .rp-tr { grid-template-columns: minmax(0, 1.4fr) repeat(5, minmax(0, 1fr)); }
 .rp-tr:first-child { border-top: 0; }
 .rp-th { font-size: .75rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--text-muted, #7386a3); background: color-mix(in srgb, var(--room-accent) 5%, transparent); }
@@ -608,3 +610,36 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-bots li { display: inline-flex; align-items: baseline; gap: 8px; min-height: 36px; padding: 7px 12px; border-radius: 999px; background: var(--bg-secondary, #101828); border: 1px solid var(--border-color, rgba(148,163,184,.16)); }
 .rp-vw-bot { font-weight: 800; }
 .rp-vw-bn { font-size: .82rem; color: var(--text-muted, #7386a3); font-variant-numeric: tabular-nums; }
+.rp-vw-botrow { display: grid; gap: 12px; align-items: start; }
+@media (min-width: 600px) { .rp-vw-botrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.rp-vw-botspark { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--bg-secondary, #101828); border: 1px solid var(--border-color, rgba(148,163,184,.16)); }
+.rp-vw-botspark figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: .8rem; color: var(--text-muted, #7386a3); }
+.rp-vw-botspark figcaption b { color: var(--text-primary, #e6edf7); font-weight: 800; }
+.rp-vw-botspark .rp-spark { display: block; width: 100%; height: 56px; margin-top: 6px; }
+.rp-vw-botspark-days { display: flex; justify-content: space-between; gap: 8px; margin-top: 2px; font-size: .74rem; color: var(--text-muted, #7386a3); }
+
+/* Views: last 48 hours and new vs returning people (Task F, 12-16). */
+.rp-vw-hours { margin: 0; }
+.rp-vw-hbars { display: flex; align-items: flex-end; gap: 2px; height: 120px; padding: 4px 0; border-bottom: 1px solid var(--border-color, rgba(148,163,184,.2)); }
+.rp-vw-h { flex: 1 1 0; min-width: 0; border-radius: 2px 2px 0 0; background: var(--room-fill); }
+.rp-vw-h.is-zero { background: transparent; }
+.rp-vw-hours figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: .78rem; color: var(--text-muted, #7386a3); }
+.rp-vw-hours-tablewrap { margin-top: 10px; max-height: 220px; overflow: auto; border-radius: 12px; background: var(--bg-secondary, #101828); }
+.rp-vw-hours-table { width: 100%; border-collapse: collapse; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.rp-vw-hours-table caption { padding: 8px 10px; text-align: left; font-size: .78rem; color: var(--text-muted, #7386a3); }
+.rp-vw-hours-table th, .rp-vw-hours-table td { padding: 5px 10px; text-align: left; border-top: 1px solid var(--border-color, rgba(148,163,184,.12)); }
+.rp-vw-hours-table thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-secondary, #101828); }
+.rp-vw-hours-table th[scope="row"] { font-weight: 500; }
+.rp-vw-people-line { margin: 0; font-size: 1rem; }
+
+/* Task 81 (12-16): the home links (Last 7 days, cards, Rundown titles) show keyboard focus (#979, #2111, #2112). */
+.rp-wrap a:focus-visible { outline: 2px solid var(--room-accent, var(--accent, #3b82f6)); outline-offset: 2px; }
+
+/* Prompt cards (Task AJ follow-on, plan-seo §6): a question with deep links to the reader's own assistant. */
+.rp-prompt-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.rp-prompt { padding: 14px 16px; border-radius: 16px; background: var(--bg-card, #0f1729); border: 1px solid var(--border, #1f2d47); }
+.rp-prompt-q { margin: 0 0 8px; font-weight: 700; line-height: 1.45; }
+.rp-prompt-l { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--text-secondary, #96a7c2); font-size: .88rem; }
+.rp-prompt-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--room-accent) 45%, var(--border, #1f2d47)); color: var(--room-strong) !important; font-weight: 700; text-decoration: none; }
+.rp-prompt-link:hover, .rp-prompt-link:focus-visible { background: color-mix(in srgb, var(--room-accent) 12%, transparent); }
+.rp-prompt-note { flex-basis: 100%; color: var(--text-muted, #7386a3); font-size: .78rem; line-height: 1.45; }

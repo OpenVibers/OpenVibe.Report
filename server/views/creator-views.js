@@ -74,15 +74,44 @@ const COUNTS = [
     ['completed', 'Finished'],
 ];
 
-function activity(doc) {
+function activity(doc, { shared = false } = {}) {
     const t = doc.totals || {};
     const changes = doc.change_pct || {};
     const rows = COUNTS.filter(([key]) => num(t[key]) != null).map(([key, label]) =>
         `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exact(t[key])}</span>${change(changes[key])}</div></li>`);
     if (!rows.length) return '';
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-activity-h"><h2 id="rp-vw-activity-h">Activity in this period</h2>
-<p class="rp-fine">Public views include crawler visits. A watch can qualify later, even on another day. These counts overlap and do not add up to a total. Changes compare each count with the previous period.</p>
+<p class="rp-fine">Public views include crawler visits. A watch can qualify later, even on another day. These counts overlap and do not add up to a total. Changes compare each count with the previous period.${shared ? ' The creator chose to share this side with everyone.' : ''}</p>
 <ul class="rp-vw-funnel">${rows.join('')}</ul></section>`;
+}
+
+/**
+ * The two rates that turn the totals into a story: real views per impression (Media's click_through — not literal
+ * clicks on a link) and completion (people who watched to the end). Media sends both as 0–1 fractions; derive the
+ * same fractions from its own totals when an older answer lacks them. A withheld count is never shown as 0.
+ */
+function rates(doc) {
+    const t = doc.totals || {};
+    const impressions = num(t.impressions);
+    const watched = num(t.watched);
+    const people = num(t.people);
+    const completed = num(t.completed);
+    let click = num(t.click_through);
+    if (click == null && impressions != null && impressions > 0 && watched != null) click = watched / impressions;
+    let completion = num(t.completion);
+    if (completion == null && people != null && people > 0 && completed != null) completion = completed / people;
+    const pct = (x) => Math.round(Math.max(0, Math.min(1, x)) * 1000) / 10;
+    const rows = [];
+    if (click != null && impressions != null && impressions > 0) {
+        const counts = watched != null ? `${exact(watched)} watched, ${exact(impressions)} impressions` : `${exact(impressions)} impressions (watched count not provided)`;
+        rows.push(`<li><b>Watched per impression</b> ${esc(pct(click))}% — ratio of aggregate counts (watched ÷ impressions; Media calls this click-through), not watches attributed to impressions <small>(${counts})</small></li>`);
+    }
+    if (completion != null && people != null && people > 0) {
+        const counts = completed != null ? `${exact(completed)} of ${exact(people)} people` : `${exact(people)} people (completed count not provided)`;
+        rows.push(`<li><b>Completion</b> ${esc(pct(completion))}% of people watched to the end <small>(${counts})</small></li>`);
+    }
+    if (!rows.length) return '';
+    return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Watched per impression and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
 }
 
 /** Compare both counts on one scale without clipping watched to public views. */
@@ -105,6 +134,20 @@ function daily(doc) {
 <figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption></figure></section>`;
 }
 
+/** What kinds of things the views came from: each service+kind's share, its views and real watchers. */
+function byKind(doc) {
+    const rows = (doc.by_kind || []).filter((r) => r && r.kind && num(r.views) > 0);
+    if (!rows.length) return '';
+    // Media caps by_kind at 50 rows, so shares use the creator's full view total, not just the returned rows.
+    const total = num(doc.totals && doc.totals.views) || 0;
+    const list = rows.slice(0, 12).map((r) => {
+        const share = total > 0 ? Math.round(((num(r.views) || 0) / total) * 1000) / 10 : 0;
+        const detail = [num(r.people) != null ? `${fmt(r.people)} people` : null, num(r.watched) != null ? `${fmt(r.watched)} watched` : null].filter(Boolean).join(' · ');
+        return `<li><span class="rp-vw-site">${esc(kindWord(r.kind))} <small>${esc(serviceWord(r.service))}</small></span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${detail ? ` · ${detail}` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
+    }).join('');
+    return `<section class="rp-vw-sec rp-vw-kinds" aria-labelledby="rp-vw-kind-h"><h2 id="rp-vw-kind-h">By kind</h2><p class="rp-fine">Your public views and real watchers, split by what kind of thing they came from.</p><ul class="rp-vw-sites">${list}</ul></section>`;
+}
+
 /** Where the views came from: each delivering site's share, its views and its people. */
 function bySite(doc) {
     const rows = (doc.by_site || []).filter((r) => r && (r.site || r.id) && num(r.views));
@@ -115,6 +158,46 @@ function bySite(doc) {
         return `<li><span class="rp-vw-site">${esc(site)}</span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${num(r.people) != null ? ` · ${fmt(r.people)} new viewers by item` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
     }).join('');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-site-h"><h2 id="rp-vw-site-h">Where people saw it</h2><p class="rp-fine">The same thing can show on many sites: a clip on Live, in the feed and on Video. Each site's share of your public views.</p><ul class="rp-vw-sites">${list}</ul></section>`;
+}
+
+/** YYYY-MM-DDTHH (UTC) → "Dec 16, 14:00 UTC". */
+function hourLabel(hour) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/.exec(String(hour || ''));
+    if (!m) return String(hour || '');
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const mi = Number(m[2]) - 1;
+    return `${months[mi] || m[2]} ${Number(m[3])}, ${Number(m[4])}:00 UTC`;
+}
+
+/** The last 48 hours (Media by_hour): one bar an hour, the tallest at 100 %, zero hours drawn as zero; a table under it. */
+function last48(doc) {
+    const rows = (doc.hours || []).filter((h) => h && typeof h.hour === 'string');
+    if (!rows.length) return '';
+    const max = Math.max(1, ...rows.map((h) => num(h.views) || 0));
+    const bars = rows.map((h) => {
+        const v = num(h.views) || 0;
+        const pct = max > 0 ? Math.round((v / max) * 1000) / 10 : 0;
+        const label = `${hourLabel(h.hour)}: ${exact(v)} views${num(h.engaged) ? `, ${exact(h.engaged)} engaged` : ''}`;
+        return `<span class="rp-vw-h${v ? '' : ' is-zero'}" data-hour="${esc(h.hour)}" style="height:${pct}%" title="${esc(label)}"></span>`;
+    }).join('');
+    const words = rows.map((h) => `${hourLabel(h.hour)} ${exact(h.views)}`).join(', ');
+    const trs = rows.map((h) => `<tr><th scope="row">${esc(hourLabel(h.hour))}</th><td>${exact(h.views)}</td><td>${exact(h.engaged)}</td></tr>`).join('');
+    return `<section class="rp-vw-sec rp-vw-last48" aria-labelledby="rp-vw-hours-h"><h2 id="rp-vw-hours-h">Last 48 hours</h2>
+<figure class="rp-vw-hours"><div class="rp-vw-hbars" role="img" aria-label="${esc(`Views by hour (UTC), last 48 hours: ${words}`)}">${bars}</div>
+<figcaption><span>${esc(hourLabel(rows[0].hour))}</span><span>UTC</span><span>${esc(hourLabel(rows[rows.length - 1].hour))}</span></figcaption></figure>
+<div class="rp-vw-hours-tablewrap"><table class="rp-vw-hours-table"><caption>Views and engaged viewers by UTC hour, last 48 hours</caption><thead><tr><th scope="col">Hour (UTC)</th><th scope="col">Views</th><th scope="col">Engaged</th></tr></thead><tbody>${trs}</tbody></table></div>
+</section>`;
+}
+
+/** People: new vs returning for the window, or the under-5 privacy floor (30 days is what Media remembers). */
+function peopleSplit(doc) {
+    const p = doc.people;
+    if (!p || typeof p !== 'object') return '';
+    if (p.hidden) return `<section class="rp-vw-sec rp-vw-people" aria-labelledby="rp-vw-people-h"><h2 id="rp-vw-people-h">People</h2><p class="rp-vw-people-line">Fewer than 5 people, so the split is not shown</p></section>`;
+    const total = num(p.total);
+    if (total == null) return '';
+    const fresh = num(p.new) || 0, back = num(p.returning) || 0;
+    return `<section class="rp-vw-sec rp-vw-people" aria-labelledby="rp-vw-people-h"><h2 id="rp-vw-people-h">People</h2><p class="rp-vw-people-line">${exact(total)} people: ${exact(fresh)} new, ${exact(back)} came back within 30 days</p></section>`;
 }
 
 function itemHref(r, days) {
@@ -154,27 +237,93 @@ function curve(buckets) {
 <p class="rp-vw-facts">${facts.join(' ')}</p></section>`;
 }
 
+/**
+ * Bots by day (Media's aggregate by_day, real answers): a sparkline beside the crawler names, only when every day
+ * carries Media's own bot_views — never a made-up zero for a day Media did not answer.
+ */
+function botsSpark(doc) {
+    const rows = (doc.by_day || []).filter((r) => r && r.day);
+    if (rows.length < 2) return '';
+    const counts = rows.map((r) => num(r.bot_views));
+    if (counts.some((v) => v == null)) return '';
+    const vals = counts.map((v) => Math.max(0, v));
+    const max = Math.max(1, ...vals), W = 240, H = 56;
+    const xy = vals.map((v, i) => [(i / (vals.length - 1)) * W, H - 4 - (v / max) * (H - 10)]);
+    const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+    const total = vals.reduce((a, b) => a + b, 0);
+    const words = rows.map((r, i) => `${r.day}: ${exact(vals[i])} ${vals[i] === 1 ? 'look' : 'looks'}`).join(', ');
+    return `<figure class="rp-vw-botspark"><figcaption><b>Bots</b><span>${exact(total)} ${total === 1 ? 'look' : 'looks'} by day</span></figcaption>
+<svg class="rp-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Bots by day: ${words}`)}"><path class="rp-spark-area" d="${line} L${W} ${H} L0 ${H}Z"/><path class="rp-spark-line" d="${line}"/></svg>
+<div class="rp-vw-botspark-days" aria-hidden="true"><span>${esc(rows[0].day)}</span><span>${esc(rows[rows.length - 1].day)}</span></div></figure>`;
+}
+
 /** Which crawlers looked (Media's named bot counts): search engines and AI crawlers that fetched the pages. */
-function crawlers(doc) {
+function crawlers(doc, { daySpark = false } = {}) {
     const rows = (doc.bots || []).filter((b) => b && b.agent && num(b.views) > 0);
     if (!rows.length) return '';
     const shown = rows.slice(0, 12);
     const total = shown.reduce((a, b) => a + num(b.views), 0);
     const list = shown.map((b) => `<li><span class="rp-vw-bot">${esc(b.agent)}</span><span class="rp-vw-bn">${exact(b.views)} ${num(b.views) === 1 ? 'look' : 'looks'}</span></li>`).join('');
-    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks from the crawlers listed below. They count in the public number and never as watched.</p><ul class="rp-vw-bots">${list}</ul></section>`;
+    const names = `<ul class="rp-vw-bots">${list}</ul>`;
+    const spark = daySpark ? botsSpark(doc) : '';
+    const body = spark ? `<div class="rp-vw-botrow">${spark}${names}</div>` : names;
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks from the crawlers listed below. They count in the public number and never as watched.</p>${body}</section>`;
 }
 
 const fine = (json) => `<p class="rp-fine">How each number is counted: <a href="https://openvibe.media/docs/views">the views guide</a>. ${json ? `<a href="${esc(json)}">These numbers as JSON</a>.` : ''}</p>`;
 
-function viewsPage({ user, doc, days = 30 } = {}) {
+/** The plain "Show my real numbers" switch: the creator chooses whether the real side is on their public page. */
+function showRealPanel({ username, showReal = false, days = 30 } = {}) {
+    const name = String(username || '');
+    const publicPath = `/u/${encodeURIComponent(name)}`;
+    return `<section class="rp-share rp-vw-share" id="rp-show-real" aria-labelledby="rp-show-real-h"><h2 id="rp-show-real-h">Show my real numbers</h2>
+<p class="rp-lede">Your real numbers — the people who actually watched beside the public views — are private to you and admins. Turn this on and anyone can see them on your public page at <a href="${esc(publicPath)}">${esc(publicPath)}</a>. You can turn it off again at any time.</p>
+<form class="rp-publish" method="post" action="/views/show-real">
+<input type="hidden" name="days" value="${esc(String(days))}">
+<fieldset><legend class="rp-sr">Real numbers</legend><ul><li class="rp-publish-row"><label><input type="hidden" name="show_real" value="false"><input class="rp-switch" type="checkbox" role="switch" name="show_real" value="true"${showReal ? ' checked' : ''}> <b>Show my real numbers</b></label> <span class="rp-fine">· ${showReal ? `Public now at /u/${esc(name)}` : 'Only you and admins'}</span></li></ul>
+${kit.button({ label: 'Save', icon: 'check' })}
+</fieldset></form></section>`;
+}
+
+/** The public view numbers a creator chose to show, on their /u page (all from Media, through viewsDocs.meDoc). */
+function publicViewsSection(doc, { username = '', days = 30 } = {}) {
+    const who = String(username || 'the creator');
+    const from = doc && doc.from ? String(doc.from) : '';
+    const to = doc && doc.to ? String(doc.to) : '';
+    const window = from && to ? ` ${esc(from)} to ${esc(to)}.` : '';
+    const head = `<section class="rp-vw-sec rp-vw-public" id="rp-u-views" aria-labelledby="rp-u-views-h"><h2 id="rp-u-views-h">Views, opened up</h2>
+<p class="rp-lede"><a href="/u/${encodeURIComponent(who)}">@${esc(who)}</a> chose to show their real view numbers: the public views everyone sees beside the people who actually watched.${window}</p>`;
+    if (!doc || !doc.totals) return `${head}<p class="rp-fine">The view numbers did not answer just now.</p></section>`;
+    const body = `${head}
+${headline(doc)}
+${peopleSplit(doc)}
+${activity(doc, { shared: true })}
+${rates(doc)}
+${daily(doc)}
+<div class="rp-vw-cols">${byKind(doc)}${bySite(doc)}</div>
+${crawlers(doc)}
+</section>`;
+    return body;
+}
+
+function viewsPage({ user, doc, days = 30, showReal = false, canShare = false, error = '' } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
-    const t = doc.totals || {};
-    const empty = ![...COUNTS.map(([key]) => key), 'people', 'watch_seconds'].some((key) => num(t[key]) > 0);
-    const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p><h1>Who really watched, ${esc(name)}</h1>
+    const username = String((user && user.username) || '');
+    // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
+    const unavailable = !doc || !doc.totals;
+    const t = (doc && doc.totals) || {};
+    const empty = !unavailable && ![...COUNTS.map(([key]) => key), 'people', 'watch_seconds'].some((key) => num(t[key]) > 0);
+    const windowText = doc && doc.from ? ` · ${esc(doc.from || '')} to ${esc(doc.to || '')}` : '';
+    const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views${windowText}</p><h1>Who really watched, ${esc(name)}</h1>
 <p class="rp-lede">Compare public views with qualifying watches across your posts. Viewer counts are per item, not unique across your account.</p>${tabs('/views', days)}</div></header>
-${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
+${error ? kit.notice({ kind: 'error', text: error }) : ''}
+${canShare ? showRealPanel({ username, showReal, days }) : ''}
+${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
+${last48(doc)}
+${peopleSplit(doc)}
+${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc)}</div>
-<div class="rp-vw-cols">${topItems(doc)}<div>${bySite(doc)}${crawlers(doc)}</div></div>`}
+<div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
@@ -185,9 +334,12 @@ function viewsItemPage({ user, doc, days = 30, retention = null } = {}) {
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
 <p class="rp-lede">${own ? 'Yours' : 'Seen as an admin'} · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p>${tabs('/views/i', days, extra)}</div></header>
 ${headline(doc, true)}
+${last48(doc)}
+${peopleSplit(doc)}
 ${curve(retention)}
+${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc)}</div>
-<div class="rp-vw-cols">${bySite(doc)}${crawlers(doc)}</div>
+<div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true })}</div>
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });
 }
@@ -204,4 +356,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord };
+module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, showRealPanel, publicViewsSection };

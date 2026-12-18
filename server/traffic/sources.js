@@ -3,7 +3,8 @@
  * Where a person came from (plan AD.40 v2): a referrer → the source as people say it, or null when it is not an arrival
  * (a page of the same site). Only the referring site is ever kept, never its path or query.
  *
- *   sourceOf(referrer, host) → 'Direct' | 'Google' | 'ChatGPT' | 'X' | 'openvibe.live' | 'example.com' | null
+ *   sourceOf(referrer, host, query?) → 'Direct' | 'Google' | 'ChatGPT' | 'X' | 'openvibe.live' | 'example.com' | null
+ *   (query, when the log carries it: utm_source=chatgpt.com counts as ChatGPT, referrer or not — 12-17, M17)
  */
 const NAMED = [
     [/(^|\.)google\.[a-z.]+$/, 'Google'], [/(^|\.)bing\.com$/, 'Bing'], [/(^|\.)duckduckgo\.com$/, 'DuckDuckGo'],
@@ -11,6 +12,7 @@ const NAMED = [
     [/(^|\.)ecosia\.org$/, 'Ecosia'], [/(^|\.)search\.brave\.com$/, 'Brave Search'], [/(^|\.)qwant\.com$/, 'Qwant'], [/(^|\.)kagi\.com$/, 'Kagi'],
     [/(^|\.)chatgpt\.com$|(^|\.)chat\.openai\.com$/, 'ChatGPT'], [/(^|\.)perplexity\.ai$/, 'Perplexity'], [/(^|\.)claude\.ai$/, 'Claude'],
     [/(^|\.)gemini\.google\.com$/, 'Gemini'], [/(^|\.)copilot\.microsoft\.com$/, 'Copilot'], [/(^|\.)chat\.deepseek\.com$/, 'DeepSeek'],
+    [/(^|\.)you\.com$/, 'You.com'], [/(^|\.)phind\.com$/, 'Phind'],
     [/(^|\.)t\.co$|(^|\.)x\.com$|(^|\.)twitter\.com$/, 'X'], [/(^|\.)facebook\.com$|(^|\.)fb\.com$|(^|\.)l\.facebook\.com$/, 'Facebook'],
     [/(^|\.)instagram\.com$/, 'Instagram'], [/(^|\.)reddit\.com$/, 'Reddit'], [/(^|\.)youtube\.com$|(^|\.)youtu\.be$/, 'YouTube'],
     [/(^|\.)tiktok\.com$/, 'TikTok'], [/(^|\.)discord(app)?\.com$/, 'Discord'], [/(^|\.)linkedin\.com$|(^|\.)lnkd\.in$/, 'LinkedIn'],
@@ -18,15 +20,24 @@ const NAMED = [
     [/(^|\.)bsky\.app$/, 'Bluesky'], [/(^|\.)t\.me$|(^|\.)telegram\.org$/, 'Telegram'], [/(^|\.)whatsapp\.com$/, 'WhatsApp'],
 ];
 
-function sourceOf(referrer, host) {
+/** The referral sources that are AI chat search (the daily AI table's referral kind, 12-17 M17). */
+const AI_SOURCES = new Set(['ChatGPT', 'Perplexity', 'Claude', 'Gemini', 'Copilot', 'You.com', 'Phind']);
+
+/** Campaign tags that name their AI source when the referrer names none (a copied chat link). A tag is a
+ * referral signal anyone can paste onto any link — never verification — so a referrer that names its
+ * source outranks it (12-17, D19 review). */
+const UTM_SOURCES = { 'chatgpt.com': 'ChatGPT' };
+
+function sourceOf(referrer, host, query = '') {
+    const utm = String(query || '').includes('utm_source=') ? String(new URLSearchParams(String(query)).get('utm_source') || '').toLowerCase() : '';
     const r = String(referrer || '').trim();
-    if (!r || r === '-') return 'Direct';
+    if (!r || r === '-') return (utm && UTM_SOURCES[utm]) || 'Direct';
     let ref;
-    try { ref = new URL(r).hostname.toLowerCase(); } catch { return 'Direct'; }
-    if (!ref) return 'Direct';
+    try { ref = new URL(r).hostname.toLowerCase(); } catch { return (utm && UTM_SOURCES[utm]) || 'Direct'; }
+    if (!ref) return (utm && UTM_SOURCES[utm]) || 'Direct';
     const h = String(host || '').toLowerCase();
-    if (ref === h || ref === `www.${h}` || `www.${ref}` === h) return null;   // a page of the same site: not an arrival
-    for (const [re, name] of NAMED) if (re.test(ref)) return name;
+    if (ref === h || ref === `www.${h}` || `www.${ref}` === h) return (utm && UTM_SOURCES[utm]) || null;   // a page of the same site: not an arrival (a copied chat link's tag still names its source)
+    for (const [re, name] of NAMED) if (re.test(ref)) return name;   // the referrer outranks the tag: a signal, not verification
     return ref.replace(/^www\./, '').slice(0, 80);
 }
 
@@ -36,4 +47,4 @@ function countryOf(cc) {
     return /^[A-Z][A-Z0-9]$/.test(c) && c !== 'XX' ? c : '';
 }
 
-module.exports = { sourceOf, countryOf };
+module.exports = { sourceOf, countryOf, AI_SOURCES };

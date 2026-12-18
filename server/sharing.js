@@ -30,14 +30,14 @@ const TO_VISIBILITY = { private: 'private', link: 'unlisted', public: 'public', 
 const AUDIENCES = ['public', 'link', 'people', 'private'];
 const STAFF_ROLES = ['global_mod', 'admin', 'owner'];
 
-let state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null };
+let state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null, onPublic: null };
 
 /**
  * Build the share store. Called once by the app with the store and config; tests may pass their own network client and
  * notification adapter.
  */
-function init({ store, network = null, events = null, notify = null, onAudienceChange = null } = {}) {
-    state = { store: store || null, shares: null, loaded: false, network, events, notify, onAudienceChange };
+function init({ store, network = null, events = null, notify = null, onAudienceChange = null, onPublic = null } = {}) {
+    state = { store: store || null, shares: null, loaded: false, network, events, notify, onAudienceChange, onPublic };
     return available();
 }
 
@@ -74,6 +74,22 @@ async function defaultAudienceChange(ref, audience, tx) {
     } catch (err) {
         console.warn(`[Sharing] the search copy of ${ref.id} was not updated: ${err.message}`);
     }
+    if (audience === 'public' && typeof state.onPublic === 'function') {
+        const announce = () => { try { state.onPublic(ref.id); } catch { /* a ping failure never fails the owner's save */ } };
+        if (tx && typeof tx.afterCommit === 'function') tx.afterCommit(announce);
+        else if (state.store && state.store.db && typeof state.store.db.afterCommit === 'function') state.store.db.afterCommit(announce);
+    }
+}
+
+/** True when the report's effective audience (sharing row first, legacy column otherwise) is Everyone right now. */
+async function isPublicReport(id) {
+    if (!state.store || !state.store.db || !id) return false;
+    const row = await state.store.db.maybe(`SELECT COALESCE(s.audience, CASE r.visibility
+            WHEN 'public' THEN 'public' WHEN 'unlisted' THEN 'link' ELSE 'private' END) AS audience
+        FROM report_sessions r
+        LEFT JOIN shares s ON s.service = 'report' AND s.kind = 'session-report' AND s.resource_id = r.id
+        WHERE r.id = $1`, [String(id)]);
+    return Boolean(row && row.audience === 'public');
 }
 
 /** Network's internal JSON client (the sheet's @name lookups and the people it shows). */
@@ -236,7 +252,7 @@ async function flushDeliveries() {
 
 module.exports = {
     SERVICE, KIND, AUDIENCES, FROM_VISIBILITY, TO_VISIBILITY,
-    init, available, register, canView, audienceOf, shareRow, memberSubjects, describe, router, flushDeliveries,
+    init, available, register, canView, audienceOf, shareRow, memberSubjects, describe, router, flushDeliveries, isPublicReport,
     visibilityFor, audienceFor, viewerOf,
-    _reset() { state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null }; _events = null; },
+    _reset() { state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null, onPublic: null }; _events = null; },
 };

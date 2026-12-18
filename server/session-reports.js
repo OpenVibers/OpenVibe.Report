@@ -147,7 +147,7 @@ function rowToReport(row) {
     };
 }
 
-function createSessionReports({ store, config, log = console, sharing = null }) {
+function createSessionReports({ store, config, log = console, sharing = null, onPublic = null }) {
     const db = store && store.db;
     const base = String((config && config.baseUrl) || 'https://openvibe.report').replace(/\/+$/, '');
     const urlFor = (id) => `${base}/s/${id}`;
@@ -214,6 +214,11 @@ function createSessionReports({ store, config, log = console, sharing = null }) 
             // The sharing row is the access authority from now on; the column above is what an older release reads.
             // A failure here never loses the report: it is written, and the backfill registers it on the next pass.
             await shares.register(id, clean.owner, clean.visibility);
+            if (clean.visibility === 'public' && typeof onPublic === 'function') {
+                const announce = () => { try { onPublic(id); } catch { /* a ping failure never fails the write */ } };
+                if (typeof db.afterCommit === 'function') db.afterCommit(announce);
+                else announce();
+            }
             return { id, url: urlFor(id), created: true };
         } catch (err) {
             const again = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ?')
@@ -289,13 +294,19 @@ function createSessionReports({ store, config, log = console, sharing = null }) 
     }
 
     /**
-     * The public reports, newest first, for a page. (The sitemap and Search read listPublic's id order, which is the
-     * cursor its paging needs.)
+     * The public reports, newest first, for a page or feed. Effective public visibility (the sharing system's row,
+     * falling back to the legacy column), newest-first ordering and the limit all happen in SQL before the LIMIT, so
+     * a long history can never hide newer reports behind an ID-ordered first page.
      */
     async function listPublicNewest({ limit = 24 } = {}) {
-        const all = await listPublic({ limit: 500 });
-        return all.sort((a, b) => (String(b.created_at || '') < String(a.created_at || '') ? -1 : String(b.created_at || '') > String(a.created_at || '') ? 1 : (a.id < b.id ? 1 : -1)))
-            .slice(0, Math.max(1, Math.min(200, Number(limit) || 24)));
+        if (!db) return [];
+        const cap = Math.max(1, Math.min(200, Number(limit) || 24));
+        const rows = await db.prepare(`SELECT r.* FROM report_sessions r
+             LEFT JOIN shares s ON s.service = 'report' AND s.kind = 'session-report' AND s.resource_id = r.id
+             WHERE COALESCE(s.audience, CASE r.visibility
+                     WHEN 'public' THEN 'public' WHEN 'unlisted' THEN 'link' ELSE 'private' END) = 'public'
+             ORDER BY r.created_at DESC, r.id DESC LIMIT ?`).all(cap);
+        return rows.map(rowToReport);
     }
 
     /** The public reports written today (the Rundown's "What agents built today"). */
@@ -353,7 +364,7 @@ function createSessionReports({ store, config, log = console, sharing = null }) 
     }
 
     return {
-        write, writeStream, get, getWithAudience, listPublic, listPublicToday, listForOwner, attachStream, urlFor,
+        write, writeStream, get, getWithAudience, listPublic, listPublicNewest, listPublicToday, listForOwner, attachStream, urlFor,
         defaultAudience, setDefaultAudience, startingAudience, listPublicMatchingTopic,
     };
 }
