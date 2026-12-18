@@ -301,9 +301,11 @@ async function createApp(opts = {}) {
         const raw = req.body && req.body.show_real;
         const value = Array.isArray(raw) ? raw[raw.length - 1] : raw;
         try {
-            await viewVisibility.set({ user, showReal: value === 'true' });
+            await ctx.viewVisibility.set({ user, showReal: value === 'true' });
         } catch (err) {
             log.error('[OpenVibe.Report] the show-real switch failed:', err && err.message ? String(err.message).slice(0, 200) : err);
+            const sep = back.includes('?') ? '&' : '?';
+            return res.redirect(303, `${back}${sep}error=${encodeURIComponent('Your setting could not be saved. Try again.')}`);
         }
         return res.redirect(303, back);
     });

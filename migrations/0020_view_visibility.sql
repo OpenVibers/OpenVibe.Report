@@ -12,4 +12,6 @@ CREATE TABLE IF NOT EXISTS report_view_visibility (
     show_real    boolean NOT NULL DEFAULT false,
     updated_at   timestamptz NOT NULL DEFAULT now()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS report_view_visibility_username ON report_view_visibility (lower(username));
+-- A plain lookup index, never unique: a handle can be renamed or reused by another person, and consent is keyed by
+-- the verified Network subject, never matched by a cached handle.
+CREATE INDEX IF NOT EXISTS report_view_visibility_username_lookup ON report_view_visibility (lower(username));

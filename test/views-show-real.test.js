@@ -7,7 +7,7 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const { createSsoClient } = require('openvibe-sdk/sso');
-const { boot, check, done } = require('./helpers/boot');
+const { boot, check, done, stubFetch } = require('./helpers/boot');
 
 const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -18,10 +18,11 @@ function token(claims) {
     const sig = crypto.sign('RSA-SHA256', Buffer.from(`${head}.${body}`), privateKey).toString('base64url');
     return `${head}.${body}.${sig}`;
 }
-const MAKER = 'usr_01JTESTCREATOR00000000000000';
-const OTHER = 'usr_01JTESTOTHER0000000000000000';
+const MAKER = 'usr_01J0000000000000000000000A';
+const OTHER = 'usr_01J0000000000000000000000B';
 const maker = token({ sub: '7', subject_id: MAKER, username: 'maker', display_name: 'Maker' });
 const someone = token({ sub: '8', subject_id: OTHER, username: 'someone', display_name: 'Someone' });
+const newMaker = token({ sub: '9', subject_id: OTHER, username: 'maker', display_name: 'New Maker' });
 
 const TOTALS = { views: 500, impressions: 1000, previews: 80, opens: 20, plays: 300, bot_views: 25, watched: 100, people: 80, engaged: 40, completed: 10, watch_seconds: 7260, avg_watch_seconds: 72.6 };
 const PREV = { views: 400, impressions: 900, previews: 60, opens: 10, plays: 200, bot_views: 20, watched: 50, people: 40, engaged: 20, completed: 5, watch_seconds: 3600, avg_watch_seconds: 72 };
@@ -60,7 +61,21 @@ function fakeViews() {
 (async () => {
     const sso = createSsoClient({ site: 'report', baseUrl: 'https://openvibe.report', clientId: 'report', clientSecret: 'x', networkUrl: 'https://openvibe.network', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) });
     const viewsData = fakeViews();
-    const t = await boot({ db: true, sso, viewsData, now: () => Date.UTC(2026, 11, 17, 12, 0, 0) });
+    let active = {
+        maker: { subject_id: MAKER, current: 'maker', display_name: 'Maker' },
+        someone: { subject_id: OTHER, current: 'someone', display_name: 'Someone' },
+    };
+    const fallback = stubFetch();
+    const fetchImpl = async (url, options) => {
+        const path = new URL(String(url)).pathname;
+        const m = /^\/api\/v1\/users\/names\/([^/]+)$/.exec(path);
+        if (m) {
+            const value = active[decodeURIComponent(m[1]).toLowerCase()];
+            return value ? Response.json(value) : new Response(null, { status: 404 });
+        }
+        return fallback(url, options);
+    };
+    const t = await boot({ db: true, sso, viewsData, fetchImpl, now: () => Date.UTC(2026, 11, 17, 12, 0, 0) });
     const as = (tok) => ({ headers: { cookie: `ov_token=${tok}` } });
     const form = (tok, body) => ({ headers: { ...as(tok).headers, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }, method: 'POST', body });
     try {
@@ -133,6 +148,53 @@ function fakeViews() {
             assert.ok(!pub.text.includes('<b>1 in 5</b>') && !pub.text.includes('80 people:'), 'no fabricated numbers while Media is down');
             viewsData.state.down = false;
             assert.ok((await t.get('/u/maker')).text.includes('<b>1 in 5</b>'), 'numbers return once Media answers again');
+        });
+
+        await check('rename and handle reuse keep consent with the verified Network subject', async () => {
+            // Maker renames to makerdev; the old handle stops resolving to them.
+            active = { makerdev: { subject_id: MAKER, current: 'makerdev', display_name: 'Maker Dev' }, someone: active.someone };
+            assert.strictEqual((await t.get('/u/maker')).status, 404, 'the old handle no longer shows the creator');
+            const renamed = await t.get('/u/makerdev');
+            assert.strictEqual(renamed.status, 200);
+            assert.ok(renamed.text.includes('<b>1 in 5</b>') && renamed.text.includes('@makerdev'), 'the new handle resolves to the same subject and consent');
+            // Maker's old handle is reused by another person (someone, now signing in as maker).
+            active.maker = { subject_id: OTHER, current: 'maker', display_name: 'New Maker' };
+            delete active.someone;
+            const reused = await t.get('/u/maker');
+            assert.strictEqual(reused.status, 404, 'the reused handle carries no consent from the old subject');
+            assert.ok(!reused.text.includes('rp-u-views') && !reused.text.includes('<b>1 in 5</b>'), 'a reused handle never shows the old subject’s analytics');
+            assert.ok((await t.get('/u/makerdev')).text.includes('<b>1 in 5</b>'), 'makerdev still shows maker\'s consented numbers');
+            // The new holder of the old handle opts in; the old subject's cached row must not block their save.
+            const optIn = await t.get('/views/show-real', form(newMaker, 'show_real=true'));
+            assert.strictEqual(optIn.status, 303);
+            assert.strictEqual(optIn.headers.get('location'), '/views');
+            const theirPage = await t.get('/u/maker');
+            assert.strictEqual(theirPage.status, 200);
+            assert.ok(theirPage.text.includes('New Maker') && theirPage.text.includes('id="rp-u-views"'), 'the new subject gets their own consented page');
+            assert.ok(await t.ctx.viewVisibility.publicForSubject(OTHER), 'consent is stored by subject for the new holder');
+            assert.ok(await t.ctx.viewVisibility.publicForSubject(MAKER), 'and the original subject still has theirs');
+        });
+
+        await check('opt-out works after a rename, and a failed save is surfaced instead of pretending it worked', async () => {
+            // Maker's session subject turns it off after the rename; the cached handle refresh is irrelevant.
+            const off = await t.get('/views/show-real', form(maker, 'show_real=false'));
+            assert.strictEqual(off.status, 303);
+            assert.strictEqual(off.headers.get('location'), '/views');
+            assert.strictEqual((await t.get('/u/makerdev')).status, 404, 'makerdev hides the numbers again after opt-out');
+            assert.strictEqual((await t.get('/u/maker')).status, 200, 'the other subject\'s consent is untouched');
+            const original = t.ctx.viewVisibility.set;
+            t.ctx.viewVisibility.set = async () => { throw new Error('database down'); };
+            try {
+                const failed = await t.get('/views/show-real', form(newMaker, 'days=7&show_real=false'));
+                assert.strictEqual(failed.status, 303);
+                assert.match(failed.headers.get('location') || '', /^\/views\?days=7&error=/, 'a failed save says so instead of redirecting as success');
+                const page = await t.get(failed.headers.get('location'), as(newMaker));
+                assert.ok(page.text.includes('Your setting could not be saved. Try again.'), 'the views page shows the save error');
+                assert.ok(/name="show_real" value="true" checked/.test(page.text), 'the switch still shows the real saved state');
+                assert.strictEqual((await t.get('/u/maker')).status, 200, 'the failed save changed nothing');
+            } finally {
+                t.ctx.viewVisibility.set = original;
+            }
         });
     } finally {
         await t.close();

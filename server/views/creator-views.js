@@ -332,13 +332,14 @@ ${crawlers(doc)}
     return body;
 }
 
-function viewsPage({ user, doc, days = 30, showReal = false, canShare = false } = {}) {
+function viewsPage({ user, doc, days = 30, showReal = false, canShare = false, error = '' } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
     const username = String((user && user.username) || '');
     const t = doc.totals || {};
     const empty = !(num(t.views) > 0);
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p><h1>Who really watched, ${esc(name)}</h1>
 <p class="rp-lede">Everything you post has two numbers: the public views everyone sees, and the people who actually watched, which only you see.</p>${tabs('/views', days)}</div></header>
+${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
 ${last48(doc)}

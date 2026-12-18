@@ -28,28 +28,18 @@ function createViewVisibility({ store = null, now = () => Date.now(), log = cons
         try { return await db.prepare('SELECT subject, username, display_name, avatar_url, show_real, updated_at FROM report_view_visibility WHERE subject = ?').get(String(subject)); } catch { return null; }
     }
 
-    /**
-     * The switch as the signed-in creator sees it. Keeps the username and display details fresh when they changed on
-     * Network, so their public page stays reachable at their current name. Returns false for a missing row or store.
-     */
+    /** The switch as the signed-in creator sees it, read by the session's subject. Never depends on a handle refresh. */
     async function settingForOwner(user) {
-        const person = personOf(user);
         const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
-        if (!db || !person || !subject) return false;
+        if (!db || !subject) return false;
         const row = await rowForSubject(subject);
-        if (!row) return false;
-        if (row.username !== person.username || row.display_name !== person.display_name || (row.avatar_url || null) !== person.avatar_url) {
-            try {
-                await db.prepare('UPDATE report_view_visibility SET username = ?, display_name = ?, avatar_url = ?, updated_at = now() WHERE subject = ?')
-                    .run(person.username, person.display_name, person.avatar_url, subject);
-            } catch (err) {
-                if (log && typeof log.warn === 'function') log.warn('[OpenVibe.Report] view visibility details were not refreshed:', (err && err.message) || 'database error');
-            }
-        }
-        return documentValue(row.show_real);
+        return Boolean(row && documentValue(row.show_real));
     }
 
-    /** Turn the creator's real numbers public (true) or private again (false). The signed-in session is the subject. */
+    /**
+     * Turn the creator's real numbers public (true) or private again (false), keyed by the session's subject. The
+     * consent write is the first statement and never depends on the cached handle refresh, which is best-effort after.
+     */
     async function set({ user, showReal } = {}) {
         const person = personOf(user);
         const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
@@ -58,9 +48,15 @@ function createViewVisibility({ store = null, now = () => Date.now(), log = cons
         const value = showReal === true;
         await db.prepare(`INSERT INTO report_view_visibility (subject, username, display_name, avatar_url, show_real, updated_at)
             VALUES (?, ?, ?, ?, ?, now())
-            ON CONFLICT (subject) DO UPDATE SET username = excluded.username, display_name = excluded.display_name,
-                avatar_url = excluded.avatar_url, show_real = excluded.show_real, updated_at = now()`)
+            ON CONFLICT (subject) DO UPDATE SET show_real = excluded.show_real, updated_at = now()`)
             .run(String(subject), person.username, person.display_name, person.avatar_url, value);
+        // Keep the display snapshot fresh for durable /people links; a stale or failed refresh never changes consent.
+        try {
+            await db.prepare('UPDATE report_view_visibility SET username = ?, display_name = ?, avatar_url = ? WHERE subject = ?')
+                .run(person.username, person.display_name, person.avatar_url, String(subject));
+        } catch (err) {
+            if (log && typeof log.warn === 'function') log.warn('[OpenVibe.Report] view visibility details were not refreshed:', (err && err.message) || 'database error');
+        }
         return value;
     }
 
@@ -74,20 +70,7 @@ function createViewVisibility({ store = null, now = () => Date.now(), log = cons
         return { subject: String(row.subject), username: String(row.username), display_name: String(row.display_name || row.username), avatar_url: row.avatar_url || null };
     }
 
-    /** The row for a public reader when the creator chose to show their real numbers, else null. */
-    async function publicFor(username) {
-        if (!db) return null;
-        const name = String(username || '').trim();
-        if (!USERNAME_RE.test(name)) return null;
-        try {
-            const row = await db.prepare('SELECT subject, username, display_name, avatar_url, show_real FROM report_view_visibility WHERE lower(username) = lower(?)')
-                .get(name);
-            if (!row || !documentValue(row.show_real)) return null;
-            return { subject: String(row.subject), username: String(row.username), display_name: String(row.display_name || row.username), avatar_url: row.avatar_url || null };
-        } catch { return null; }
-    }
-
-    return { available, settingForOwner, set, publicFor, publicForSubject };
+    return { available, settingForOwner, set, publicForSubject };
 }
 
 function documentValue(v) {

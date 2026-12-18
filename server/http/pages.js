@@ -135,8 +135,16 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         return ctx.store ? datasetsLib.liveDaily(ctx.store, { days, base: String(ctx.config.baseUrl).replace(/\/+$/, ''), now: ctx.now || (() => Date.now()) }).catch(() => null) : null;
     };
-    // "Show my real numbers": a creator's opt-in rows, and the public view numbers rendered from Media's own answer.
-    const sharedVisibility = async (username) => (ctx.viewVisibility ? ctx.viewVisibility.publicFor(username).catch(() => null) : null);
+    // "Show my real numbers": resolve the public handle through Network to its verified subject, then read consent by
+    // subject (never by a cached handle). A handle that moved to another person carries none of the old subject's consent.
+    const resolveHandle = async (username) => {
+        if (!ctx.network || typeof ctx.network.resolveName !== 'function') return null;
+        try {
+            const r = await ctx.network.resolveName(username);
+            if (!r || typeof r.subject_id !== 'string' || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(r.subject_id) || typeof r.current !== 'string') return null;
+            return r;
+        } catch { return null; }
+    };
     const sharedVisibilityForSubject = async (subject) => (ctx.viewVisibility ? ctx.viewVisibility.publicForSubject(subject).catch(() => null) : null);
     const publicViewsHtml = async (subject, username) => {
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30).catch(() => null) : null;
@@ -383,7 +391,8 @@ function createPageRoutes(ctx) {
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days).catch(() => null) : null;
         if (!doc) return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
         const showReal = ctx.viewVisibility ? await ctx.viewVisibility.settingForOwner(user).catch(() => false) : false;
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, canShare: Boolean(ctx.viewVisibility && ctx.viewVisibility.available) }), 200, 'private, no-store');
+        const error = typeof req.query.error === 'string' ? req.query.error.slice(0, 200) : '';
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare: Boolean(ctx.viewVisibility && ctx.viewVisibility.available) }), 200, 'private, no-store');
     });
 
     r.get('/views/i', async (req, res) => {
@@ -403,12 +412,18 @@ function createPageRoutes(ctx) {
 
     r.get('/people/:subject', async (req, res) => {
         res.set('Cache-Control', 'private, no-store');
-        const doc = await ctx.meStats?.publicForSubject(req.params.subject);
-        if (!doc) return notFound(req, res);
+        const subject = req.params.subject;
+        const doc = await ctx.meStats?.publicForSubject(subject);
+        const shared = await sharedVisibilityForSubject(subject);
+        if (!doc) {
+            if (!shared) return notFound(req, res);
+            const person = { username: shared.username, display_name: shared.display_name || shared.username, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
+            const viewsHtml = await publicViewsHtml(subject, shared.username);
+            return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
+        }
         const published = ctx.meStats.anyPublished(doc.published);
-        const shared = await sharedVisibilityForSubject(req.params.subject);
         if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
-        const viewsHtml = shared ? await publicViewsHtml(req.params.subject, shared.username) : '';
+        const viewsHtml = shared ? await publicViewsHtml(subject, doc.person.username || shared.username) : '';
         return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
     });
 
@@ -420,20 +435,23 @@ function createPageRoutes(ctx) {
         if (doc) {
             const current = doc.person.username;
             if (current !== username) return res.redirect(302, `/u/${encodeURIComponent(current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+            const resolved = await resolveHandle(current);
+            const shared = resolved ? await sharedVisibilityForSubject(resolved.subject_id) : null;
             const published = ctx.meStats.anyPublished(doc.published);
-            const shared = await sharedVisibility(current);
             if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
-            const viewsHtml = shared ? await publicViewsHtml(shared.subject, shared.username) : '';
+            const viewsHtml = shared ? await publicViewsHtml(resolved.subject_id, resolved.current || current) : '';
             return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
         }
-        // No me-stats snapshot: a creator who turned on "Show my real numbers" still has their public views page.
-        const shared = await sharedVisibility(username);
-        if (!shared) return notFound(req, res);
-        if (shared.username.toLowerCase() !== username.toLowerCase()) {
-            return res.redirect(302, `/u/${encodeURIComponent(shared.username)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+        // No me-stats snapshot: resolve the handle through Network and read the creator's consent by verified subject.
+        const resolved = await resolveHandle(username);
+        if (!resolved) return notFound(req, res);
+        if (resolved.current.toLowerCase() !== username.toLowerCase()) {
+            return res.redirect(302, `/u/${encodeURIComponent(resolved.current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
         }
-        const viewsHtml = await publicViewsHtml(shared.subject, shared.username);
-        const person = { username: shared.username, display_name: shared.display_name || shared.username, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
+        const shared = await sharedVisibilityForSubject(resolved.subject_id);
+        if (!shared) return notFound(req, res);
+        const viewsHtml = await publicViewsHtml(resolved.subject_id, resolved.current);
+        const person = { username: resolved.current, display_name: resolved.display_name || resolved.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
         return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
     });
 
