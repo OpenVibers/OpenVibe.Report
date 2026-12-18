@@ -108,7 +108,7 @@ function rates(doc) {
     const rows = [];
     if (click != null && impressions != null && impressions > 0) {
         const counts = watched != null ? `${exact(watched)} watched, ${exact(impressions)} impressions` : `${exact(impressions)} impressions (watched count not provided)`;
-        rows.push(`<li><b>Watched per impression</b> ${esc(pct(click))}% — real views per impression (Media's click-through) <small>(${counts})</small></li>`);
+        rows.push(`<li><b>Watched per impression</b> ${esc(pct(click))}% — ratio of aggregate counts (watched ÷ impressions; Media calls this click-through), not watches attributed to impressions <small>(${counts})</small></li>`);
     }
     if (completion != null && people != null && people > 0) {
         const counts = completed != null ? `${exact(completed)} of ${exact(people)} people` : `${exact(people)} people (completed count not provided)`;
