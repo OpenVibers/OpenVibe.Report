@@ -53,7 +53,7 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
             const token = real ? await serviceToken() : null;
-            // The pinned SDK (0.216.0) does not forward by_hour/people yet; pass those Media filters through `extra`
+            // The pinned SDK (0.216.0) does not forward by_hour/people/by_kind yet; pass those Media filters through `extra`
             // by appending them to the aggregate URL the SDK requests, until the pin reaches the release that does.
             const extras = new URLSearchParams();
             for (const [k, v] of Object.entries(extra || {})) if (v != null && v !== '') extras.set(k, String(v));

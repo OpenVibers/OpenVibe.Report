@@ -38,7 +38,7 @@ const PEOPLE = { total: 80, new: 50, returning: 30 };
 
 function fakeViews({ down = false, hiddenPeople = false } = {}) {
     const asked = [];
-    const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false, noWatched: false, noCompleted: false, zeroWatched: false, zeroCompleted: false };
+    const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false, noWatched: false, noCompleted: false, zeroWatched: false, zeroCompleted: false, noKinds: false, bigTotal: false };
     return {
         asked, state,
         async aggregate(q, opts) {
@@ -47,7 +47,8 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             asked.push({ ...merged, real: !!(opts && opts.real) });
             if (down) return null;
             const { watched: _withheld, completed: _withheldDone, ...withoutCounts } = TOTALS;
-            const totals = state.noImpressions ? { ...TOTALS, impressions: 0 }
+            const totals = state.bigTotal ? { ...TOTALS, views: 1000 }
+                : state.noImpressions ? { ...TOTALS, impressions: 0 }
                 : state.noPeople ? { ...TOTALS, people: 0 }
                 : state.noWatched ? { ...withoutCounts, completed: TOTALS.completed, completion: 0.125, click_through: 0.1 }
                 : state.noCompleted ? { ...withoutCounts, watched: TOTALS.watched, completion: 0.125 }
@@ -58,6 +59,7 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             const split = {
                 ...(merged.by_hour ? { hours: HOURS } : {}),
                 ...(merged.people ? { people: state.hiddenPeople ? { total: 3, hidden: true } : PEOPLE } : {}),
+                ...(merged.by_kind ? { by_kind: state.noKinds ? [] : [{ service: 'live', kind: 'clip', views: 300, people: 50, watched: 60 }, { service: 'media', kind: 'vod', views: 200, people: 30, watched: 40 }] } : {}),
             };
             const daily = state.noBotDays ? DAILY.map(({ bot_views, ...r }) => r) : DAILY;
             if (q.offset_days) return { ...window, rows: [{ id: 'x', creator: CREATOR }], totals: PREV };
@@ -169,6 +171,25 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             const zeroCompleted = await t.get('/views?days=7', as(creator));
             assert.ok(zeroCompleted.text.includes('<b>Completion</b> 0% of people watched to the end <small>(0 of 80 people)</small>'), 'a real zero completed count is preserved');
             viewsData.state.zeroCompleted = false;
+        });
+
+        await check('by kind: views and real watchers split by service and kind, omitted when none', async () => {
+            const r = await t.get('/views?days=7', as(creator));
+            assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.id === CREATOR && q.by_kind === 1), 'Report asks Media for by_kind');
+            assert.ok(r.text.includes('<h2 id="rp-vw-kind-h">By kind</h2>'));
+            assert.ok(r.text.includes('Clip <small>OpenVibe.Live</small>') && r.text.includes('Recording <small>OpenVibe.Media</small>'), 'each kind names its service');
+            assert.ok(r.text.includes('<b>300</b> views · 50 people · 60 watched'), 'views plus the real watchers for that kind');
+            assert.ok(r.text.includes('<b>200</b> views · 30 people · 40 watched'));
+            assert.ok(r.text.includes('style="width:60.0%"') && r.text.includes('style="width:40.0%"'), 'shares of the creator total');
+            viewsData.state.bigTotal = true;
+            const truncated = await t.get('/views?days=7', as(creator));
+            assert.ok(truncated.text.includes('style="width:30.0%"') && truncated.text.includes('style="width:20.0%"'), 'a capped 50-row response uses doc.totals.views as the denominator');
+            assert.ok(!truncated.text.includes('style="width:60.0%"'), 'never the sum of the returned rows');
+            viewsData.state.bigTotal = false;
+            viewsData.state.noKinds = true;
+            const none = await t.get('/views?days=7', as(creator));
+            assert.ok(!none.text.includes('rp-vw-kind-h'), 'no by_kind rows: no empty section');
+            viewsData.state.noKinds = false;
         });
 
         await check('an item of theirs: the same, plus how far people watched', async () => {
