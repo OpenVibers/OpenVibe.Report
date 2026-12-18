@@ -38,7 +38,7 @@ const PEOPLE = { total: 80, new: 50, returning: 30 };
 
 function fakeViews({ down = false, hiddenPeople = false } = {}) {
     const asked = [];
-    const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false };
+    const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false, noWatched: false };
     return {
         asked, state,
         async aggregate(q, opts) {
@@ -46,7 +46,11 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             const merged = { ...q, ...extra };
             asked.push({ ...merged, real: !!(opts && opts.real) });
             if (down) return null;
-            const totals = state.noImpressions ? { ...TOTALS, impressions: 0 } : state.noPeople ? { ...TOTALS, people: 0 } : TOTALS;
+            const { watched: _withheld, ...withoutWatched } = TOTALS;
+            const totals = state.noImpressions ? { ...TOTALS, impressions: 0 }
+                : state.noPeople ? { ...TOTALS, people: 0 }
+                : state.noWatched ? { ...withoutWatched, click_through: 0.1 }
+                : TOTALS;
             const window = { from: '2026-12-10', to: '2026-12-16', real: true };
             const split = {
                 ...(merged.by_hour ? { hours: HOURS } : {}),
@@ -132,20 +136,25 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             viewsData.state.hiddenPeople = false;
         });
 
-        await check('click-through and completion are plain rates, shown on both pages and omitted with no base', async () => {
+        await check('watched per impression and completion are honest rates, omitted with no base and never invent a withheld count', async () => {
             const creatorPage = await t.get('/views?days=7', as(creator));
-            assert.ok(creatorPage.text.includes('<h2 id="rp-vw-rates-h">Click-through and completion</h2>'));
-            assert.ok(creatorPage.text.includes('<b>Click-through</b> 10% of impressions became a watch <small>(100 watched after 1,000 times seen in feeds)</small>'), '100 watched of 1,000 impressions is 10%');
+            assert.ok(creatorPage.text.includes('<h2 id="rp-vw-rates-h">Watched per impression and completion</h2>'));
+            assert.ok(creatorPage.text.includes('<b>Watched per impression</b> 10% — real views per impression (Media\'s click-through) <small>(100 watched, 1,000 impressions)</small>'), '100 watched of 1,000 impressions is 10%, named as real views per impression');
             assert.ok(creatorPage.text.includes('<b>Completion</b> 12.5% of people watched to the end <small>(10 of 80 people)</small>'), '10 of 80 people finished');
             const itemPage = await t.get('/views/i?service=live&kind=clip&id=12', as(creator));
-            assert.ok(itemPage.text.includes('<b>Click-through</b> 10% of impressions became a watch') && itemPage.text.includes('<b>Completion</b> 12.5% of people watched to the end'), 'the item page shows the same rates');
+            assert.ok(itemPage.text.includes('<b>Watched per impression</b> 10%') && itemPage.text.includes('<b>Completion</b> 12.5% of people watched to the end'), 'the item page shows the same rates');
             viewsData.state.noImpressions = true;
             const noImpr = await t.get('/views?days=7', as(creator));
-            assert.ok(!noImpr.text.includes('<b>Click-through</b>') && noImpr.text.includes('<b>Completion</b> 12.5%'), 'no impressions: no click-through rate, completion still shown');
+            assert.ok(!noImpr.text.includes('<b>Watched per impression</b>') && noImpr.text.includes('<b>Completion</b> 12.5%'), 'no impressions: no rate, completion still shown');
             viewsData.state.noImpressions = false; viewsData.state.noPeople = true;
             const noPeople = await t.get('/views?days=7', as(creator));
-            assert.ok(noPeople.text.includes('<b>Click-through</b> 10%') && !noPeople.text.includes('<b>Completion</b>'), 'no people: no completion rate, click-through still shown');
-            viewsData.state.noPeople = false;
+            assert.ok(noPeople.text.includes('<b>Watched per impression</b> 10%') && !noPeople.text.includes('<b>Completion</b>'), 'no people: no completion rate, the other rate still shown');
+            viewsData.state.noPeople = false; viewsData.state.noWatched = true;
+            const noWatched = await t.get('/views?days=7', as(creator));
+            assert.ok(noWatched.text.includes('<b>Watched per impression</b> 10%') && noWatched.text.includes('1,000 impressions (watched count not provided)'), 'a withheld watched count is not shown as 0');
+            assert.ok(!/\b0 watched\b/.test(noWatched.text) && !noWatched.text.includes('<b>0</b> watched') && !noWatched.text.includes('No one has stayed'), 'no invented 0 watched');
+            assert.ok(!noWatched.text.includes('public views was someone who really watched'), 'the split is omitted when the watched count is withheld');
+            viewsData.state.noWatched = false;
         });
 
         await check('an item of theirs: the same, plus how far people watched', async () => {

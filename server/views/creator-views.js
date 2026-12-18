@@ -68,8 +68,9 @@ ${tile('Watch time', esc(watchTime(t.watch_seconds)), '', c.watch_seconds, num(t
 function truth(doc) {
     const t = doc.totals || {};
     const views = num(t.views) || 0;
-    if (views <= 0) return '';
-    const watched = Math.min(views, num(t.watched) || 0);
+    const watchedCount = num(t.watched);
+    if (views <= 0 || watchedCount == null) return '';
+    const watched = Math.min(views, watchedCount);
     const bots = Math.min(views - watched, num(t.bot_views) || 0);
     const glance = Math.max(0, views - watched - bots);
     const pc = (x) => Math.round((x / views) * 1000) / 10;
@@ -89,9 +90,9 @@ function truth(doc) {
 }
 
 /**
- * The two rates that turn the totals into a story: click-through (impressions that became a watch) and completion
- * (people who watched to the end). Media sends both as 0–1 fractions; derive the same fractions from its own totals
- * when an older answer lacks them. No denominator means no rate, never a made-up zero.
+ * The two rates that turn the totals into a story: real views per impression (Media's click_through — not literal
+ * clicks on a link) and completion (people who watched to the end). Media sends both as 0–1 fractions; derive the
+ * same fractions from its own totals when an older answer lacks them. A withheld count is never shown as 0.
  */
 function rates(doc) {
     const t = doc.totals || {};
@@ -105,10 +106,16 @@ function rates(doc) {
     if (completion == null && people != null && people > 0 && completed != null) completion = completed / people;
     const pct = (x) => Math.round(Math.max(0, Math.min(1, x)) * 1000) / 10;
     const rows = [];
-    if (click != null && impressions > 0) rows.push(`<li><b>Click-through</b> ${esc(pct(click))}% of impressions became a watch <small>(${exact(watched || 0)} watched after ${exact(impressions)} times seen in feeds)</small></li>`);
-    if (completion != null && people > 0) rows.push(`<li><b>Completion</b> ${esc(pct(completion))}% of people watched to the end <small>(${exact(completed || 0)} of ${exact(people)} people)</small></li>`);
+    if (click != null && impressions != null && impressions > 0) {
+        const counts = watched != null ? `${exact(watched)} watched, ${exact(impressions)} impressions` : `${exact(impressions)} impressions (watched count not provided)`;
+        rows.push(`<li><b>Watched per impression</b> ${esc(pct(click))}% — real views per impression (Media's click-through) <small>(${counts})</small></li>`);
+    }
+    if (completion != null && people != null && people > 0) {
+        const counts = completed != null ? `${exact(completed)} of ${exact(people)} people` : `${exact(people)} people (completed count not provided)`;
+        rows.push(`<li><b>Completion</b> ${esc(pct(completion))}% of people watched to the end <small>(${counts})</small></li>`);
+    }
     if (!rows.length) return '';
-    return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Click-through and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
+    return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Watched per impression and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
 }
 
 const STAGE_WORDS = {
