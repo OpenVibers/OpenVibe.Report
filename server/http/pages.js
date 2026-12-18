@@ -135,6 +135,31 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         return ctx.store ? datasetsLib.liveDaily(ctx.store, { days, base: String(ctx.config.baseUrl).replace(/\/+$/, ''), now: ctx.now || (() => Date.now()) }).catch(() => null) : null;
     };
+    // "Show my real numbers": resolve the public handle through Network to its verified subject, then read consent by
+    // subject (never by a cached handle). A handle that moved to another person carries none of the old subject's consent.
+    const resolveHandle = async (username) => {
+        if (!ctx.network || typeof ctx.network.resolveName !== 'function') return null;
+        try {
+            const r = await ctx.network.resolveName(username);
+            if (!r || typeof r.subject_id !== 'string' || !/^usr_[0-9A-HJKMNP-TV-Z]{26}$/.test(r.subject_id) || typeof r.current !== 'string') return null;
+            return r;
+        } catch { return null; }
+    };
+    const sharedVisibilityForSubject = async (subject) => (ctx.viewVisibility ? ctx.viewVisibility.publicForSubject(subject).catch(() => null) : null);
+    const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+    // Verify a durable subject through Network before rendering its page, and get its verified-current handle.
+    const resolveSubject = async (subject) => {
+        if (!SUBJECT_RE.test(String(subject || '')) || !ctx.network || typeof ctx.network.resolveSubjects !== 'function') return null;
+        try {
+            const row = (await ctx.network.resolveSubjects([subject]).catch(() => null))?.[subject];
+            if (!row || !row.subject || row.subject.id !== subject || typeof row.username !== 'string' || !/^[a-z0-9_]{1,32}$/.test(row.username)) return null;
+            return { subject_id: subject, current: row.username, display_name: typeof row.display_name === 'string' && row.display_name ? row.display_name : row.username };
+        } catch { return null; }
+    };
+    const publicViewsHtml = async (subject, username) => {
+        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30).catch(() => null) : null;
+        return creatorViews.publicViewsSection(doc, { username });
+    };
     // Open data downloads: the daily numbers as JSON and CSV under CC BY 4.0. Nothing private or per-person is in them.
     r.get('/datasets/network-daily.json', async (req, res) => {
         const ds = await datasetFor(req);
@@ -374,8 +399,11 @@ function createPageRoutes(ctx) {
         if (!subject) return send(req, res, creatorViews.viewsSignedOut('/views'), 200, 'private, no-store');
         const days = viewsDocs.viewDays(req.query.days) || 30;
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days).catch(() => null) : null;
-        if (!doc) return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
-        return send(req, res, creatorViews.viewsPage({ user, doc, days }), 200, 'private, no-store');
+        const showReal = ctx.viewVisibility ? await ctx.viewVisibility.settingForOwner(user).catch(() => false) : false;
+        const error = typeof req.query.error === 'string' ? req.query.error.slice(0, 200) : '';
+        const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
+        // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare }), doc ? 200 : 503, 'private, no-store');
     });
 
     r.get('/views/i', async (req, res) => {
@@ -395,22 +423,73 @@ function createPageRoutes(ctx) {
 
     r.get('/people/:subject', async (req, res) => {
         res.set('Cache-Control', 'private, no-store');
-        const doc = await ctx.meStats?.publicForSubject(req.params.subject);
-        if (!doc) return notFound(req, res);
+        const subject = req.params.subject;
+        // Verify the subject and get its current handle first: a stored visibility row is not proof of identity, and
+        // a gone or unverified subject never falls back to the old handle stored beside its consent.
+        const identity = await resolveSubject(subject);
+        if (!identity) return notFound(req, res);
+        const doc = await ctx.meStats?.publicForSubject(subject);
+        const shared = await sharedVisibilityForSubject(subject);
+        if (!doc) {
+            if (!shared) return notFound(req, res);
+            const person = { username: identity.current, display_name: identity.display_name || identity.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
+            const viewsHtml = await publicViewsHtml(subject, identity.current);
+            // The slow views read must not outlive consent: recheck the subject-bound switch right before sending.
+            if (!await sharedVisibilityForSubject(subject)) return notFound(req, res);
+            return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
+        }
         const published = ctx.meStats.anyPublished(doc.published);
-        return send(req, res, published ? views.publicStats({ doc }) : views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+        if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+        let viewsHtml = '';
+        if (shared) {
+            viewsHtml = await publicViewsHtml(subject, doc.person.username || identity.current);
+            if (!await sharedVisibilityForSubject(subject)) {
+                if (!published) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+                viewsHtml = '';
+            }
+        }
+        return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
     });
 
     r.get('/u/:username', async (req, res) => {
         const { username } = req.params;
         if (!isUsername(username)) return notFound(req, res);
         res.set('Cache-Control', 'private, no-store');
-        const doc = ctx.meStats ? await ctx.meStats.publicFor(username) : null;
-        if (!doc) return notFound(req, res);
-        const current = doc.person.username;
-        if (current !== username) return res.redirect(302, `/u/${encodeURIComponent(current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
-        const published = ctx.meStats.anyPublished(doc.published);
-        return send(req, res, published ? views.publicStats({ doc }) : views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+        // Resolve the mutable handle exactly once: the public snapshot, consent and view numbers all use this one
+        // verified subject, so a rename or handle reuse between two lookups can never pair one person's page with
+        // another person's analytics.
+        const resolved = await resolveHandle(username);
+        if (!resolved) return notFound(req, res);
+        const subject = resolved.subject_id;
+        const doc = ctx.meStats && typeof ctx.meStats.publicForResolved === 'function'
+            ? await ctx.meStats.publicForResolved(resolved) : null;
+        if (doc) {
+            const current = doc.person.username;
+            if (current !== username) return res.redirect(302, `/u/${encodeURIComponent(current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+            const shared = await sharedVisibilityForSubject(subject);
+            const published = ctx.meStats.anyPublished(doc.published);
+            if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+            let viewsHtml = '';
+            if (shared) {
+                viewsHtml = await publicViewsHtml(subject, resolved.current || current);
+                // Recheck consent immediately before sending: revocation during the views read must hide the numbers.
+                if (!await sharedVisibilityForSubject(subject)) {
+                    if (!published) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+                    viewsHtml = '';
+                }
+            }
+            return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
+        }
+        // No me-stats snapshot: the same resolved subject decides consent and the creator's view numbers.
+        if (resolved.current.toLowerCase() !== username.toLowerCase()) {
+            return res.redirect(302, `/u/${encodeURIComponent(resolved.current)}${new URL(req.originalUrl, 'https://openvibe.report').search}`);
+        }
+        const shared = await sharedVisibilityForSubject(subject);
+        if (!shared) return notFound(req, res);
+        const viewsHtml = await publicViewsHtml(subject, resolved.current);
+        if (!await sharedVisibilityForSubject(subject)) return notFound(req, res);
+        const person = { username: resolved.current, display_name: resolved.display_name || resolved.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
+        return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
     });
 
     // A person's own numbers (plan L41 R1). Signed out: what it is and a sign-in. Signed in: their channel's streams and

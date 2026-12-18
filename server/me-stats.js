@@ -343,7 +343,7 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
         });
     }
 
-    return { compute, setPublished, publicFor, publicForSubject, listPublished, SECTIONS, publishedOf, anyPublished };
+    return { compute, setPublished, publicFor, publicForResolved: publicForResolution, publicForSubject, listPublished, SECTIONS, publishedOf, anyPublished };
 }
 
 /**

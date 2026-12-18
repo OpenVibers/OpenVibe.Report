@@ -299,6 +299,23 @@ const sessionReports = {
             assert.strictEqual((await t.get('/api/v1/c/goosely')).json().subject_id, b);
             assert.strictEqual((await t.get('/rundown/s/gooselydev')).headers.get('cache-control'), 'private, no-store');
         });
+
+        await check('a durable /people analytics fallback verifies the subject and names its verified-current handle', async () => {
+            const c = 'usr_01J0000000000000000000000C';
+            active.c = { subject_id: c, current: 'newgoose', display_name: 'New Goose' };
+            // Consent exists with a stale stored handle, and there is no me-stats snapshot for C.
+            await t.ctx.viewVisibility.set({ user: { subject_id: c, username: 'old_goose', display_name: 'Old Goose' }, showReal: true });
+            const page = await t.get(`/people/${c}`);
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('@newgoose') && page.text.includes('/u/newgoose'), 'uses the verified-current handle for the canonical page');
+            assert.ok(!page.text.includes('old_goose') && !page.text.includes('/u/old_goose'), 'never reuses the stored stale handle');
+            assert.match(page.text, /<link rel="canonical" href="https:\/\/openvibe\.report\/u\/newgoose">/, 'canonical URL is the verified-current handle');
+            // A gone identity is refused even though the old subject is still named on a stored consent row.
+            delete active.c;
+            assert.strictEqual((await t.get(`/people/${c}`)).status, 404, 'an unverified or gone subject does not fall back to the stored handle');
+            assert.strictEqual((await t.get(`/people/${c}`)).headers.get('cache-control'), 'private, no-store');
+            active.c = { subject_id: c, current: 'newgoose', display_name: 'New Goose' };
+        });
     } finally {
         await t.close();
     }
