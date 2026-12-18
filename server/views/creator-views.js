@@ -159,6 +159,19 @@ function daily(doc) {
 <figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption></figure></section>`;
 }
 
+/** What kinds of things the views came from: each service+kind's share, its views and real watchers. */
+function byKind(doc) {
+    const rows = (doc.by_kind || []).filter((r) => r && r.kind && num(r.views) > 0);
+    if (!rows.length) return '';
+    const total = rows.reduce((n, r) => n + (num(r.views) || 0), 0);
+    const list = rows.slice(0, 12).map((r) => {
+        const share = total > 0 ? Math.round(((num(r.views) || 0) / total) * 1000) / 10 : 0;
+        const detail = [num(r.people) != null ? `${fmt(r.people)} people` : null, num(r.watched) != null ? `${fmt(r.watched)} watched` : null].filter(Boolean).join(' · ');
+        return `<li><span class="rp-vw-site">${esc(kindWord(r.kind))} <small>${esc(serviceWord(r.service))}</small></span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${detail ? ` · ${detail}` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
+    }).join('');
+    return `<section class="rp-vw-sec rp-vw-kinds" aria-labelledby="rp-vw-kind-h"><h2 id="rp-vw-kind-h">By kind</h2><p class="rp-fine">Your public views and real watchers, split by what kind of thing they came from.</p><ul class="rp-vw-sites">${list}</ul></section>`;
+}
+
 /** Where the views came from: each delivering site's share, its views and its people. */
 function bySite(doc) {
     const rows = (doc.by_site || []).filter((r) => r && (r.site || r.id) && num(r.views));
@@ -295,7 +308,7 @@ ${peopleSplit(doc)}
 ${truth(doc)}
 ${rates(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
-<div class="rp-vw-cols">${topItems(doc)}<div>${bySite(doc)}${crawlers(doc)}</div></div>`}
+<div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
@@ -329,4 +342,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates };
+module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind };

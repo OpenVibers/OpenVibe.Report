@@ -8,8 +8,8 @@
 const viewsNumbers = require('./views-numbers');
 
 const REF_SERVICE = /^[a-z][a-z0-9-]{1,39}$/;
-// Media #641 filters the pinned SDK 0.216.0 does not forward yet: views by hour and new vs returning people.
-const EXTRA_FILTERS = { by_hour: 1, people: 1 };
+// Media #641 filters the pinned SDK 0.216.0 does not forward yet: views by hour, by kind and new vs returning people.
+const EXTRA_FILTERS = { by_hour: 1, people: 1, by_kind: 1 };
 const REF_KIND = /^[a-z][a-z0-9_]{1,39}$/;
 
 /** Network role admin or owner reads every creator's numbers. */
@@ -46,6 +46,8 @@ async function meDoc(viewsData, subject, days) {
         hours: Array.isArray(current.hours) ? current.hours : [],
         // New vs returning people (Media, people): { total, new, returning } or { total, hidden: true } below 5.
         people: current.people && typeof current.people === 'object' ? current.people : null,
+        // Views and real watchers split by service and kind (Media by_kind): [{ service, kind, views, ...real }].
+        by_kind: Array.isArray(current.by_kind) ? current.by_kind : [],
     };
 }
 
