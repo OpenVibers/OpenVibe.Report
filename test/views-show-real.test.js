@@ -30,11 +30,12 @@ const PREV = { views: 400, impressions: 900, previews: 60, opens: 10, plays: 200
 const DAILY = [{ day: '2026-12-14', views: 100, watched: 20, bot_views: 4 }, { day: '2026-12-15', views: 150, watched: 30, bot_views: 6 }, { day: '2026-12-16', views: 250, watched: 50, bot_views: 8 }];
 
 function fakeViews() {
-    const state = { down: false };
+    const state = { down: false, beforeAggregate: null };
     const asked = [];
     return {
         state, asked,
         async aggregate(q, opts) {
+            if (state.beforeAggregate) { const hook = state.beforeAggregate; state.beforeAggregate = null; await hook(q); }
             const merged = { ...q, ...((opts && opts.extra) || {}) };
             asked.push({ ...merged, real: !!(opts && opts.real) });
             if (state.down) return null;
@@ -235,6 +236,28 @@ function fakeViews() {
             assert.ok(page.text.includes('id="rp-u-views"') && page.text.includes('<b>1 in 5</b>'), 'A\'s page carries A\'s analytics');
             assert.ok(!page.text.includes('<b>1 in 10</b>'), 'B\'s analytics never appear on A\'s page');
             resolveQueue = [];
+        });
+
+        await check('consent revoked while the views read is in flight is rechecked before sending', async () => {
+            // Doc branch (/u): a published stats page keeps its published sections but drops the revoked real numbers.
+            await t.ctx.viewVisibility.set({ user: { subject_id: MAKER, username: 'maker', display_name: 'Maker' }, showReal: true });
+            active.maker = { subject_id: MAKER, current: 'maker', display_name: 'Maker' };
+            viewsData.state.beforeAggregate = async () => {
+                await t.ctx.viewVisibility.set({ user: { subject_id: MAKER, username: 'maker', display_name: 'Maker' }, showReal: false });
+            };
+            const pub = await t.get('/u/maker');
+            assert.strictEqual(pub.status, 200);
+            assert.ok(pub.text.includes('id="rp-u-sites"'), 'published stats still render');
+            assert.ok(!pub.text.includes('id="rp-u-views"') && !pub.text.includes('<b>1 in 5</b>'), 'revoked view numbers are not sent');
+            // No me-stats snapshot/fallback: a page that existed only for consent becomes a 404 when revoked mid-read.
+            await t.ctx.viewVisibility.set({ user: { subject_id: OTHER, username: 'maker', display_name: 'New Maker' }, showReal: true });
+            active.maker = { subject_id: OTHER, current: 'maker', display_name: 'New Maker' };
+            viewsData.state.beforeAggregate = async () => {
+                await t.ctx.viewVisibility.set({ user: { subject_id: OTHER, username: 'maker', display_name: 'New Maker' }, showReal: false });
+            };
+            const gone = await t.get('/u/maker');
+            assert.strictEqual(gone.status, 404, 'a consent-only page revoked mid-read is not rendered');
+            assert.ok(!gone.text.includes('rp-u-views') && !gone.text.includes('<b>1 in 5</b>'));
         });
     } finally {
         await t.close();

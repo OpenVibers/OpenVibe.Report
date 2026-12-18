@@ -433,11 +433,20 @@ function createPageRoutes(ctx) {
             if (!shared) return notFound(req, res);
             const person = { username: identity.current, display_name: identity.display_name || identity.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
             const viewsHtml = await publicViewsHtml(subject, identity.current);
+            // The slow views read must not outlive consent: recheck the subject-bound switch right before sending.
+            if (!await sharedVisibilityForSubject(subject)) return notFound(req, res);
             return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
         }
         const published = ctx.meStats.anyPublished(doc.published);
         if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
-        const viewsHtml = shared ? await publicViewsHtml(subject, doc.person.username || identity.current) : '';
+        let viewsHtml = '';
+        if (shared) {
+            viewsHtml = await publicViewsHtml(subject, doc.person.username || identity.current);
+            if (!await sharedVisibilityForSubject(subject)) {
+                if (!published) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+                viewsHtml = '';
+            }
+        }
         return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
     });
 
@@ -459,7 +468,15 @@ function createPageRoutes(ctx) {
             const shared = await sharedVisibilityForSubject(subject);
             const published = ctx.meStats.anyPublished(doc.published);
             if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
-            const viewsHtml = shared ? await publicViewsHtml(subject, resolved.current || current) : '';
+            let viewsHtml = '';
+            if (shared) {
+                viewsHtml = await publicViewsHtml(subject, resolved.current || current);
+                // Recheck consent immediately before sending: revocation during the views read must hide the numbers.
+                if (!await sharedVisibilityForSubject(subject)) {
+                    if (!published) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
+                    viewsHtml = '';
+                }
+            }
             return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
         }
         // No me-stats snapshot: the same resolved subject decides consent and the creator's view numbers.
@@ -469,6 +486,7 @@ function createPageRoutes(ctx) {
         const shared = await sharedVisibilityForSubject(subject);
         if (!shared) return notFound(req, res);
         const viewsHtml = await publicViewsHtml(subject, resolved.current);
+        if (!await sharedVisibilityForSubject(subject)) return notFound(req, res);
         const person = { username: resolved.current, display_name: resolved.display_name || resolved.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
         return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
     });
