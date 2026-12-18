@@ -68,8 +68,9 @@ ${tile('Watch time', esc(watchTime(t.watch_seconds)), '', c.watch_seconds, num(t
 function truth(doc) {
     const t = doc.totals || {};
     const views = num(t.views) || 0;
-    if (views <= 0) return '';
-    const watched = Math.min(views, num(t.watched) || 0);
+    const watchedCount = num(t.watched);
+    if (views <= 0 || watchedCount == null) return '';
+    const watched = Math.min(views, watchedCount);
     const bots = Math.min(views - watched, num(t.bot_views) || 0);
     const glance = Math.max(0, views - watched - bots);
     const pc = (x) => Math.round((x / views) * 1000) / 10;
@@ -86,6 +87,35 @@ function truth(doc) {
 </ul>
 <p class="rp-fine">Public views count every time your thing was put in front of someone: half a card on screen for a second, a hover preview, an open, a play, a crawler. Watched counts only when a person stayed, a few per address a day. Only you and admins see this side.</p>
 </section>`;
+}
+
+/**
+ * The two rates that turn the totals into a story: real views per impression (Media's click_through — not literal
+ * clicks on a link) and completion (people who watched to the end). Media sends both as 0–1 fractions; derive the
+ * same fractions from its own totals when an older answer lacks them. A withheld count is never shown as 0.
+ */
+function rates(doc) {
+    const t = doc.totals || {};
+    const impressions = num(t.impressions);
+    const watched = num(t.watched);
+    const people = num(t.people);
+    const completed = num(t.completed);
+    let click = num(t.click_through);
+    if (click == null && impressions != null && impressions > 0 && watched != null) click = watched / impressions;
+    let completion = num(t.completion);
+    if (completion == null && people != null && people > 0 && completed != null) completion = completed / people;
+    const pct = (x) => Math.round(Math.max(0, Math.min(1, x)) * 1000) / 10;
+    const rows = [];
+    if (click != null && impressions != null && impressions > 0) {
+        const counts = watched != null ? `${exact(watched)} watched, ${exact(impressions)} impressions` : `${exact(impressions)} impressions (watched count not provided)`;
+        rows.push(`<li><b>Watched per impression</b> ${esc(pct(click))}% — ratio of aggregate counts (watched ÷ impressions; Media calls this click-through), not watches attributed to impressions <small>(${counts})</small></li>`);
+    }
+    if (completion != null && people != null && people > 0) {
+        const counts = completed != null ? `${exact(completed)} of ${exact(people)} people` : `${exact(people)} people (completed count not provided)`;
+        rows.push(`<li><b>Completion</b> ${esc(pct(completion))}% of people watched to the end <small>(${counts})</small></li>`);
+    }
+    if (!rows.length) return '';
+    return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Watched per impression and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
 }
 
 const STAGE_WORDS = {
@@ -263,6 +293,7 @@ ${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this
 ${last48(doc)}
 ${peopleSplit(doc)}
 ${truth(doc)}
+${rates(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${bySite(doc)}${crawlers(doc)}</div></div>`}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
@@ -279,6 +310,7 @@ ${last48(doc)}
 ${peopleSplit(doc)}
 ${curve(retention)}
 ${truth(doc)}
+${rates(doc)}
 <div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
 <div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true })}</div>
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
@@ -297,4 +329,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord };
+module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates };
