@@ -399,10 +399,11 @@ function createPageRoutes(ctx) {
         if (!subject) return send(req, res, creatorViews.viewsSignedOut('/views'), 200, 'private, no-store');
         const days = viewsDocs.viewDays(req.query.days) || 30;
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days).catch(() => null) : null;
-        if (!doc) return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
         const showReal = ctx.viewVisibility ? await ctx.viewVisibility.settingForOwner(user).catch(() => false) : false;
         const error = typeof req.query.error === 'string' ? req.query.error.slice(0, 200) : '';
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare: Boolean(ctx.viewVisibility && ctx.viewVisibility.available) }), 200, 'private, no-store');
+        const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
+        // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare }), doc ? 200 : 503, 'private, no-store');
     });
 
     r.get('/views/i', async (req, res) => {

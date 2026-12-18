@@ -335,13 +335,16 @@ ${crawlers(doc)}
 function viewsPage({ user, doc, days = 30, showReal = false, canShare = false, error = '' } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
     const username = String((user && user.username) || '');
-    const t = doc.totals || {};
-    const empty = !(num(t.views) > 0);
-    const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p><h1>Who really watched, ${esc(name)}</h1>
+    // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
+    const unavailable = !doc || !doc.totals;
+    const t = (doc && doc.totals) || {};
+    const empty = !unavailable && !(num(t.views) > 0);
+    const windowText = doc && doc.from ? ` · ${esc(doc.from || '')} to ${esc(doc.to || '')}` : '';
+    const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views${windowText}</p><h1>Who really watched, ${esc(name)}</h1>
 <p class="rp-lede">Everything you post has two numbers: the public views everyone sees, and the people who actually watched, which only you see.</p>${tabs('/views', days)}</div></header>
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
-${empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
+${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
 ${last48(doc)}
 ${peopleSplit(doc)}
 ${truth(doc)}

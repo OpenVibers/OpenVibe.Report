@@ -238,6 +238,24 @@ function fakeViews() {
             resolveQueue = [];
         });
 
+        await check('Media down still shows the switch and saves a revocation during the outage', async () => {
+            await t.ctx.viewVisibility.set({ user: { subject_id: MAKER, username: 'makerdev', display_name: 'Maker Dev' }, showReal: true });
+            viewsData.state.down = true;
+            const page = await t.get('/views?days=7', as(maker));
+            assert.strictEqual(page.status, 503, 'the view numbers are still reported unavailable');
+            assert.ok(page.text.includes('id="rp-show-real"') && page.text.includes('action="/views/show-real"'), 'the opt-out switch stays available during a Media outage');
+            assert.ok(/name="show_real" value="true" checked/.test(page.text), 'the switch reflects the saved consent');
+            assert.ok(!page.text.includes('Nothing of yours was counted'), 'never invents an empty count during the outage');
+            const off = await t.get('/views/show-real', form(maker, 'days=7&show_real=false'));
+            assert.strictEqual(off.status, 303);
+            assert.strictEqual(off.headers.get('location'), '/views?days=7', 'revocation saves without a Media error');
+            assert.strictEqual(await t.ctx.viewVisibility.settingForOwner({ subject_id: MAKER }), false, 'consent was revoked during the outage');
+            const after = await t.get('/views?days=7', as(maker));
+            assert.strictEqual(after.status, 503);
+            assert.ok(!/name="show_real" value="true" checked/.test(after.text), 'the switch reads back off after the outage save');
+            viewsData.state.down = false;
+        });
+
         await check('consent revoked while the views read is in flight is rechecked before sending', async () => {
             // Doc branch (/u): a published stats page keeps its published sections but drops the revoked real numbers.
             await t.ctx.viewVisibility.set({ user: { subject_id: MAKER, username: 'maker', display_name: 'Maker' }, showReal: true });
