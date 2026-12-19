@@ -854,6 +854,18 @@ function recap({ recap: d } = {}) {
     const takes = (r.takes || []).filter((t) => t && t.title).sort((a, b) => (n(a.sec) ?? 1e9) - (n(b.sec) ?? 1e9)).slice(0, 8);
     const at = (sec) => (vod && (vod.id || vod.watch_id) && n(sec) != null ? videoHref(vod.id, sec, vod.watch_id) : null);
     const watching = vod ? videoHref(vod.id, null, vod.watch_id) : null;
+    const health = r.health && r.health.interruptions && typeof r.health.interruptions === 'object' ? r.health.interruptions : null;
+    const causes = health && health.causes && typeof health.causes === 'object'
+        ? Object.entries(health.causes).filter(([, value]) => (n(value) || 0) > 0) : [];
+    const gapSec = (value) => {
+        const x = Number(value);
+        if (!Number.isFinite(x)) return null;
+        const secs = Math.round(x * 10) / 10;
+        return secs >= 60 ? `${Math.floor(secs / 60)} min ${Math.round(secs % 60)} s` : `${secs} s`;
+    };
+    const healthHTML = health ? `<section aria-labelledby="rp-hl-h"><h2 id="rp-hl-h">Stream health</h2>${(n(health.count) || 0) > 0
+        ? `<div class="rp-tiles">${tile('Interruptions', exact(health.count))}${tile('Total interrupted', gapSec(health.total_s) ? esc(gapSec(health.total_s)) : null)}${tile('Longest interruption', gapSec(health.longest_s) ? esc(gapSec(health.longest_s)) : null)}</div>${causes.length ? `<p class="rp-meta">Causes: ${causes.map(([key, value]) => `${esc(String(key))} × ${exact(value)}`).join(', ')}</p>` : ''}`
+        : '<p class="rp-fine">No interruptions between parts.</p>'}</section>` : '';
     const body = `<header class="rp-page-h rp-recap-h"><p class="rp-kicker">After-show report</p><h1>${esc(w.headline || s.title || 'Stream')}</h1>
 <p class="rp-meta">${kit.mark({ name: who(u), src: u.avatar_url, size: 28 })} <a href="https://openvibe.live/@${encodeURIComponent(u.username || '')}"${nameAttr(u)}>@${esc(u.username || '')}</a>${s.title && w.headline ? ` · ${esc(s.title)}` : ''}${s.started_at ? ` · ${whenTag(s.started_at)}` : ''}${n(s.duration_seconds) ? ` · ${esc(mins(s.duration_seconds))}` : ''}</p>
 ${w.summary ? `<p class="rp-summary">${esc(w.summary)}</p><p class="rp-meta">${AI}</p>` : ''}</header>
@@ -865,6 +877,7 @@ ${tile('New followers', n(love.follows) ? exact(love.follows) : null, n(love.fol
 ${tile('Tips', n(love.tips) ? exact(love.tips) : null)}
 ${tile('Length', n(s.duration_seconds) ? esc(mins(s.duration_seconds)) : null)}
 </section>
+${healthHTML}
 ${curve(v.curve) ? `<section aria-labelledby="rp-cv-h"><h2 id="rp-cv-h">Minute by minute</h2>${curve(v.curve)}</section>` : ''}
 ${takes.length ? `<section aria-labelledby="rp-rt-h"><h2 id="rp-rt-h">The moments</h2><ol class="rp-moments">${takes.map((t) => `<li>${at(t.sec) ? `<a class="rp-at" href="${esc(at(t.sec))}">${kit.icon('play')}<span>${esc(mins(t.sec) || '0 min')}</span></a>` : ''}<span><b>${esc(t.title)}</b>${t.topic ? `<a class="rp-kind" href="/rundown/t/${encodeURIComponent(t.slug || '')}">${esc(t.topic)}</a>` : ''}</span></li>`).join('')}</ol><p class="rp-meta">${AI}</p></section>` : ''}
 ${(c.top || []).length ? `<section aria-labelledby="rp-ch-h"><h2 id="rp-ch-h">Most active in chat</h2><ul class="rp-chips">${c.top.slice(0, 8).map((x) => `<li><span><span${nameAttr(x)}>${esc(x.display_name || x.username)}</span> <b>${exact(x.n)}</b></span></li>`).join('')}</ul></section>` : ''}
