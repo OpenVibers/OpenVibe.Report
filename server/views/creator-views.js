@@ -125,6 +125,26 @@ function rates(doc) {
     return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Watched per impression and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
 }
 
+/**
+ * Public views vs real watchers: two independent Media totals shown together with their comparison ratio.
+ * Qualifying watches can land in a different window or day from a public view, so this is never a conversion rate:
+ * 0 public views with watches is a real state (not hidden), and more watches than views is not clamped to 100 %.
+ */
+function publicVsReal(doc) {
+    const t = doc.totals || {};
+    const views = num(t.views);
+    const watched = num(t.watched);
+    if (views == null || watched == null) return '';
+    const ratioText = views === 0 && watched === 0 ? 'No public views or qualifying watches yet'
+        : views === 0 ? 'No public views yet'
+        : watched === 0 ? 'No qualifying watches yet'
+        : `${views >= 100 * watched ? Math.round(views / watched).toLocaleString('en-US') : Math.round((views / watched) * 100) / 100} public views per watch`;
+    const detail = `${exact(views)} public views; ${exact(watched)} watched`;
+    return `<section class="rp-vw-sec rp-vw-inflation" aria-labelledby="rp-vw-inflation-h"><h2 id="rp-vw-inflation-h">Public views vs real watchers</h2>
+<p class="rp-vw-people-line"><b>${esc(ratioText)}</b> <small>(${esc(detail)})</small></p>
+<p class="rp-fine">A ratio comparison, not a conversion rate: public views and qualifying watches are independent Media totals for this window and can overlap across days.</p></section>`;
+}
+
 // Both independently reported counts share one scale, including their current UTC pace.
 function daily(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
@@ -325,6 +345,7 @@ function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 
     const body = `${head}
 ${headline(doc)}
 ${peopleSplit(doc)}
+${publicVsReal(doc)}
 ${activity(doc, { shared: true })}
 ${rates(doc)}
 ${daily(doc, chartNow)}
@@ -349,6 +370,7 @@ ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
+${publicVsReal(doc)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
@@ -364,6 +386,7 @@ function viewsItemPage({ chartNow = Date.now(), user, doc, days = 30, retention 
 ${headline(doc, true)}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
+${publicVsReal(doc)}
 ${curve(retention)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
@@ -384,4 +407,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, showRealPanel, publicViewsSection };
+module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, publicVsReal, showRealPanel, publicViewsSection };

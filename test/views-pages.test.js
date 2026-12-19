@@ -120,6 +120,10 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
             assert.ok(html.includes('Which crawlers looked') && html.includes('<span class="rp-vw-bot">GPTBot</span><span class="rp-vw-bn">4 looks</span>'), 'each crawler by name');
             assert.ok(html.includes('18 looks from the crawlers listed below'), 'and the listed subtotal');
             assert.ok(!html.includes('rp-vw-botspark'), 'the creator page keeps its crawler list without the item page sparkline');
+            assert.ok(html.includes('<h2 id="rp-vw-inflation-h">Public views vs real watchers</h2>'));
+            assert.ok(html.includes('<b>5 public views per watch</b> <small>(500 public views; 100 watched)</small>'), 'the comparison shows both Media totals and their ratio');
+            assert.ok(html.includes('A ratio comparison, not a conversion rate'), 'the ratio is labelled as a comparison, not a conversion');
+            assert.ok(!html.includes('became a watch') && !html.includes('% of public views'), 'never a conversion percentage');
         });
 
         await check('a late watch never displaces a crawler or disappears on a day with no public views', async () => {
@@ -194,6 +198,7 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
             assert.ok(noWatched.text.includes('<b>Watched per impression</b> 10%') && noWatched.text.includes('1,000 impressions (watched count not provided)'), 'a withheld watched count is not shown as 0');
             assert.ok(!/\b0 watched\b/.test(noWatched.text) && !noWatched.text.includes('<b>0</b> watched') && !noWatched.text.includes('No one has stayed'), 'no invented 0 watched');
             assert.ok(!noWatched.text.includes('public views was someone who really watched'), 'the split is omitted when the watched count is withheld');
+            assert.ok(!noWatched.text.includes('Public views vs real watchers') && !noWatched.text.includes('public views per watch'), 'no inflation ratio with a withheld watched count');
             viewsData.state.noWatched = false; viewsData.state.noCompleted = true;
             const noCompleted = await t.get('/views?days=7', as(creator));
             assert.ok(noCompleted.text.includes('<b>Completion</b> 12.5% of people watched to the end <small>(80 people (completed count not provided))</small>'), 'a withheld completed count is not shown as 0');
@@ -202,10 +207,36 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
             const zeroWatched = await t.get('/views?days=7', as(creator));
             assert.ok(zeroWatched.text.includes('<b>Watched per impression</b> 0%') && zeroWatched.text.includes('<small>(0 watched, 1,000 impressions)</small>'), 'a real zero watched count is preserved');
             assert.ok(zeroWatched.text.includes('<b>Watched</b><span class="rp-vw-step-n">0</span>'), 'a real zero is shown independently');
+            assert.ok(zeroWatched.text.includes('<b>No qualifying watches yet</b> <small>(500 public views; 0 watched)</small>'), 'a real zero knows no watches qualify, never a fabricated ratio');
             viewsData.state.zeroWatched = false; viewsData.state.zeroCompleted = true;
             const zeroCompleted = await t.get('/views?days=7', as(creator));
             assert.ok(zeroCompleted.text.includes('<b>Completion</b> 0% of people watched to the end <small>(0 of 80 people)</small>'), 'a real zero completed count is preserved');
             viewsData.state.zeroCompleted = false;
+        });
+
+        await check('public views and qualifying watches stay independent: both totals show, 0 views with watches is not hidden', async () => {
+            const few = { views: 2, watched: 7, people: 7 };
+            const app2 = await boot({ sso, viewsData: fakeViews({ totals: few }), now });
+            try {
+                for (const path of ['/views', '/views/i?service=live&kind=clip&id=12']) {
+                    const { text, status } = await app2.get(path, as(creator));
+                    assert.strictEqual(status, 200);
+                    assert.ok(text.includes('Public views vs real watchers'), 'the comparison section is present');
+                    assert.ok(text.includes('<b>0.29 public views per watch</b> <small>(2 public views; 7 watched)</small>'), 'more watches than views shows both totals and an unclamped comparison ratio');
+                    const section = text.match(/<section class="rp-vw-sec rp-vw-inflation"[\s\S]*?<\/section>/)?.[0] || '';
+                    assert.ok(section && !/100%|became a watch|% of public views/.test(section), 'never a clamped conversion percentage');
+                }
+            } finally { await app2.close(); }
+            const none = { views: 0, watched: 7, people: 7 };
+            const app0 = await boot({ sso, viewsData: fakeViews({ totals: none }), now });
+            try {
+                for (const path of ['/views', '/views/i?service=live&kind=clip&id=12']) {
+                    const { text, status } = await app0.get(path, as(creator));
+                    assert.strictEqual(status, 200);
+                    assert.ok(text.includes('<b>No public views yet</b> <small>(0 public views; 7 watched)</small>'), '0 views with qualifying watches stays visible with both totals');
+                    assert.ok(text.includes('A ratio comparison, not a conversion rate'), 'the independent-counts explanation is present');
+                }
+            } finally { await app0.close(); }
         });
 
         await check('by kind: views and real watchers split by service and kind, omitted when none', async () => {
@@ -237,6 +268,7 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
             assert.ok(r.text.includes('<b>25%</b> reached the last stretch.'));
             assert.ok(r.text.includes('Last 48 hours') && r.text.includes('class="rp-vw-hbars"'), 'the last 48 hours section is on the item page too');
             assert.ok(r.text.includes('80 people: 50 new, 30 came back within 30 days'), 'the people line is on the item page too');
+            assert.ok(r.text.includes('Public views vs real watchers') && r.text.includes('5 public views per watch'), 'the inflation ratio is on the item page too');
             assert.ok(viewsData.asked.some((q) => q.scope === 'item' && q.id === '12' && q.by_hour === 1 && q.people === 1), 'by_hour and people were asked for the item');
             assert.ok(r.text.includes('class="rp-vw-botrow"') && r.text.includes('class="rp-vw-botspark"'), 'the item page has a Bots sparkline by day beside the crawler names');
             assert.ok(r.text.includes('<b>Bots</b>') && r.text.includes('18 looks by day'), 'and says how many crawler looks in the window');
