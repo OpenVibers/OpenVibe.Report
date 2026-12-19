@@ -85,8 +85,9 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
 (async () => {
     const sso = createSsoClient({ site: 'report', baseUrl: 'https://openvibe.report', clientId: 'report', clientSecret: 'x', networkUrl: 'https://openvibe.network', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) });
     const viewsData = fakeViews();
-    const t = await boot({ sso, viewsData });
-    const down = await boot({ sso, viewsData: fakeViews({ down: true }) });
+    const now = () => Date.parse('2026-12-17T12:00:00Z');
+    const t = await boot({ sso, viewsData, now });
+    const down = await boot({ sso, viewsData: fakeViews({ down: true }), now });
     const as = (tok) => ({ headers: { cookie: `ov_token=${tok}` } });
     try {
         await check('signed out: what it is and a sign-in back to /views; nothing is read', async () => {
@@ -124,7 +125,7 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
         await check('a late watch never displaces a crawler or disappears on a day with no public views', async () => {
             const totals = { views: 1, watched: 1, bot_views: 1, people: 1 };
             const daily = [{ day: '2026-12-15', views: 1, watched: 0 }, { day: '2026-12-16', views: 0, watched: 1 }];
-            const app = await boot({ sso, viewsData: fakeViews({ totals, daily }) });
+            const app = await boot({ sso, viewsData: fakeViews({ totals, daily }), now });
             try {
                 for (const path of ['/views', '/views/i?service=live&kind=clip&id=12']) {
                     const { text, status } = await app.get(path, as(creator));
@@ -134,6 +135,19 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
                     }
                     assert.strictEqual((text.match(/class="rp-vw-d-real"/g) || []).length, 1);
                     assert.doesNotMatch(text, /of the step before|seen without staying|% watched|1 in 1/);
+                }
+                // The same independent bars survive the current-day chart refresh from main.
+                daily.push({ day: '2026-12-17', views: 1, watched: 3 });
+                for (const path of ['/views', '/views/i?service=live&kind=clip&id=12']) {
+                    const { text, status } = await app.get(path, as(creator));
+                    assert.strictEqual(status, 200);
+                    const today = text.match(/<g data-date="2026-12-17">([\s\S]*?)<\/g>/)?.[1];
+                    assert.ok(today, 'the current UTC day has an on-pace group');
+                    assert.match(today, /1 views, 3 watched so far; on pace for 2 views, 6 watched/);
+                    const bars = [...today.matchAll(/<rect class="rp-vw-d-(all|real) rp-chart-pace" stroke-dasharray="4 3"[^>]* x="([^"]+)"[^>]* height="([^"]+)"/g)];
+                    assert.deepStrictEqual(bars.map((m) => [m[1], Number(m[3])]), [['all', 48], ['real', 144]], 'unclipped projections use the same scale');
+                    assert.notStrictEqual(bars[0][2], bars[1][2], 'public and watched bars are adjacent, not stacked');
+                    assert.match(text, /Dashed: current UTC day at its pace/);
                 }
                 totals.views = 0;
                 totals.bot_views = 0;

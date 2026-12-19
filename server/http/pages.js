@@ -35,6 +35,13 @@ const sharing = require('../sharing');
 const datasetsLib = require('../datasets');
 
 const CACHE = 'public, max-age=120';
+// Do not cache a chart past the start or first quarter of its UTC hour. This also
+// covers the day start and 06:00 cutoff; the normal HTML TTL otherwise stays two minutes.
+function chartCache(now) {
+    const elapsed = now % 3600000;
+    const changedIn = (elapsed < 900000 ? 900000 : 3600000) - elapsed;
+    return `public, max-age=${Math.max(0, Math.min(120, Math.floor(changedIn / 1000)))}`;
+}
 /** Where the AI model comparison lives since 2026-11-13. */
 const COMPARE = 'https://openvibe.compare';
 
@@ -45,7 +52,8 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
     async function home() {
         const [stats, rundown, topics] = await Promise.all([numbers(7), live.rundown(), live.topics()]);
         // Each part of the home stands alone: a source that does not answer leaves its part out, not the page.
-        return { html: views.home({ stats, rundown, topics }) };
+        const chartTime = now();
+        return { chartTime, html: views.home({ stats, rundown, topics, chartNow: chartTime }) };
     }
 
     async function stats(days) {
@@ -60,7 +68,8 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         ]).then(([totalsAns, dailyAns]) => totalsAns || dailyAns
             ? { totals: (totalsAns && totalsAns.totals) || {}, people: totalsAns ? totalsAns.people || null : null, daily: (dailyAns && dailyAns.rows) || [] }
             : null).catch(() => null) : null;
-        return data ? { html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay }) } : null;
+        const chartTime = now();
+        return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay, chartNow: chartTime }) } : null;
     }
 
     async function state() {
@@ -95,7 +104,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
     // Who visits OpenVibe, for its twin (11-28: llms.txt listed /traffic.md and agents got a 404).
     async function trafficPage(days) {
         const data = store ? await traffic.summary(store, { days }).catch(() => null) : null;
-        return { html: trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
+        return { html: trafficViews.overview({ data, days, chartNow: now(), now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
     return { home, stats, state, datasets, developers, design, rundown, traffic: trafficPage };
@@ -122,6 +131,7 @@ function rssFeed({ runs, overview, base }) {
 }
 
 function createPageRoutes(ctx) {
+    const chartNow = ctx.now || Date.now;
     const { live, bench, sessionReports, viewsData } = ctx;
     const r = express.Router();
     const publicPages = ctx.publicPages || createPublicPages(ctx);
@@ -158,7 +168,7 @@ function createPageRoutes(ctx) {
     };
     const publicViewsHtml = async (subject, username) => {
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30).catch(() => null) : null;
-        return creatorViews.publicViewsSection(doc, { username });
+        return creatorViews.publicViewsSection(doc, { username, chartNow: chartNow() });
     };
     // Open data downloads: the daily numbers as JSON and CSV under CC BY 4.0. Nothing private or per-person is in them.
     r.get('/datasets/network-daily.json', async (req, res) => {
@@ -212,7 +222,10 @@ function createPageRoutes(ctx) {
         return send(req, res, views.notFound(), 404, res.get('Cache-Control') || CACHE);
     }
 
-    r.get('/', async (req, res) => send(req, res, (await publicPages.home()).html));
+    r.get('/', async (req, res) => {
+        const page = await publicPages.home();
+        return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
+    });
 
     r.get('/developers', (req, res) => send(req, res, publicPages.developers().html));
 
@@ -236,7 +249,8 @@ function createPageRoutes(ctx) {
         const days = traffic.normaliseDays(req.query.days);
         const data = ctx.store ? await traffic.summary(ctx.store, { days }).catch(() => null) : null;
         const ai = ctx.store ? await traffic.aiTraffic(ctx.store, { days: 30 }).catch(() => null) : null;
-        return send(req, res, trafficViews.overview({ data, days, now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse(), ai }));
+        const chartTime = chartNow();
+        return send(req, res, trafficViews.overview({ data, days, chartNow: chartTime, now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse(), ai }), 200, chartCache(chartTime));
     });
     r.get('/traffic/sites/:host', async (req, res) => {
         const host = String(req.params.host || '').toLowerCase();
@@ -244,14 +258,16 @@ function createPageRoutes(ctx) {
         const days = traffic.normaliseDays(req.query.days);
         const data = ctx.store ? await traffic.site(ctx.store, host, { days }).catch(() => null) : null;
         if (!data) return notFound(req, res);
-        return send(req, res, trafficViews.siteView({ data, days }));
+        const chartTime = chartNow();
+        return send(req, res, trafficViews.siteView({ data, days, chartNow: chartTime }), 200, chartCache(chartTime));
     });
     r.get('/traffic/bots/:agent', async (req, res) => {
         const agent = String(req.params.agent || '').slice(0, 80);
         const days = traffic.normaliseDays(req.query.days);
         const data = ctx.store && agent ? await traffic.bot(ctx.store, agent, { days }).catch(() => null) : null;
         if (!data) return notFound(req, res);
-        return send(req, res, trafficViews.botView({ data, days }));
+        const chartTime = chartNow();
+        return send(req, res, trafficViews.botView({ data, days, chartNow: chartTime }), 200, chartCache(chartTime));
     });
 
     r.get('/state', async (req, res) => {
@@ -263,7 +279,7 @@ function createPageRoutes(ctx) {
     r.get('/stats', async (req, res) => {
         const page = await publicPages.stats(normaliseDays(req.query.days));
         if (!page) return notFound(req, res);
-        return send(req, res, page.html);
+        return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
     });
 
     r.get('/datasets', async (req, res) => {
@@ -291,7 +307,7 @@ function createPageRoutes(ctx) {
         if (!ctx.aiExchange) return contracts.http.sendProblem(res, 503, 'report.no_database', { detail: 'Report has no database in this process.', ctx: req.ov });
         try {
             const body = await ctx.aiExchange.analytics({ from: req.query.from || null, to: req.query.to || null });
-            return send(req, res, views.aiExchange(body), 200, 'private, no-store');
+            return send(req, res, views.aiExchange({ ...body, chartNow: chartNow() }), 200, 'private, no-store');
         } catch (err) {
             if (err instanceof RangeError) return contracts.http.sendProblem(res, 422, 'ai.invalid', { detail: err.message, ctx: req.ov });
             ctx.log.error('[OpenVibe.Report] the AI Exchange page failed:', err && err.message ? String(err.message).slice(0, 200) : err);
@@ -384,7 +400,7 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         try {
             const doc = await ctx.meStats.compute({ user, token: req.token, days });
-            return send(req, res, views.me({ user, doc, days }), 200, 'private, no-store');
+            return send(req, res, views.me({ user, doc, days, chartNow: chartNow() }), 200, 'private, no-store');
         } catch (err) {
             ctx.log.error('[OpenVibe.Report] the /me page failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return send(req, res, views.meError({ user }), 500, 'private, no-store');
@@ -403,7 +419,7 @@ function createPageRoutes(ctx) {
         const error = typeof req.query.error === 'string' ? req.query.error.slice(0, 200) : '';
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare }), doc ? 200 : 503, 'private, no-store');
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
     });
 
     r.get('/views/i', async (req, res) => {
@@ -418,7 +434,7 @@ function createPageRoutes(ctx) {
         if (out.status === 'not_found' || out.status === 'denied') return send(req, res, creatorViews.viewsProblem({ title: 'Nothing to show', text: 'Nothing of yours was counted under this item in this window.' }), 404, 'private, no-store');
         if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
-        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention }), 200, 'private, no-store');
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/people/:subject', async (req, res) => {
@@ -436,7 +452,7 @@ function createPageRoutes(ctx) {
             const viewsHtml = await publicViewsHtml(subject, identity.current);
             // The slow views read must not outlive consent: recheck the subject-bound switch right before sending.
             if (!await sharedVisibilityForSubject(subject)) return notFound(req, res);
-            return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
+            return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
         }
         const published = ctx.meStats.anyPublished(doc.published);
         if (!published && !shared) return send(req, res, views.publicStatsPrivate({ doc }), 200, 'private, no-store');
@@ -448,7 +464,7 @@ function createPageRoutes(ctx) {
                 viewsHtml = '';
             }
         }
-        return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
+        return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/u/:username', async (req, res) => {
@@ -478,7 +494,7 @@ function createPageRoutes(ctx) {
                     viewsHtml = '';
                 }
             }
-            return send(req, res, views.publicStats({ doc, viewsHtml }), 200, 'private, no-store');
+            return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
         }
         // No me-stats snapshot: the same resolved subject decides consent and the creator's view numbers.
         if (resolved.current.toLowerCase() !== username.toLowerCase()) {
@@ -489,7 +505,7 @@ function createPageRoutes(ctx) {
         const viewsHtml = await publicViewsHtml(subject, resolved.current);
         if (!await sharedVisibilityForSubject(subject)) return notFound(req, res);
         const person = { username: resolved.current, display_name: resolved.display_name || resolved.current, ...(shared.avatar_url ? { avatar_url: shared.avatar_url } : {}) };
-        return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml }), 200, 'private, no-store');
+        return send(req, res, views.publicStats({ doc: { person, sections: {}, published: {} }, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     // A person's own numbers (plan L41 R1). Signed out: what it is and a sign-in. Signed in: their channel's streams and
@@ -511,7 +527,7 @@ function createPageRoutes(ctx) {
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, reports: withAudience, defaultAudience }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {
