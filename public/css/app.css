@@ -643,3 +643,14 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-prompt-link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--room-accent) 45%, var(--border, #1f2d47)); color: var(--room-strong) !important; font-weight: 700; text-decoration: none; }
 .rp-prompt-link:hover, .rp-prompt-link:focus-visible { background: color-mix(in srgb, var(--room-accent) 12%, transparent); }
 .rp-prompt-note { flex-basis: 100%; color: var(--text-muted, #7386a3); font-size: .78rem; line-height: 1.45; }
+
+/* Current UTC buckets are not completed values; projected bars are outlines and sparklines stay dashed. */
+.rp-bars .rp-chart-pace,
+.rp-vw-days .rp-chart-pace { fill: none; stroke: var(--room-accent); stroke-width: 2; opacity: 1; }
+.rp-vw-days .rp-vw-d-all.rp-chart-pace { opacity: .6; }
+.rp-spark-pace circle { fill: var(--bg-card, #0f1729); stroke: var(--room-accent); stroke-width: 1.6; }
+.rp-spark-dot { fill: var(--room-accent); }
+.tf-chart .rp-chart-pace { stroke: var(--text-primary, #e6edf7); stroke-width: 1.25; opacity: .82; }
+.rp-vw-h-slot { flex: 1 1 0; min-width: 0; }
+.rp-vw-h.rp-chart-pace { min-height: 2px; border: 1px dashed var(--room-accent); background: transparent; }
+.rp-pace-note { margin: 8px 0 0; font-size: .78rem; color: var(--text-secondary, #96a7c2); }

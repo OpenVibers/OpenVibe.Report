@@ -293,39 +293,64 @@ document.addEventListener('DOMContentLoaded', function () { try { if (window.Ope
 }
 
 // ── Charts: server-drawn SVG, crisp at any size, each with its numbers for screen readers ──
-/** Reserve a bar slot for every calendar day between the first and last point, zeros included (UI note #2006:
- * six bars claimed Dec 9, 10, 11, 13, 15, 16 while Dec 12 and 14 vanished). */
-function fillDays(points) {
-    return points.slice().sort((a, b) => String(a.day).localeCompare(String(b.day)));
-}
-
-function bars(points, label, { h = 140 } = {}) {
-    const pts = fillDays((points || []).filter((p) => p && n(p.n) != null).map((p) => ({ day: p.day, n: Number(p.n) || 0 })));
+const chartPace = require('./chart-pace');
+function bars(points, label, { h = 140, pace = null } = {}) {
+    const pts = (points || []).filter((p) => p && n(p.n) != null).map((p) => ({
+        key: p.day, n: Number(p.n), time: chartPace.bucketStart(p.day, 'day'),
+        b: pace ? chartPace.bucket(p.day, pace) : { state: 'complete', factor: 1 },
+    })).filter((p) => Number.isFinite(p.time)).sort((a, b) => a.time - b.time);
     if (pts.length < 2) return '';
-    const max = Math.max(1, ...pts.map((p) => Number(p.n)));
-    const times = pts.map((p) => Date.parse(`${p.day}T00:00:00Z`));
-    const t0 = Math.min(...times), t1 = Math.max(...times);
+    const max = Math.max(1, ...pts.filter((p) => chartPace.visible(p.b)).map((p) => chartPace.plotted(p.n, p.b)));
+    const t0 = pts[0].time, t1 = pts[pts.length - 1].time;
     const spanDays = Math.max(1, (t1 - t0) / 86400000);
-    const bw = Math.min(12, 90 / Math.max(1, spanDays + 1)); // cap at one calendar slot; centres never collide
-    const cols = pts.map((p, i) => {
-        const v = Number(p.n);
-        const bh = Math.max(1.5, (v / max) * (h - 18));
-        const frac = (times[i] - t0) / Math.max(1, t1 - t0);
-        const x = frac * (100 - bw); // each bar stays centred on its date and inside the viewBox
-        return `<rect data-date="${p.day}" x="${x.toFixed(2)}%" y="${(h - bh).toFixed(1)}" width="${bw.toFixed(2)}%" height="${bh.toFixed(1)}" rx="3"><title>${esc(day(p.day))}: ${exact(v)}</title></rect>`;
+    const bw = Math.min(12, 90 / (spanDays + 1));
+    const labelFor = (p) => `${day(p.key)}: ${exact(p.n)}${p.b.state === 'pace' ? ` so far; on pace for ${exact(chartPace.estimate(p.n, p.b))}` : ''}`;
+    const cols = pts.map((p) => {
+        if (!chartPace.visible(p.b)) return '';
+        const bh = Math.max(1.5, (chartPace.plotted(p.n, p.b) / max) * (h - 18));
+        const x = ((p.time - t0) / Math.max(1, t1 - t0)) * (100 - bw);
+        const cls = p.b.state === 'pace' ? ' class="rp-chart-pace" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
+        return `<rect data-date="${esc(p.key)}"${cls} x="${x.toFixed(2)}%" y="${(h - bh).toFixed(1)}" width="${bw.toFixed(2)}%" height="${bh.toFixed(1)}" rx="3"><title>${esc(labelFor(p))}</title></rect>`;
     }).join('');
-    void spanDays;
-    const first = pts[0], last = pts[pts.length - 1];
-    return `<figure class="rp-bars"><svg viewBox="0 0 100 ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(`${label}: ${pts.map((p) => `${day(p.day)} ${exact(p.n)}`).join(', ')}`)}">${cols}</svg>`
-        + `<figcaption><span>${esc(day(first.day))}</span><span>${esc(day(last.day))}</span></figcaption></figure>`;
+    const first = pts[0], last = pts[pts.length - 1], legend = chartPace.todayNote(pts.map((p) => p.b));
+    return `<figure class="rp-bars"><svg viewBox="0 0 100 ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(`${label}: ${pts.filter((p) => chartPace.visible(p.b)).map(labelFor).join(', ')}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>`
+        + `<figcaption><span>${esc(day(first.key))}</span><span>${esc(day(last.key))}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>`;
 }
-function spark(points) {
-    const vals = (points || []).map((p) => n(p && p.n)).filter((v) => v != null);
-    if (vals.length < 2) return '';
-    const max = Math.max(1, ...vals), W = 240, H = 56;
-    const xy = vals.map((v, i) => [(i / (vals.length - 1)) * W, H - 4 - (v / max) * (H - 10)]);
-    const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
-    return `<svg class="rp-spark" viewBox="0 0 ${W} ${H}" aria-hidden="true"><path class="rp-spark-area" d="${line} L${W} ${H} L0 ${H}Z"/><path class="rp-spark-line" d="${line}"/></svg>`;
+function spark(points, { pace = null, label = '', preserve = false, describe = null, separator = '; ' } = {}) {
+    const W = 240, H = 56;
+    const pts = (points || []).map((p) => ({
+        value: n(typeof p === 'number' ? p : p?.n), day: p?.day,
+        b: pace ? chartPace.bucket(p?.day, pace) : { state: 'complete', factor: 1 },
+    }));
+    const data = preserve ? pts : pts.filter((p) => p.value != null);
+    if (data.length < 2) return '';
+    const max = Math.max(1, ...data.filter((p) => p.value != null && chartPace.visible(p.b)).map((p) => chartPace.plotted(p.value, p.b)));
+    const xy = (p, i) => [(i / (data.length - 1)) * W, H - 4 - (chartPace.plotted(p.value, p.b) / max) * (H - 10)];
+    const pos = (a) => `${a[0].toFixed(1)} ${a[1].toFixed(1)}`;
+    const runs = [];
+    let run = [], projected = '';
+    data.forEach((p, i) => {
+        if (p.value == null || !chartPace.visible(p.b)) { if (run.length) runs.push(run); run = []; return; }
+        const q = xy(p, i);
+        if (p.b.state === 'pace') {
+            const prev = run.at(-1);
+            const detail = `${describe ? describe(p) : `${day(p.day)}: ${exact(p.value)}`} so far; on pace for ${exact(chartPace.estimate(p.value, p.b))}`;
+            projected += `<g class="rp-spark-pace" data-date="${esc(p.day)}"><title>${esc(detail)}</title>${prev ? `<path class="rp-spark-line" d="M${pos(prev)} L${pos(q)}" stroke-dasharray="4 3"/>` : ''}<circle cx="${Math.min(W - 3, q[0]).toFixed(1)}" cy="${q[1].toFixed(1)}" r="3" stroke-dasharray="2 2"/></g>`;
+            if (run.length) runs.push(run);
+            run = [];
+        } else run.push(q);
+    });
+    if (run.length) runs.push(run);
+    const paths = runs.map((r) => {
+        if (r.length === 1) return `<circle class="rp-spark-dot" cx="${Math.max(2, Math.min(W - 2, r[0][0])).toFixed(1)}" cy="${r[0][1].toFixed(1)}" r="2"/>`;
+        const line = r.map((a, i) => `${i ? 'L' : 'M'}${pos(a)}`).join(' ');
+        return `<path class="rp-spark-area" d="${line} L${r.at(-1)[0]} ${H} L${r[0][0]} ${H}Z"/><path class="rp-spark-line" d="${line}"/>`;
+    }).join('');
+    const legend = chartPace.todayNote(data.map((p) => p.b));
+    const read = data.filter((p) => p.value != null && chartPace.visible(p.b)).map((p) =>
+        `${describe ? describe(p) : `${day(p.day)} ${exact(p.value)}`}${p.b.state === 'pace' ? ` so far, on pace for ${exact(chartPace.estimate(p.value, p.b))}` : ''}`).join(separator);
+    const a11y = label ? `role="img" aria-label="${esc(`${label}: ${read}${legend ? `. ${legend}` : ''}`)}"` : 'aria-hidden="true"';
+    return `<svg class="rp-spark" viewBox="0 0 ${W} ${H}" ${a11y}>${paths}${projected}</svg>`;
 }
 
 /**
@@ -381,7 +406,7 @@ function streamCard(s) {
 }
 
 // ── Pages ──
-function home({ stats, rundown, topics } = {}) {
+function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
     const T = (stats && stats.totals) || {};
     const L = (stats && stats.live) || {};
     const R = rundown || {};
@@ -404,7 +429,7 @@ function home({ stats, rundown, topics } = {}) {
     const numbersScene = pv && pv.length > 1 ? {
         title: 'Every number says what it counts',
         text: `${stats.note || 'Counts only, never about a person.'} The same numbers are open JSON for anyone to reuse.`,
-        html: `<div class="rp-scene-num"><span class="rp-tile-l">Page views, last ${esc(stats.window_days || 7)} days</span><b>${exact(T.pageviews)}</b>${pct(T.change_pct)}${spark(pv)}</div>`,
+        html: `<div class="rp-scene-num"><span class="rp-tile-l">Page views, last ${esc(stats.window_days || 7)} days</span><b>${exact(T.pageviews)}</b>${pct(T.change_pct)}${spark(pv, { pace: { chartNow, observedAt: stats.generated_at }, label: 'Page views a day', preserve: true })}</div>`,
         action: { href: '/stats', label: 'All the numbers' },
     } : null;
     const body = sc.room({
@@ -497,7 +522,7 @@ ${viewTable('Top items', items, 'item')}${viewTable('Top creators', creators, 'c
  * Email (plan §AB.38; the owner: "email stuff should be on openvibe.report as well"): what the network sent over the
  * window, sent and failed, a day at a time and by kind in words, from Network's open numbers (email). Counts only.
  */
-function emailSection(E, days) {
+function emailSection(E, days, pace) {
     if (!E || typeof E !== 'object' || !(n(E.sent) || n(E.failed))) return '';
     const kinds = (Array.isArray(E.by_kind) ? E.by_kind : []).filter((k) => k && typeof k.kind === 'string').slice(0, 12);
     const daily = (Array.isArray(E.daily) ? E.daily : []).filter((x) => x && x.day).map((x) => ({ day: x.day, n: Number(x.sent) || 0 }));
@@ -507,7 +532,7 @@ function emailSection(E, days) {
     return `<section id="email" aria-labelledby="rp-mail-h"><h2 id="rp-mail-h">Email</h2>
 <p class="rp-fine">What the network sent over ${esc(days)} days: account emails (checks, password resets) and the operator's alerts. Counts only, never an address or a subject.</p>
 <div class="rp-minis">${[['Sent', E.sent], ['Failed', E.failed]].filter(([, v]) => n(v) || v === 0).map(([l, v]) => `<div><b>${exact(Number(v) || 0)}</b><span>${esc(l)}</span></div>`).join('')}${rate != null ? `<div><b>${esc(String(rate))}%</b><span>Sent OK</span></div>` : ''}</div>
-${daily.length > 1 ? bars(daily, 'Emails sent a day', { h: 110 }) : ''}
+${daily.length > 1 ? bars(daily, 'Emails sent a day', { h: 110, pace }) : ''}
 ${rows ? `<div class="rp-table is-3" role="table" aria-label="Email by kind"><div class="rp-tr rp-th" role="row"><span role="columnheader">Kind</span><span role="columnheader">Sent</span><span role="columnheader">Failed</span></div>${rows}</div>` : ''}</section>`;
 }
 
@@ -568,12 +593,13 @@ function chatSection(chat) {
         + `${rows ? `<div class="rp-table" role="table" aria-label="Chat by day"><div class="rp-tr rp-th" role="row"><span role="columnheader">Day</span><span role="columnheader">Opens</span><span role="columnheader">New people</span><span role="columnheader">Chatters</span></div>${rows}</div>` : ''}</section>`;
 }
 
-function stats({ stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null } = {}) {
+function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null } = {}) {
     const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
     // 12-13 (the owner: openvibe.network/stats and openvibe.report/stats "should not these just be unified?"): this is the
     // one page; Network's /stats sends people here. What only Network's page had came along: the Accounts and OpenCoins
     // trend chips, the OpenCoins section, the busiest routes and the note on what accounts leave out.
     const change = (now, before) => (now == null || before == null || !Number(before) ? null : Math.round(((Number(now) - Number(before)) / Number(before)) * 100));
+    const pace = { chartNow, observedAt: d.generated_at };
     const busy = (d.busiest_pages_24h || []).slice(0, 20).map((r) => `<div class="rp-tr" role="row"><span role="cell"><code>${esc(r.route)}</code></span><span role="cell" data-l="Service">${esc(r.service)}</span><span role="cell" data-l="Requests">${exact(r.requests)}</span></div>`).join('');
     const tabs = [7, 30, 90].map((x) => `<a href="/stats?days=${x}"${Number(days) === x ? ' aria-current="page"' : ''}>${x} days</a>`).join('');
     const sites = (d.sites || []).filter((s) => s && s.name).map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(s.url || '#')}">${esc(s.name || s.short)}</a><small>${esc(s.host || '')}</small></span>`
@@ -584,7 +610,7 @@ function stats({ stats: d, days = 30, views: v = null, chatViews = null, speed =
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Every OpenVibe site's numbers</h1>
 <p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p>${shareButton(`Every OpenVibe site's numbers, ${days} days`, statsShareAnswer(d, days))}</p></header>
 <section class="rp-tiles" aria-label="Across the network">
-${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), pct(T.change_pct), spark(d.pageviews_daily))}
+${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), pct(T.change_pct), spark(d.pageviews_daily, { pace, label: 'Page views a day', preserve: true }))}
 ${A ? tile('Accounts', exact(A.total), A.new != null ? `+${exact(A.new)} in ${d.window_days || days} days ${pct(change(A.new, A.prev))}` : '') : ''}
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="https://openvibe.network/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), T.sites_open ? `${exact(T.sites_open)} sites` : '') : ''}
@@ -593,15 +619,15 @@ ${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(
 </section>
 ${viewsSection(v)}
 ${chatSection(chatViews)}
-${d.pageviews_daily && d.pageviews_daily.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(d.pageviews_daily, 'Page views a day')}</section>` : ''}
+${d.pageviews_daily && d.pageviews_daily.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(d.pageviews_daily, 'Page views a day', { pace })}</section>` : ''}
 ${sites ? `<section aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2><p class="rp-fine">Most visited first over ${esc(d.window_days || days)} days; requests and speed (95% of answers were at least this fast) over the last 24 hours.</p>
 <div class="rp-table" role="table" aria-label="Every site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Page views</span><span role="columnheader">Visitors</span><span role="columnheader">Requests, 24 h</span><span role="columnheader">95% answered in</span></div>${sites}</div></section>` : ''}
 ${L ? `<section aria-labelledby="rp-live-h"><h2 id="rp-live-h">OpenVibe.Live</h2><div class="rp-minis">${[['Streamers', L.streamers], ['Streams', L.streams], ['Hours watched', L.hours_watched], ['Chat messages', L.messages], ['Recordings', L.vods], ['Clips', L.clips], ['AI moments', L.ai_moments]].filter(([, v]) => n(v)).map(([l, v]) => `<div><b>${fmt(v)}</b><span>${esc(l)}</span></div>`).join('')}</div></section>` : ''}
 ${speedSection(speed, speedDay)}
-${A && A.daily && A.daily.length > 1 ? `<section aria-labelledby="rp-acc-h"><h2 id="rp-acc-h">New accounts a day</h2>${bars(A.daily, 'New accounts a day', { h: 110 })}</section>` : ''}
-${C ? `<section aria-labelledby="rp-coins-h"><h2 id="rp-coins-h">OpenCoins</h2><p class="rp-fine">The coin people earn across every OpenVibe site, for watching, chatting and using the tools.</p><div class="rp-minis">${[['Earned', fmt(C.earned)], ['Spent', fmt(C.spent)], ['Wallets holding coins', fmt(C.holders)], ['Transactions', fmt(C.transactions)]].map(([l, x]) => `<div class="rp-mini"><b>${x}</b><span>${esc(l)}</span></div>`).join('')}</div>${C.daily && C.daily.length > 1 ? bars(C.daily, 'OpenCoins earned a day', { h: 110 }) : ''}</section>` : ''}
+${A && A.daily && A.daily.length > 1 ? `<section aria-labelledby="rp-acc-h"><h2 id="rp-acc-h">New accounts a day</h2>${bars(A.daily, 'New accounts a day', { h: 110, pace })}</section>` : ''}
+${C ? `<section aria-labelledby="rp-coins-h"><h2 id="rp-coins-h">OpenCoins</h2><p class="rp-fine">The coin people earn across every OpenVibe site, for watching, chatting and using the tools.</p><div class="rp-minis">${[['Earned', fmt(C.earned)], ['Spent', fmt(C.spent)], ['Wallets holding coins', fmt(C.holders)], ['Transactions', fmt(C.transactions)]].map(([l, x]) => `<div class="rp-mini"><b>${x}</b><span>${esc(l)}</span></div>`).join('')}</div>${C.daily && C.daily.length > 1 ? bars(C.daily, 'OpenCoins earned a day', { h: 110, pace }) : ''}</section>` : ''}
 ${busy ? `<section aria-labelledby="rp-busy-h"><h2 id="rp-busy-h">Busiest routes, 24 hours</h2><p class="rp-fine">Pages and API routes, by their template (never a real address), with plumbing left out.</p><div class="rp-table" role="table" aria-label="Busiest routes"><div class="rp-tr rp-th" role="row"><span role="columnheader">Route</span><span role="columnheader">Service</span><span role="columnheader">Requests</span></div>${busy}</div></section>` : ''}
-${emailSection(d.email, d.window_days || days)}
+${emailSection(d.email, d.window_days || days, pace)}
 ${promptBlock([
     askPrompt(`Which OpenVibe sites got the most page views in the last ${days} days? Include the dates, the totals and how much each changed.`, `/stats?days=${days}`),
     askPrompt(`How did OpenVibe's traffic change over the last ${days} days, and which numbers are missing? Use the dates and totals on this page.`, `/stats?days=${days}`),
@@ -921,7 +947,7 @@ const PAID_BY = { own_key: 'Your own keys', openvibe_key: 'The OpenVibe key', pl
 const aiUsd = (v) => { const x = n(v); if (x == null) return '\u2014'; if (x === 0) return '$0'; return x < 0.01 ? 'under $0.01' : `$${x.toFixed(x < 10 ? 2 : 0)}`; };
 const bigNum = (v) => { const x = n(v) || 0; return x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e4 ? `${Math.round(x / 1e3)}k` : exact(x); };
 
-function youAi(ai, days) {
+function youAi(ai, days, chartNow) {
     const T = ai && ai.totals;
     if (!T || !n(T.calls)) {
         return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;
@@ -935,14 +961,14 @@ function youAi(ai, days) {
     return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2>
 ${lines.length ? `<p class="rp-lede">${esc(lines[0])}</p>` : ''}
 <div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(T.calls))}${tile('Tokens', esc(bigNum(tokens)))}${tile('From cache', `${Math.round(cacheShare * 100)}%`)}${tile('Cost', esc(aiUsd(T.cost_usd)), n(T.saved_usd) ? `cache saved ${esc(aiUsd(T.saved_usd))}` : '')}${tile('Fees', esc(aiUsd(T.fee_usd)))}</div>
-${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100 }) : ''}
+${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100, pace: { chartNow } }) : ''}
 ${chips ? `<h3 class="rp-you-sub">Who paid</h3><ul class="rp-chips rp-paid">${chips}</ul>` : ''}
 ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
 <p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a> \u00b7 <a href="/api/v1/me/ai/usage">As JSON</a></p>
 </section>`;
 }
 
-function you({ user, days = 30, stats = null, recaps = null, speaker = null, ai = null, reports = null, defaultAudience = 'private' } = {}) {
+function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, reports = null, defaultAudience = 'private' } = {}) {
     const name = String(user.display_name || user.username || 'you');
     const username = String(user.username || '');
     const T = (stats && stats.totals) || {};
@@ -951,7 +977,7 @@ function you({ user, days = 30, stats = null, recaps = null, speaker = null, ai 
     const cards = ((recaps && recaps.recaps) || []).slice(0, 6).map((x) => kit.card({ href: `/after-show/${x.stream_id}`, title: x.headline || x.title || 'Stream', peek: x.headline && x.title ? x.title : '', type: 'stream', image: x.thumbnail_url || '', badge: x.grade ? `Grade ${x.grade}` : '', corner: n(x.duration_seconds) ? mins(x.duration_seconds) : '', count: n(x.peak_viewers) ? [x.peak_viewers, 'peak'] : null, when: x.ended_at ? ts(x.ended_at) : null }));
     const streams = n(T.streams) || cards.length ? `<section aria-labelledby="rp-you-st"><h2 id="rp-you-st">Your streams</h2>
 ${n(T.streams) ? `<div class="rp-tiles rp-tiles-sm">${tile('Streams', exact(T.streams))}${tile('On air', hours(T.stream_seconds))}${tile('Most at once', exact(T.peak_viewers))}${tile('Average watching', T.avg_viewers != null ? exact(T.avg_viewers) : null)}${tile('Watch time', n(T.watch_minutes) ? `${fmt(T.watch_minutes)}<small> min</small>` : null)}${tile('Chat', n(T.messages) ? fmt(T.messages) : null, n(T.unique_chatters) ? `from ${plural(T.unique_chatters, 'person', 'people')}` : '')}</div>` : ''}
-${watch.length > 1 ? bars(watch, 'Minutes watched a day', { h: 110 }) : ''}
+${watch.length > 1 ? bars(watch, 'Minutes watched a day', { h: 110, pace: { chartNow } }) : ''}
 ${cards.length ? `<h3 class="rp-you-sub">After-show reports</h3><ul class="rp-grid">${cards.map((c) => `<li>${c}</li>`).join('')}</ul><p class="rp-meta"><a href="/c/${encodeURIComponent(username)}">All your reports</a></p>` : ''}
 </section>` : '';
     const rev = stats && stats.revenue;
@@ -965,7 +991,7 @@ ${(sp.episodes || []).length ? `<p class="rp-meta">${plural(sp.episodes.length, 
 </section>` : '';
     const body = `<header class="rp-page-h rp-person">${kit.mark({ name, src: user.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your numbers</p><h1${nameAttr(user)}>${esc(name)}</h1>
 <p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
-${streams}${money}${youAi(ai, days)}${youReports(reports, defaultAudience)}${rundown}
+${streams}${money}${youAi(ai, days, chartNow)}${youReports(reports, defaultAudience)}${rundown}
 <section aria-labelledby="rp-you-next" class="rp-you-next"><h2 id="rp-you-next">Coming here</h2><p class="rp-fine">Your agents' work and what your computers ran. Only you see this page.</p></section>`;
     return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams, money and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
 }
@@ -1143,7 +1169,7 @@ function usdNano(v) {
 }
 const nanoCell = (v) => (v == null ? '\u2014' : `<span title="${esc(String(v))} nano-USD from Billing">${esc(usdNano(v))}</span>`);
 
-function aiExchange({ range = {}, rows = [], daily = [], totals = {}, rejected = {} } = {}) {
+function aiExchange({ chartNow = Date.now(), range = {}, rows = [], daily = [], totals = {}, rejected = {} } = {}) {
     const t = totals || {};
     const tokens = t.tokens || {};
     const tokenTotal = (n(tokens.input) || 0) + (n(tokens.cached_read) || 0) + (n(tokens.cache_write) || 0) + (n(tokens.output) || 0);
@@ -1187,7 +1213,7 @@ ${rejectedCount ? tile('Rejected', exact(rejectedCount), 'invalid payloads') : '
         + `<p class="rp-lede">Aggregates only: no person, no project, no prompt. Report reads the authorities and never sets a rate, a price or a balance. Retail is what was collected, shortfall is what is owed but not collected, supply is what the route cost, and the margin is retail minus supply. Sandbox settlements are counted apart and are never money.</p>
 <p class="rp-fine">${esc(range.from || '')} to ${esc(range.to || '')}${range.days ? ` \u00b7 ${esc(range.days)} days` : ''}. Money is exact integer nano-USD from Billing; the exact amount is in each cell's title.</p>
 ${tiles}
-${daily.length > 1 ? `<section aria-labelledby="rp-ex-chart"><h2 id="rp-ex-chart">Settlements a day</h2>${bars(daily.map((d) => ({ day: d.day, n: d.requests })), 'Settlements a day', { h: 110 })}</section>` : ''}
+${daily.length > 1 ? `<section aria-labelledby="rp-ex-chart"><h2 id="rp-ex-chart">Settlements a day</h2>${bars(daily.map((d) => ({ day: d.day, n: d.requests })), 'Settlements a day', { h: 110, pace: { chartNow } })}</section>` : ''}
 <section aria-labelledby="rp-ex-table"><h2 id="rp-ex-table">The daily table</h2>${table}</section>
 <p class="rp-meta"><a href="/api/v1/ai/exchange">As JSON</a></p>`;
     return layout({ title: 'AI Exchange analytics', description: 'Billing settlements aggregated by day, model and provider access.', robots: 'noindex, nofollow', body, active: '/ai', path: '/ai/exchange' });
@@ -1290,11 +1316,11 @@ function statMade(made, { publicView = false } = {}) {
     return `<div class="rp-tiles rp-tiles-sm">${items.map((it) => tile(it.label, `${fmt(it.count)}<small> ${esc(it.unit || '')}</small>`, (it.href && (!publicView || it.key === 'streams') ? `<a href="${esc(it.href)}">See them</a>` : ''))).join('')}</div>`;
 }
 
-function statAi(ai, { publicView = false } = {}) {
+function statAi(ai, { publicView = false, chartNow } = {}) {
     if (!ai || !(Number(ai.calls) > 0)) return '';
     const daily = (ai.daily || []).map((d) => ({ day: d.day, n: d.calls }));
     return `<div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(ai.calls))}${tile('Tokens', fmt(ai.tokens))}${tile('Cost', usd(ai.cost_usd))}</div>
-${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100 }) : ''}
+${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100, pace: { chartNow } }) : ''}
 ${publicView ? '' : '<p class="rp-meta"><a href="/you#rp-you-ai">The whole AI meter</a> · <a href="/api/v1/me/ai/usage">As JSON</a></p>'}`;
 }
 
@@ -1323,7 +1349,7 @@ ${any ? `<div class="rp-share-card"><p class="rp-kicker">Share card</p><h3><span
 </section>`;
 }
 
-function me({ user, doc, days = 30 } = {}) {
+function me({ chartNow = Date.now(), user, doc, days = 30 } = {}) {
     const name = String((user && (user.display_name || user.username)) || doc.person.display_name || 'you');
     const username = String(doc.person.username || (user && user.username) || '');
     const s = doc.sections || {};
@@ -1335,7 +1361,7 @@ ${(() => { const n = Object.values(doc.published || {}).filter(Boolean).length; 
 ${s.sites ? kit.section({ title: 'Sites you used', count: (s.sites.month || []).length, note: STAT_SECTIONS[0][2], body: statSites(s.sites), id: 'rp-me-sites' }) : ''}
 ${s.activity ? kit.section({ title: 'Your activity', note: STAT_SECTIONS[1][2], body: statActivity(s.activity), id: 'rp-me-activity' }) : ''}
 ${s.made ? kit.section({ title: 'Things you made', note: STAT_SECTIONS[2][2], body: statMade(s.made), id: 'rp-me-made' }) : ''}
-${s.ai ? kit.section({ title: 'Your AI', note: STAT_SECTIONS[3][2], body: statAi(s.ai), id: 'rp-me-ai' }) : ''}
+${s.ai ? kit.section({ title: 'Your AI', note: STAT_SECTIONS[3][2], body: statAi(s.ai, { chartNow }), id: 'rp-me-ai' }) : ''}
 ${s.money ? kit.section({ title: 'Vibes', note: STAT_SECTIONS[4][2], body: statMoney(s.money), id: 'rp-me-money' }) : ''}
 ${publishPanel({ doc, username })}
 <p class="rp-fine">Counted ${whenTag(doc.generated_at)}. <a href="/you">Your streams, money, AI and The Rundown</a> · <a href="/api/v1/me/stats?days=${esc(days)}">Your numbers as JSON</a>.</p>`;
@@ -1355,7 +1381,7 @@ function meError({ user } = {}) {
     return layout({ title: 'Your stats', robots: 'noindex, nofollow', body: `<header class="rp-page-h"><p class="rp-kicker">Your stats</p><h1><span${nameAttr({ subject: user && (user.subject || user.subject_id), username: user && user.username })}>${esc(name)}</span>, your numbers did not load</h1><p class="rp-lede">One of the sources did not answer. Nothing is shown as a zero. Try again in a moment; <a href="/you">your streams, AI and Rundown</a> are still here.</p></header>` });
 }
 
-function publicStats({ doc, viewsHtml = '' } = {}) {
+function publicStats({ chartNow = Date.now(), doc, viewsHtml = '' } = {}) {
     const person = doc.person || {};
     const username = String(person.username || '');
     const name = String(person.display_name || username);
@@ -1367,7 +1393,7 @@ ${viewsHtml}
 ${s.sites ? kit.section({ title: 'Sites used', count: (s.sites.month || []).length, note: STAT_PUBLIC_NOTE.sites, body: statSites(s.sites), id: 'rp-u-sites' }) : ''}
 ${s.activity ? kit.section({ title: 'Activity', note: STAT_PUBLIC_NOTE.activity, body: statActivity(s.activity), id: 'rp-u-activity' }) : ''}
 ${s.made ? kit.section({ title: 'Things made', note: STAT_PUBLIC_NOTE.made, body: statMade(s.made, { publicView: true }), id: 'rp-u-made' }) : ''}
-${s.ai ? kit.section({ title: 'AI', note: STAT_PUBLIC_NOTE.ai, body: statAi(s.ai, { publicView: true }), id: 'rp-u-ai' }) : ''}
+${s.ai ? kit.section({ title: 'AI', note: STAT_PUBLIC_NOTE.ai, body: statAi(s.ai, { publicView: true, chartNow }), id: 'rp-u-ai' }) : ''}
 ${s.money ? kit.section({ title: 'Vibes', note: STAT_PUBLIC_NOTE.money, body: statMoney(s.money), id: 'rp-u-money' }) : ''}
 <p class="rp-fine">${doc.generated_at ? `Published ${whenTag(doc.generated_at)} · ` : ''}${any ? 'only the sections above' : (viewsHtml ? 'only what is shown above' : 'no sections')} · <a href="/stats">the network’s open numbers</a>.</p>`;
     return layout({
