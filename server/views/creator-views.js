@@ -3,8 +3,7 @@
 /**
  * A creator's views pages (12-16, the owner: "two viewer counts kinda like YouTube … Only show real view counts to the
  * creators and admins"; plan step 4, ~/Claude/Notes/creator-analytics-research-1216.md):
- *   /views      the signed-in creator's own numbers: the public views beside the people who really watched, what the
- *               public number is made of, the funnel, day by day, by site and their top items;
+ *   /views      the signed-in creator's own numbers: the public views beside the people who really watched, activity counts, day by day, by site and their top items;
  *   /views/i    one item: the same, plus how far people watched (Media's 20 furthest-point buckets as a curve).
  * Server-drawn, private and never cached; every number is Media's own (server/views-docs.js builds the documents).
  * Phone first: the four tiles, the range tabs and one chart a screen; desktop puts the tables beside the charts.
@@ -51,44 +50,50 @@ function tabs(path, days, extra = '') {
 }
 
 /** The four tiles: public views, people, watched, watch time, each against the period before. */
-function headline(doc) {
+function headline(doc, item = false) {
     const t = doc.totals || {};
     const c = doc.change_pct || {};
     const tile = (label, value, sub, ch, hint) => `<div class="rp-tile rp-vw-tile"><span class="rp-tile-l">${esc(label)}</span><b class="rp-tile-v">${value}</b><span class="rp-vw-sub">${sub}${change(ch)}</span>${hint ? `<span class="rp-vw-hint">${esc(hint)}</span>` : ''}</div>`;
     return `<div class="rp-tiles rp-vw-tiles">
 ${tile('Public views', fmt(t.views), '', c.views, 'What everyone sees')}
-${tile('People', fmt(t.people), '', c.people, 'Different people who really watched')}
+${tile(item ? 'New viewers' : 'New viewers by item', fmt(t.people), '', c.people, item ? 'First counted on this item in this period' : 'One viewer can count once on each item')}
 ${tile('Watched', fmt(t.watched), '', c.watched, 'Views where someone stayed')}
 ${tile('Watch time', esc(watchTime(t.watch_seconds)), '', c.watch_seconds, num(t.avg_watch_seconds) != null ? `About ${watchTime(t.avg_watch_seconds)} a view` : '')}
 </div>`;
 }
 
-/**
- * What the public number is made of: real watches, the rest people saw but did not stay for (feed scroll-pasts, hovers,
- * quick opens) and crawlers. The honest answer to "how many of my views are real".
- */
-function truth(doc, { shared = false } = {}) {
+// Media records each event independently. A watch can qualify in a different
+// UTC window from its first public view, so these are not conversion steps.
+const COUNTS = [
+    ['views', 'Public views'],
+    ['bot_views', 'Crawler views'],
+    ['impressions', 'Seen in feeds'],
+    ['previews', 'Previews'],
+    ['opens', 'Opens'],
+    ['plays', 'Plays'],
+    ['watched', 'Watched'],
+    ['engaged', 'Engaged'],
+    ['completed', 'Finished'],
+];
+
+// Existing public opt-in covered the funnel counts and crawler count, not the other
+// Media breakdowns or the crawler's previous-period change.
+const SHARED_ACTIVITY_COUNTS = new Set(['views', 'bot_views', 'impressions', 'watched', 'engaged', 'completed']);
+
+function activity(doc, { shared = false } = {}) {
     const t = doc.totals || {};
-    const views = num(t.views) || 0;
-    const watchedCount = num(t.watched);
-    if (views <= 0 || watchedCount == null) return '';
-    const watched = Math.min(views, watchedCount);
-    const bots = Math.min(views - watched, num(t.bot_views) || 0);
-    const glance = Math.max(0, views - watched - bots);
-    const pc = (x) => Math.round((x / views) * 1000) / 10;
-    const seg = (cls, x, label) => (x > 0 ? `<span class="rp-vw-seg ${cls}" style="flex-grow:${x}" title="${esc(`${label}: ${exact(x)} (${pc(x)}%)`)}"></span>` : '');
-    const oneIn = watched > 0 ? Math.max(1, Math.round(views / watched)) : null;
-    return `<section class="rp-vw-sec rp-vw-truth" aria-labelledby="rp-vw-truth-h">
-<h2 id="rp-vw-truth-h">Public views, opened up</h2>
-<p class="rp-vw-big">${oneIn ? `<b>1 in ${esc(oneIn)}</b> public views was someone who really watched.` : 'No one has stayed to watch yet in this window.'}</p>
-<div class="rp-vw-split" role="img" aria-label="${esc(`${exact(views)} public views: ${exact(watched)} watched, ${exact(glance)} seen without staying, ${exact(bots)} crawlers`)}">${seg('is-watched', watched, 'Watched')}${seg('is-glance', glance, 'Seen without staying')}${seg('is-bot', bots, 'Crawlers')}</div>
-<ul class="rp-vw-legend">
-<li><i class="is-watched"></i><b>${exact(watched)}</b> watched <span>${pc(watched)}%</span></li>
-<li><i class="is-glance"></i><b>${exact(glance)}</b> seen without staying <span>${pc(glance)}%</span></li>
-<li><i class="is-bot"></i><b>${exact(bots)}</b> crawlers <span>${pc(bots)}%</span></li>
-</ul>
-<p class="rp-fine">Public views count every time ${shared ? 'a thing was' : 'your thing was'} put in front of someone: half a card on screen for a second, a hover preview, an open, a play, a crawler. Watched counts only when a person stayed, a few per address a day. ${shared ? 'The creator chose to share this side with everyone.' : 'Only you and admins see this side.'}</p>
-</section>`;
+    const changes = doc.change_pct || {};
+    const rows = COUNTS.filter(([key]) => (!shared || SHARED_ACTIVITY_COUNTS.has(key)) && num(t[key]) != null)
+        .map(([key, label]) => {
+            const trend = shared && key === 'bot_views' ? '' : change(changes[key]);
+            return `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exact(t[key])}</span>${trend}</div></li>`;
+        });
+    if (!rows.length) return '';
+    const periodNote = shared ? 'Any change shown compares with the previous period. The creator chose to share this side with everyone.'
+        : 'Changes compare each count with the previous period.';
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-activity-h"><h2 id="rp-vw-activity-h">Activity in this period</h2>
+<p class="rp-fine">Public views include crawler visits. A watch can qualify later, even on another day. These counts overlap and do not add up to a total. ${periodNote}</p>
+<ul class="rp-vw-funnel">${rows.join('')}</ul></section>`;
 }
 
 /**
@@ -120,51 +125,36 @@ function rates(doc) {
     return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Watched per impression and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
 }
 
-const STAGE_WORDS = {
-    impressions: ['Seen in feeds', 'A card at least half on screen for a second'],
-    views: ['Public views', 'Every count above, the public number'],
-    watched: ['Watched', 'A person stayed a few seconds'],
-    engaged: ['Engaged', '30 seconds or more, or a reaction'],
-    completed: ['Finished', 'Watched to the end'],
-};
-
-function funnel(doc) {
-    const steps = (doc.funnel || []).filter((s) => s && num(s.value) != null);
-    if (steps.length < 2) return '';
-    const max = Math.max(1, ...steps.map((s) => num(s.value)));
-    const rows = steps.map((s) => {
-        const [label, hint] = STAGE_WORDS[s.stage] || [s.stage, ''];
-        const w = Math.max(1.5, (num(s.value) / max) * 100);
-        const rate = num(s.rate_pct);
-        return `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exact(s.value)}</span>${change(s.change_pct)}</div>
-<div class="rp-vw-step-bar"><span style="width:${w.toFixed(1)}%"></span></div>
-<div class="rp-vw-step-f"><span>${esc(hint)}</span>${rate != null ? `<span class="rp-vw-rate">${esc(rate)}% of the step before</span>` : ''}</div></li>`;
-    }).join('');
-    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-funnel-h"><h2 id="rp-vw-funnel-h">From a glance to the end</h2><ol class="rp-vw-funnel">${rows}</ol></section>`;
-}
-
-/** Public views (pale) with the watched inside them (strong), a bar a day; the numbers are in the label for readers. */
+// Both independently reported counts share one scale, including their current UTC pace.
 function daily(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
     if (rows.length < 2) return '';
-    const H = 150, max = Math.max(1, ...rows.filter((r) => chartPace.visible(r.b)).map((r) => chartPace.plotted(num(r.views) || 0, r.b)));
+    const plottedRows = rows.filter((r) => chartPace.visible(r.b));
+    const H = 150;
+    const max = Math.max(1, ...plottedRows.map((r) => Math.max(
+        chartPace.plotted(num(r.views) || 0, r.b), chartPace.plotted(num(r.watched) || 0, r.b))));
     const w = 100 / rows.length;
     const label = (r) => {
-        const views = num(r.views), watched = num(r.watched);
-        const actual = `${r.day}: ${exact(views)} views${watched == null ? '' : `, ${exact(watched)} watched`}`;
-        return r.b.state === 'pace' ? `${actual} so far; on pace for ${exact(chartPace.estimate(views || 0, r.b))} views${watched == null ? '' : `, ${exact(chartPace.estimate(watched, r.b))} watched`}` : actual;
+        const counts = [[num(r.views), 'views'], [num(r.watched), 'watched']].filter(([n]) => n != null);
+        if (!counts.length) return `${r.day}: counts unavailable`;
+        const actual = `${r.day}: ${counts.map(([n, name]) => `${exact(n)} ${name}`).join(', ')}`;
+        return r.b.state === 'pace' ? `${actual} so far; on pace for ${counts.map(([n, name]) => `${exact(chartPace.estimate(n, r.b))} ${name}`).join(', ')}` : actual;
     };
     const cols = rows.map((r, i) => {
-        if (!chartPace.visible(r.b) || num(r.views) == null) return '';
-        const v = chartPace.plotted(num(r.views), r.b), wa = Math.min(v, chartPace.plotted(num(r.watched) || 0, r.b));
+        if (!chartPace.visible(r.b)) return '';
         const dashed = r.b.state === 'pace' ? ' rp-chart-pace' : '';
         const attrs = dashed ? ' stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
-        const vh = Math.max(v || dashed ? 1.5 : 0, (v / max) * (H - 6)), wh = (wa / max) * (H - 6);
-        const x = (i * w + w * 0.16).toFixed(2), bw = (w * 0.68).toFixed(2);
-        return `<g data-date="${esc(r.day)}"><title>${esc(label(r))}</title><rect class="rp-vw-d-all${dashed}"${attrs} x="${x}%" y="${(H - vh).toFixed(1)}" width="${bw}%" height="${vh.toFixed(1)}" rx="1.5"/>${wh > 0 ? `<rect class="rp-vw-d-real${dashed}"${attrs} x="${x}%" y="${(H - wh).toFixed(1)}" width="${bw}%" height="${wh.toFixed(1)}" rx="1.5"/>` : ''}</g>`;
+        const bar = (value, x, cls) => {
+            const actual = num(value);
+            if (actual == null || actual < 0 || (!actual && !dashed)) return '';
+            const height = Math.max(1.5, (chartPace.plotted(actual, r.b) / max) * (H - 6));
+            return `<rect class="${cls}${dashed}"${attrs} x="${x.toFixed(2)}%" y="${(H - height).toFixed(1)}" width="${(w * 0.36).toFixed(2)}%" height="${height.toFixed(1)}" rx="1.5"/>`;
+        };
+        const bars = bar(r.views, (i + 0.1) * w, 'rp-vw-d-all') + bar(r.watched, (i + 0.54) * w, 'rp-vw-d-real');
+        return bars ? `<g data-date="${esc(r.day)}"><title>${esc(label(r))}</title>${bars}</g>` : '';
     }).join('');
     const legend = chartPace.todayNote(rows.map((r) => r.b));
-    const words = rows.filter((r) => chartPace.visible(r.b)).map(label).join('; ');
+    const words = plottedRows.map(label).join('; ');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-day-h"><h2 id="rp-vw-day-h">Day by day</h2>
 <figure class="rp-vw-days"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${words}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>
 <figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure></section>`;
@@ -191,7 +181,7 @@ function bySite(doc) {
     const list = rows.slice(0, 12).map((r) => {
         const site = String(r.site || r.id);
         const share = num(r.share_pct) || 0;
-        return `<li><span class="rp-vw-site">${esc(site)}</span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${num(r.people) != null ? ` · ${fmt(r.people)} people` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
+        return `<li><span class="rp-vw-site">${esc(site)}</span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${num(r.people) != null ? ` · ${fmt(r.people)} new viewers by item` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
     }).join('');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-site-h"><h2 id="rp-vw-site-h">Where people saw it</h2><p class="rp-fine">The same thing can show on many sites: a clip on Live, in the feed and on Video. Each site's share of your public views.</p><ul class="rp-vw-sites">${list}</ul></section>`;
 }
@@ -255,10 +245,9 @@ function topItems(doc) {
     const max = Math.max(1, ...rows.map((r) => num(r.views) || 0));
     const body = rows.slice(0, 20).map((r, i) => {
         const id = r.item_id != null ? r.item_id : r.id;
-        const realShare = num(r.views) ? Math.round(((num(r.watched) || 0) / num(r.views)) * 100) : null;
         return `<li><a class="rp-vw-item" href="${esc(itemHref(r, doc.days))}"><span class="rp-vw-rank">${i + 1}</span><span class="rp-vw-what"><b>${esc(kindWord(r.kind))} ${esc(String(id).length > 14 ? `${String(id).slice(0, 12)}…` : id)}</b><small>${esc(serviceWord(r.service))}</small></span>
 <span class="rp-vw-ibar" aria-hidden="true"><span style="width:${(((num(r.views) || 0) / max) * 100).toFixed(1)}%"></span></span>
-<span class="rp-vw-inums"><span><b>${fmt(r.views)}</b> views</span><small>${fmt(r.people)} people${realShare != null ? ` · ${realShare}% watched` : ''}</small></span></a></li>`;
+<span class="rp-vw-inums"><span><b>${fmt(r.views)}</b> views</span><small>${fmt(r.people)} new viewers · ${fmt(r.watched)} watched</small></span></a></li>`;
     }).join('');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-top-h"><h2 id="rp-vw-top-h">Your top things</h2><ol class="rp-vw-items">${body}</ol></section>`;
 }
@@ -266,7 +255,7 @@ function topItems(doc) {
 /** How far people watched: from 100 % at the start to the share that reached each 5 % of the item. */
 function curve(buckets) {
     const c = curveOf(buckets);
-    if (!c) return `<section class="rp-vw-sec" aria-labelledby="rp-vw-curve-h"><h2 id="rp-vw-curve-h">How far people watched</h2><p class="rp-fine">The curve shows once a few people have watched this with its length known (live streams have none).</p></section>`;
+    if (!c) return `<section class="rp-vw-sec" aria-labelledby="rp-vw-curve-h"><h2 id="rp-vw-curve-h">How far people watched · all time</h2><p class="rp-fine">The curve shows once a few people have watched this with its length known (live streams have none).</p></section>`;
     const W = 300, H = 120;
     const xy = c.points.map((p) => [(p.at_pct / 95) * W, H - 4 - (p.share_pct / 100) * (H - 8)]);
     const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
@@ -276,7 +265,7 @@ function curve(buckets) {
         `<b>${esc(c.finished_pct)}%</b> reached the last stretch.`,
         `From <b>${exact(c.people)}</b> people.`,
     ];
-    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-curve-h"><h2 id="rp-vw-curve-h">How far people watched</h2>
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-curve-h"><h2 id="rp-vw-curve-h">How far people watched · all time</h2>
 <figure class="rp-vw-curve"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(words)}"><path class="rp-vw-c-grid" d="M0 ${(H / 2).toFixed(1)} H${W}"/><path class="rp-vw-c-area" d="${line} L${W} ${H} L0 ${H}Z"/><path class="rp-vw-c-line" d="${line}"/></svg>
 <figcaption><span>Start</span><span>Half way</span><span>End</span></figcaption></figure>
 <p class="rp-vw-facts">${facts.join(' ')}</p></section>`;
@@ -300,12 +289,13 @@ ${daySpark(points, { pace: { chartNow }, label: 'Bots by day', preserve: true, s
 function crawlers(doc, { daySpark = false, chartNow } = {}) {
     const rows = (doc.bots || []).filter((b) => b && b.agent && num(b.views) > 0);
     if (!rows.length) return '';
-    const total = rows.reduce((a, b) => a + num(b.views), 0);
-    const list = rows.slice(0, 12).map((b) => `<li><span class="rp-vw-bot">${esc(b.agent)}</span><span class="rp-vw-bn">${exact(b.views)} ${num(b.views) === 1 ? 'look' : 'looks'}</span></li>`).join('');
+    const shown = rows.slice(0, 12);
+    const total = shown.reduce((a, b) => a + num(b.views), 0);
+    const list = shown.map((b) => `<li><span class="rp-vw-bot">${esc(b.agent)}</span><span class="rp-vw-bn">${exact(b.views)} ${num(b.views) === 1 ? 'look' : 'looks'}</span></li>`).join('');
     const names = `<ul class="rp-vw-bots">${list}</ul>`;
     const spark = daySpark ? botsSpark(doc, chartNow) : '';
     const body = spark ? `<div class="rp-vw-botrow">${spark}${names}</div>` : names;
-    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks in this window. They count in the public number and never as watched.</p>${body}</section>`;
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks from the crawlers listed below. They count in the public number and never as watched.</p>${body}</section>`;
 }
 
 const fine = (json) => `<p class="rp-fine">How each number is counted: <a href="https://openvibe.media/docs/views">the views guide</a>. ${json ? `<a href="${esc(json)}">These numbers as JSON</a>.` : ''}</p>`;
@@ -335,9 +325,8 @@ function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 
     const body = `${head}
 ${headline(doc)}
 ${peopleSplit(doc)}
-${truth(doc, { shared: true })}
+${activity(doc, { shared: true })}
 ${rates(doc)}
-${funnel(doc)}
 ${daily(doc, chartNow)}
 <div class="rp-vw-cols">${byKind(doc)}${bySite(doc)}</div>
 ${crawlers(doc)}
@@ -351,18 +340,17 @@ function viewsPage({ chartNow = Date.now(), user, doc, days = 30, showReal = fal
     // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
     const unavailable = !doc || !doc.totals;
     const t = (doc && doc.totals) || {};
-    const empty = !unavailable && !(num(t.views) > 0);
+    const empty = !unavailable && ![...COUNTS.map(([key]) => key), 'people', 'watch_seconds'].some((key) => num(t[key]) > 0);
     const windowText = doc && doc.from ? ` · ${esc(doc.from || '')} to ${esc(doc.to || '')}` : '';
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views${windowText}</p><h1>Who really watched, ${esc(name)}</h1>
-<p class="rp-lede">Everything you post has two numbers: the public views everyone sees, and the people who actually watched, which only you see.</p>${tabs('/views', days)}</div></header>
+<p class="rp-lede">Compare public views with qualifying watches across your posts. Viewer counts are per item, not unique across your account.</p>${tabs('/views', days)}</div></header>
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
-${truth(doc)}
 ${rates(doc)}
-<div class="rp-vw-cols">${funnel(doc)}${daily(doc, chartNow)}</div>
+<div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
@@ -373,13 +361,12 @@ function viewsItemPage({ chartNow = Date.now(), user, doc, days = 30, retention 
     const own = user && doc.creator && (user.subject_id === doc.creator || user.subject === doc.creator);
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
 <p class="rp-lede">${own ? 'Yours' : 'Seen as an admin'} · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p>${tabs('/views/i', days, extra)}</div></header>
-${headline(doc)}
+${headline(doc, true)}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
 ${curve(retention)}
-${truth(doc)}
 ${rates(doc)}
-<div class="rp-vw-cols">${funnel(doc)}${daily(doc, chartNow)}</div>
+<div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true, chartNow })}</div>
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });

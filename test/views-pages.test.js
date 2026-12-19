@@ -1,7 +1,6 @@
 'use strict';
 // Your views (12-16, the owner: "two viewer counts kinda like YouTube … Only show real view counts to the creators and
-// admins"): /views draws the signed-in creator's public views beside the people who really watched, what the public
-// number is made of, the funnel, day by day, by site and their top things; /views/i draws one item with how far people
+// admins"): /views draws the signed-in creator's public views beside the people who really watched, separate counts, day by day, by site and their top things; /views/i draws one item with how far people
 // watched. The rules under test: signed out reads nothing and offers a sign-in; every answer is private, no-store and not
 // indexed; a stranger's item looks exactly like one that was never counted; the watch-through curve is drawn only with
 // enough people; Media down is a plain 503 page.
@@ -36,7 +35,7 @@ const HOURS = Array.from({ length: 48 }, (_, i) => {
 });
 const PEOPLE = { total: 80, new: 50, returning: 30 };
 
-function fakeViews({ down = false, hiddenPeople = false } = {}) {
+function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals = TOTALS, daily: fixtureDaily = DAILY } = {}) {
     const asked = [];
     const state = { hiddenPeople, noBotDays: false, noImpressions: false, noPeople: false, noWatched: false, noCompleted: false, zeroWatched: false, zeroCompleted: false, noKinds: false, bigTotal: false };
     return {
@@ -46,22 +45,22 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             const merged = { ...q, ...extra };
             asked.push({ ...merged, real: !!(opts && opts.real) });
             if (down) return null;
-            const { watched: _withheld, completed: _withheldDone, ...withoutCounts } = TOTALS;
-            const totals = state.bigTotal ? { ...TOTALS, views: 1000 }
-                : state.noImpressions ? { ...TOTALS, impressions: 0 }
-                : state.noPeople ? { ...TOTALS, people: 0 }
-                : state.noWatched ? { ...withoutCounts, completed: TOTALS.completed, completion: 0.125, click_through: 0.1 }
-                : state.noCompleted ? { ...withoutCounts, watched: TOTALS.watched, completion: 0.125 }
-                : state.zeroWatched ? { ...TOTALS, watched: 0 }
-                : state.zeroCompleted ? { ...TOTALS, completed: 0 }
-                : TOTALS;
+            const { watched: _withheld, completed: _withheldDone, ...withoutCounts } = fixtureTotals;
+            const totals = state.bigTotal ? { ...fixtureTotals, views: 1000 }
+                : state.noImpressions ? { ...fixtureTotals, impressions: 0 }
+                : state.noPeople ? { ...fixtureTotals, people: 0 }
+                : state.noWatched ? { ...withoutCounts, completed: fixtureTotals.completed, completion: 0.125, click_through: 0.1 }
+                : state.noCompleted ? { ...withoutCounts, watched: fixtureTotals.watched, completion: 0.125 }
+                : state.zeroWatched ? { ...fixtureTotals, watched: 0 }
+                : state.zeroCompleted ? { ...fixtureTotals, completed: 0 }
+                : fixtureTotals;
             const window = { from: '2026-12-10', to: '2026-12-16', real: true };
             const split = {
                 ...(merged.by_hour ? { hours: HOURS } : {}),
                 ...(merged.people ? { people: state.hiddenPeople ? { total: 3, hidden: true } : PEOPLE } : {}),
                 ...(merged.by_kind ? { by_kind: state.noKinds ? [] : [{ service: 'live', kind: 'clip', views: 300, people: 50, watched: 60 }, { service: 'media', kind: 'vod', views: 200, people: 30, watched: 40 }] } : {}),
             };
-            const daily = state.noBotDays ? DAILY.map(({ bot_views, ...r }) => r) : DAILY;
+            const daily = state.noBotDays ? fixtureDaily.map(({ bot_views, ...r }) => r) : fixtureDaily;
             if (q.offset_days) return { ...window, rows: [{ id: 'x', creator: CREATOR }], totals: PREV };
             if (q.scope === 'creator') return { ...window, rows: [{ id: q.id }], totals, daily, ...(q.by_agent ? { bots: [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }] } : {}), ...split };
             if (q.scope === 'site') return { ...window, rows: [{ id: 'live', site: 'openvibe.live', views: 300, people: 50 }, { id: 'video', site: 'openvibe.video', views: 200, people: 30 }], totals };
@@ -101,26 +100,61 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             assert.strictEqual(viewsData.asked.length, before, 'nothing is read for nobody');
         });
 
-        await check('signed in: the four tiles, the public number opened up, the funnel, the days, the sites and the top things', async () => {
+        await check('signed in: the four tiles, separate activity counts, the days, the sites and the top things', async () => {
             const r = await t.get('/views?days=7', as(creator));
             assert.strictEqual(r.status, 200);
             assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
             const html = r.text;
             assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.id === CREATOR && q.days === 7 && q.real), 'their own subject, real numbers, the asked window');
-            assert.ok(html.includes('Public views') && html.includes('People') && html.includes('Watched') && html.includes('Watch time'));
+            assert.ok(html.includes('Public views') && html.includes('New viewers by item') && html.includes('Watched') && html.includes('Watch time'));
             assert.ok(html.includes('2 h 1 m'), 'watch time in hours and minutes');
-            assert.ok(html.includes('<b>1 in 5</b> public views was someone who really watched.'), '500 views, 100 watched');
-            assert.ok(html.includes('375</b> seen without staying') && html.includes('25</b> crawlers'), 'the rest of the public number, split');
-            assert.ok(html.includes('Seen in feeds') && html.includes('Finished') && html.includes('20% of the step before'), 'the funnel with its rates');
-            assert.ok(html.includes('class="rp-vw-d-real"'), 'watched drawn inside the day bars');
+            assert.ok(html.includes('One viewer can count once on each item'));
+            assert.ok(html.includes('Seen in feeds') && html.includes('Finished') && html.includes('Crawler views'));
+            assert.ok(html.includes('class="rp-vw-d-real"'), 'watched drawn alongside public views');
+            assert.doesNotMatch(html, /of the step before|seen without staying|% watched|1 in 5/);
             assert.ok(html.includes('openvibe.live') && html.includes('60%'), 'the delivering sites with their share');
             assert.ok(html.includes('href="/views/i?service=live&amp;kind=clip&amp;id=12&amp;days=7"'), 'each top thing opens its own page');
             assert.ok(html.includes('▲ 25%'), 'against the period before');
             assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.by_agent === 1), 'the crawler names were asked for');
             assert.ok(viewsData.asked.some((q) => q.scope === 'creator' && q.id === CREATOR && q.by_hour === 1 && q.people === 1), 'by_hour and people were asked for');
             assert.ok(html.includes('Which crawlers looked') && html.includes('<span class="rp-vw-bot">GPTBot</span><span class="rp-vw-bn">4 looks</span>'), 'each crawler by name');
-            assert.ok(html.includes('18 looks in this window'), 'and their total');
+            assert.ok(html.includes('18 looks from the crawlers listed below'), 'and the listed subtotal');
             assert.ok(!html.includes('rp-vw-botspark'), 'the creator page keeps its crawler list without the item page sparkline');
+        });
+
+        await check('a late watch never displaces a crawler or disappears on a day with no public views', async () => {
+            const totals = { views: 1, watched: 1, bot_views: 1, people: 1 };
+            const daily = [{ day: '2026-12-15', views: 1, watched: 0 }, { day: '2026-12-16', views: 0, watched: 1 }];
+            const app = await boot({ sso, viewsData: fakeViews({ totals, daily }), now });
+            try {
+                for (const path of ['/views', '/views/i?service=live&kind=clip&id=12']) {
+                    const { text, status } = await app.get(path, as(creator));
+                    assert.strictEqual(status, 200);
+                    for (const label of ['Crawler views', 'Watched', 'Public views']) {
+                        assert.ok(text.includes(`<b>${label}</b><span class="rp-vw-step-n">1</span>`), label);
+                    }
+                    assert.strictEqual((text.match(/class="rp-vw-d-real"/g) || []).length, 1);
+                    assert.doesNotMatch(text, /of the step before|seen without staying|% watched|1 in 1/);
+                }
+                // The same independent bars survive the current-day chart refresh from main.
+                daily.push({ day: '2026-12-17', views: 1, watched: 3 });
+                for (const path of ['/views', '/views/i?service=live&kind=clip&id=12']) {
+                    const { text, status } = await app.get(path, as(creator));
+                    assert.strictEqual(status, 200);
+                    const today = text.match(/<g data-date="2026-12-17">([\s\S]*?)<\/g>/)?.[1];
+                    assert.ok(today, 'the current UTC day has an on-pace group');
+                    assert.match(today, /1 views, 3 watched so far; on pace for 2 views, 6 watched/);
+                    const bars = [...today.matchAll(/<rect class="rp-vw-d-(all|real) rp-chart-pace" stroke-dasharray="4 3"[^>]* x="([^"]+)"[^>]* height="([^"]+)"/g)];
+                    assert.deepStrictEqual(bars.map((m) => [m[1], Number(m[3])]), [['all', 48], ['real', 144]], 'unclipped projections use the same scale');
+                    assert.notStrictEqual(bars[0][2], bars[1][2], 'public and watched bars are adjacent, not stacked');
+                    assert.match(text, /Dashed: current UTC day at its pace/);
+                }
+                totals.views = 0;
+                totals.bot_views = 0;
+                const r = await app.get('/views', as(creator));
+                assert.ok(r.text.includes('<b>Watched</b><span class="rp-vw-step-n">1</span>'));
+                assert.doesNotMatch(r.text, /Nothing of yours was counted/);
+            } finally { await app.close(); }
         });
 
         await check('the last 48 hours: 48 bars, the tallest 100%, zero hours, an accessible table; people split and under-5 floor', async () => {
@@ -167,7 +201,7 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             viewsData.state.noCompleted = false; viewsData.state.zeroWatched = true;
             const zeroWatched = await t.get('/views?days=7', as(creator));
             assert.ok(zeroWatched.text.includes('<b>Watched per impression</b> 0%') && zeroWatched.text.includes('<small>(0 watched, 1,000 impressions)</small>'), 'a real zero watched count is preserved');
-            assert.ok(zeroWatched.text.includes('No one has stayed to watch yet in this window.'), 'a real zero watched keeps the honest zero state');
+            assert.ok(zeroWatched.text.includes('<b>Watched</b><span class="rp-vw-step-n">0</span>'), 'a real zero is shown independently');
             viewsData.state.zeroWatched = false; viewsData.state.zeroCompleted = true;
             const zeroCompleted = await t.get('/views?days=7', as(creator));
             assert.ok(zeroCompleted.text.includes('<b>Completion</b> 0% of people watched to the end <small>(0 of 80 people)</small>'), 'a real zero completed count is preserved');
@@ -198,7 +232,7 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
             assert.strictEqual(r.status, 200);
             assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
             assert.ok(viewsData.asked.some((q) => q.retention && q.retention.id === '12'), 'the retention was read');
-            assert.ok(r.text.includes('How far people watched') && r.text.includes('class="rp-vw-c-line"'));
+            assert.ok(r.text.includes('How far people watched · all time') && r.text.includes('class="rp-vw-c-line"'));
             assert.ok(r.text.includes('Half had left by <b>5%</b>'), '20 of 40 left in the first stretch');
             assert.ok(r.text.includes('<b>25%</b> reached the last stretch.'));
             assert.ok(r.text.includes('Last 48 hours') && r.text.includes('class="rp-vw-hbars"'), 'the last 48 hours section is on the item page too');
