@@ -6,6 +6,10 @@
 //   node test/views-show-real.test.js
 const assert = require('assert');
 const publicCount = (views) => `<b>Public views</b><span class="rp-vw-step-n">${views}</span>`;
+const activityRow = (html, label) => {
+    const start = html.indexOf(`<b>${label}</b><span class="rp-vw-step-n">`);
+    return start === -1 ? '' : html.slice(start, html.indexOf('</div>', start));
+};
 const crypto = require('crypto');
 const { createSsoClient } = require('openvibe-sdk/sso');
 const { boot, check, done, stubFetch } = require('./helpers/boot');
@@ -124,7 +128,22 @@ function fakeViews() {
             assert.ok(pub.text.includes('id="rp-u-views"') && pub.text.includes('Views, opened up'), 'the public views section');
             assert.ok(pub.text.includes('chose to show their real view numbers'), 'the page says the creator chose this');
             assert.ok(pub.text.includes(publicCount(500)), 'public view count is shown');
-            assert.ok(pub.text.includes('<b>Watched</b><span class="rp-vw-step-n">100</span>'), 'qualified watch count is shown independently');
+            assert.match(activityRow(pub.text, 'Watched'), />100<\/span>.*▲ 100%/, 'the opted-in count and its trend stay public');
+            for (const [label, count] of [['Seen in feeds', '1,000'], ['Engaged', '40'], ['Finished', '10']]) {
+                assert.ok(activityRow(pub.text, label).includes(`>${count}</span>`), `keeps the prior public ${label} count`);
+            }
+            assert.match(activityRow(pub.text, 'Crawler views'), />25<\/span>$/, 'only the already-shared crawler count');
+            assert.match(activityRow(page.text, 'Crawler views'), />25<\/span>.*▲ 25%/, 'the owner still sees the crawler trend');
+            const api = await t.get('/api/v1/views/me?days=7', as(maker));
+            assert.strictEqual(api.status, 200);
+            const { totals, change_pct: previousChange } = api.json();
+            for (const [key, label, count, trend] of [
+                ['previews', 'Previews', 80, 33.3], ['opens', 'Opens', 20, 100], ['plays', 'Plays', 300, 50],
+            ]) {
+                assert.ok(activityRow(page.text, label).includes(`>${count}</span><span class="rp-pill is-up" title="Against the period before">▲ ${trend}%`), `owner sees the exact ${label} count and trend`);
+                assert.strictEqual(activityRow(pub.text, label), '', `the existing opt-in does not publish ${label} or its trend`);
+                assert.deepStrictEqual([totals[key], previousChange[key]], [count, trend], `owner API keeps ${label}`);
+            }
             assert.doesNotMatch(pub.text, /of the step before|seen without staying|public views was someone who really watched/);
             assert.ok(pub.text.includes('80 people: 50 new, 30 came back within 30 days'), 'the people split is there');
             assert.ok(pub.text.includes('<b>Watched per impression</b> 10%') && pub.text.includes('<b>Completion</b> 12.5%'), 'the rates are there');

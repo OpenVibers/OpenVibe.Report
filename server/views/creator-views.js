@@ -76,14 +76,23 @@ const COUNTS = [
     ['completed', 'Finished'],
 ];
 
+// Existing public opt-in covered the funnel counts and crawler count, not the other
+// Media breakdowns or the crawler's previous-period change.
+const SHARED_ACTIVITY_COUNTS = new Set(['views', 'bot_views', 'impressions', 'watched', 'engaged', 'completed']);
+
 function activity(doc, { shared = false } = {}) {
     const t = doc.totals || {};
     const changes = doc.change_pct || {};
-    const rows = COUNTS.filter(([key]) => num(t[key]) != null).map(([key, label]) =>
-        `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exact(t[key])}</span>${change(changes[key])}</div></li>`);
+    const rows = COUNTS.filter(([key]) => (!shared || SHARED_ACTIVITY_COUNTS.has(key)) && num(t[key]) != null)
+        .map(([key, label]) => {
+            const trend = shared && key === 'bot_views' ? '' : change(changes[key]);
+            return `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exact(t[key])}</span>${trend}</div></li>`;
+        });
     if (!rows.length) return '';
+    const periodNote = shared ? 'Any change shown compares with the previous period. The creator chose to share this side with everyone.'
+        : 'Changes compare each count with the previous period.';
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-activity-h"><h2 id="rp-vw-activity-h">Activity in this period</h2>
-<p class="rp-fine">Public views include crawler visits. A watch can qualify later, even on another day. These counts overlap and do not add up to a total. Changes compare each count with the previous period.${shared ? ' The creator chose to share this side with everyone.' : ''}</p>
+<p class="rp-fine">Public views include crawler visits. A watch can qualify later, even on another day. These counts overlap and do not add up to a total. ${periodNote}</p>
 <ul class="rp-vw-funnel">${rows.join('')}</ul></section>`;
 }
 
