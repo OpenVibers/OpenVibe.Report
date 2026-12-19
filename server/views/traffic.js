@@ -5,6 +5,7 @@
  * machines and who read them), /traffic/bots/:agent (one bot). Counted on the server from every request, so the bots
  * that never run a page's script are here; never an address, never a person.
  */
+const chartPace = require('./chart-pace');
 const kit = require('openvibe-shared/kit');
 const { layout, tile, exact, fmt, dayTime, whenTag, spark } = require('./index');
 const { WHO, WHO_LINE } = require('../traffic/agents');
@@ -24,31 +25,37 @@ function tabs(base, days) {
 }
 
 /** People and each kind of bot a day, stacked; a legend with each total. */
-function stacked(daily, totals) {
-    const cols = (daily || []).map((d) => ({ day: d.day, label: d.label || shortDay(d.day), parts: ORDER.map((w) => [w, Number(d[w]) || 0]), sum: ORDER.reduce((a, w) => a + (Number(d[w]) || 0), 0) }));
-    const max = Math.max(1, ...cols.map((c) => c.sum));
+function stacked(daily, totals, { period = 'day', chartNow } = {}) {
+    const cols = (daily || []).map((d) => ({ day: d.day, label: d.label || shortDay(d.day), parts: ORDER.map((w) => [w, Number(d[w]) || 0]),
+        sum: ORDER.reduce((a, w) => a + (Number(d[w]) || 0), 0), b: chartPace.bucket(d.day, { period, chartNow }) }));
+    const max = Math.max(1, ...cols.filter((c) => chartPace.visible(c.b)).map((c) => chartPace.plotted(c.sum, c.b)));
     const H = 150;
     const w = 100 / Math.max(1, cols.length);
     const rects = cols.map((c, i) => {
+        if (!chartPace.visible(c.b)) return '';
         let y = H;
-        return c.parts.filter(([, v]) => v > 0).map(([who, v]) => {
-            const h = Math.max(0.8, (v / max) * (H - 10));
+        const pace = c.b.state === 'pace';
+        const stackedParts = c.parts.filter(([, v]) => v > 0);
+        const labelFor = (v, who = '') => `${c.label}: ${who ? `${who} ` : ''}${exact(v)}${pace ? ` so far; on pace for ${exact(chartPace.estimate(v, c.b))}` : ''}`;
+        const x = (i * w + w * 0.15).toFixed(2), bw = (w * 0.7).toFixed(2);
+        const dashed = pace ? ' rp-chart-pace' : '';
+        const attrs = pace ? ' stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
+        return `<g data-period="${esc(c.day)}"><title>${esc(labelFor(c.sum))}</title>${stackedParts.map(([who, v]) => {
+            const h = Math.max(0.8, (chartPace.plotted(v, c.b) / max) * (H - 10));
             y -= h;
-            return `<rect class="tf-w-${who}" x="${(i * w + w * 0.15).toFixed(2)}" y="${y.toFixed(1)}" width="${(w * 0.7).toFixed(2)}" height="${h.toFixed(1)}"><title>${esc(c.label)}: ${esc(WHO[who])} ${exact(v)}</title></rect>`;
-        }).join('');
+            return `<rect class="tf-w-${who}${dashed}"${attrs} x="${x}" y="${y.toFixed(1)}" width="${bw}" height="${h.toFixed(1)}"><title>${esc(labelFor(v, WHO[who]))}</title></rect>`;
+        }).join('')}${pace && !stackedParts.length ? `<rect class="rp-chart-pace" ${attrs} x="${x}" y="${H - 2}" width="${bw}" height="1.5"/>` : ''}</g>`;
     }).join('');
-    const label = cols.map((c) => `${c.label} ${exact(c.sum)}`).join(', ');
-    // Every kind, a zero too, so a reader can tell 'none' from 'not counted' (UI note #523, 12-11: Monitors was missing).
+    const label = cols.filter((c) => chartPace.visible(c.b)).map((c) => `${c.label} ${exact(c.sum)}${c.b.state === 'pace' ? ` so far, on pace for ${exact(chartPace.estimate(c.sum, c.b))}` : ''}`).join(', ');
+    const paceNote = chartPace.todayNote(cols.map((c) => c.b), period);
     const legend = ORDER.filter((who) => who !== 'own' || (totals.by_who || {})[who]).map((who) => `<li title="${esc(WHO_LINE[who])}"><span class="tf-sw tf-w-${who}"></span>${esc(WHO[who])}<b>${fmt((totals.by_who || {})[who] || 0)}</b></li>`).join('');
-    // A scale and each day's number (UI note #522, 12-11: no count scale, no per-day values, only the first and last dates;
-    // the last bar is today, still counting).
-    const scale = `<span class="tf-scale" aria-hidden="true">${exact(max)} a day at most</span>`;
+    const scale = `<span class="tf-scale" aria-hidden="true">${exact(max)} chart scale per ${period}</span>`;
+    const soFar = (c) => c.b.state === 'pace' || c.b.state === 'waiting' ? ' <small>so far</small>' : '';
     const days = cols.length > 1 && cols.length <= 14
-        ? `<ol class="tf-days" style="--n:${cols.length}">${cols.map((c, i) => `<li><span>${esc(c.label)}${i === cols.length - 1 ? ' <small>so far</small>' : ''}</span><b>${fmt(c.sum)}</b></li>`).join('')}</ol>`
-        : (cols.length > 1 ? `<figcaption><span>${esc(cols[0].label)}</span><span>${esc(cols[cols.length - 1].label)} <small>so far</small></span></figcaption>` : '');
-    return `<figure class="tf-chart">${scale}<svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Requests a day: ${label}`)}">${rects}</svg>`
-        + days
-        + `</figure><ul class="tf-legend">${legend}</ul>`;
+        ? `<ol class="tf-days" style="--n:${cols.length}">${cols.map((c) => `<li><span>${esc(c.label)}${soFar(c)}</span><b>${fmt(c.sum)}</b></li>`).join('')}</ol>`
+        : (cols.length > 1 ? `<figcaption><span>${esc(cols[0].label)}</span><span>${esc(cols.at(-1).label)}${soFar(cols.at(-1))}</span></figcaption>` : '');
+    return `<figure class="tf-chart">${scale}<svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Requests per UTC ${period}: ${label}${paceNote ? `. ${paceNote}` : ''}`)}">${rects}</svg>`
+        + days + `${paceNote ? `<p class="rp-pace-note">${esc(paceNote)}</p>` : ''}</figure><ul class="tf-legend">${legend}</ul>`;
 }
 
 /**
@@ -182,10 +189,10 @@ const AI_LABEL = {
     mcp: () => 'MCP discovery fetches',
     crawler: (name) => `${name} (verified)`,
 };
-function aiSection(ai) {
+function aiSection(ai, chartNow) {
     if (!ai || !ai.kinds || !ai.kinds.length) return '';
     const rows = ai.kinds.map((k) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site">${esc((AI_LABEL[k.kind] || ((n) => `${k.kind} ${n}`))(k.name))}<small>last ${esc(ai.days)} days</small></span>`
-        + `<span role="cell" data-l="Requests">${spark(k.series.map((x) => x.n))} ${exact(k.total)}</span></div>`).join('');
+        + `<span role="cell" data-l="Requests">${spark(k.series, { pace: { chartNow }, label: 'Requests a day', preserve: true })} ${exact(k.total)}</span></div>`).join('');
     const siteRows = ai.sites.map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(siteHref(s.host))}">${esc(s.host)}</a></span>`
         + `<span role="cell" data-l="Referrals">${exact(s.by_kind.referral || 0)}</span><span role="cell" data-l="Twins">${exact(s.by_kind.twin || 0)}</span>`
         + `<span role="cell" data-l="llms.txt">${exact(s.by_kind.llms || 0)}</span><span role="cell" data-l="MCP">${exact(s.by_kind.mcp || 0)}</span>`
@@ -196,7 +203,7 @@ function aiSection(ai) {
 <div class="rp-table" role="table" aria-label="AI and agents per site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Referrals</span><span role="columnheader">Twins</span><span role="columnheader">llms.txt</span><span role="columnheader">MCP</span><span role="columnheader">Verified crawlers</span></div>${siteRows}</div></section>`;
 }
 
-function overview({ data: d = null, days = 7, now = [], pulse = [], ai = null } = {}) {
+function overview({ chartNow = Date.now(), data: d = null, days = 7, now = [], pulse = [], ai = null } = {}) {
     const head = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Who visits OpenVibe</h1>
 <p class="rp-lede">Every request any OpenVibe site answered, people and bots apart: search engines, AI crawlers, the assistants fetching for someone, link previews and the rest, with the files sites publish for machines (llms.txt, robots.txt, sitemaps, agent cards) on their own.</p>${tabs('/traffic', days)}</header>`;
     if (!d || !d.totals || !d.totals.total) {
@@ -219,18 +226,18 @@ function overview({ data: d = null, days = 7, now = [], pulse = [], ai = null } 
     const body = `${head}
 ${live(pulse)}
 ${tilesOf(t, `${tile('Bots seen', exact(d.bots.filter((b) => b.who !== 'own').length))}${tile('Files for machines', fmt(d.files.reduce((a, f) => a + f.requests, 0)), 'llms.txt, robots.txt, sitemaps …')}`)}
-<section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}People and bots ${d.hourly ? 'by the hour (UTC)' : 'a day'}</h2>${stacked(d.hourly || d.daily, t)}</section>
+<section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}People and bots ${d.hourly ? 'by the hour (UTC)' : 'a day'}</h2>${stacked(d.hourly || d.daily, t, { period: d.hourly ? 'hour' : 'day', chartNow })}</section>
 ${arrivals(d)}
 <section aria-labelledby="tf-now-h"><h2 id="tf-now-h">${glyph('clock')}Right now</h2>${rightNow(now)}</section>
 <section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots</h2><p class="rp-fine">Every bot and program that asked for something, most requests first. Search engines that publish how to check are checked: "not really" counts requests that use a crawler's name from somewhere else.</p>${botsTable(d.bots.filter((b) => b.who !== 'own'))}</section>
-${aiSection(ai)}
+${aiSection(ai, chartNow)}
 <section aria-labelledby="tf-files-h"><h2 id="tf-files-h">${glyph('file')}Files for machines</h2><p class="rp-fine">What sites publish for search engines and AI: llms.txt and llms-full.txt, robots.txt, sitemaps, agent cards, the OpenAPI documents and each page's Markdown twin.</p>${files}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Every site</h2>${sites}</section>
 <section aria-labelledby="tf-how-h"><h2 id="tf-how-h">${glyph('info')}How this is counted</h2><ul class="tf-kinds">${kinds}</ul><p class="rp-fine">Counted on the server from every request the sites answered, so bots that never run a page's script are here too. A request is a person when a browser asks and nothing in it says bot; who a bot is comes from its user agent. Under each site, "ran in a browser" is the other count: pages a browser actually ran, from the sites' own page beacon, beside the pages the log calls people's (a fetcher that only asks like a browser never runs one; a site without the beacon says nothing). Days and hours are counted in UTC; each time is shown in your own zone. No address and no person is kept: a page is counted by its section ("/c/*"), and a link's code or a share token never is. The same numbers: <a href="/api/v1/traffic?days=${esc(days)}"><code>/api/v1/traffic</code></a>.</p></section>`;
     return layout({ title: 'Who visits OpenVibe', description: 'People and bots on every OpenVibe site: search engines, AI crawlers and assistants, link previews, and the files sites publish for machines.', body, active: '/traffic', path: `/traffic${days === 7 ? '' : `?days=${days}`}` });
 }
 
-function siteView({ data: d, days = 7 }) {
+function siteView({ chartNow = Date.now(), data: d, days = 7 }) {
     const base = siteHref(d.host);
     const files = d.files.length ? `<ul class="tf-files">${d.files.map((f) => `<li><div class="tf-fh"><code>${esc(f.path)}</code><span>${exact(f.requests)} requests${f.people ? ` · ${exact(f.people)} people` : ''}${f.missing ? ` · <span class="tf-flag is-bad">${exact(f.missing)} not found</span>` : ''}${f.last_at ? ` · last ${whenTag(f.last_at)}` : ''}</span></div>`
         + `<div class="tf-chips">${f.readers.slice(0, 8).map((r) => `<a class="tf-chip" href="${esc(botHref(r.agent))}" title="${esc(r.last_at ? `last ${dayTime(r.last_at)}` : '')}">${esc(r.agent || 'Unnamed')} <b>${fmt(r.requests)}</b></a>`).join('') || '<span class="tf-muted">Only people</span>'}</div></li>`).join('')}</ul>`
@@ -240,7 +247,7 @@ function siteView({ data: d, days = 7 }) {
     const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="/traffic">Who visits OpenVibe</a></p><h1>${esc(d.host)}</h1>
 <p class="rp-lede">People and bots on <a href="https://${esc(d.host)}">${esc(d.host)}</a>, and who reads its files for machines.</p>${tabs(base, days)}</header>
 ${tilesOf(d.totals)}
-<section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}People and bots ${d.hourly ? 'by the hour (UTC)' : 'a day'}</h2>${stacked(d.hourly || d.daily, d.totals)}</section>
+<section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}People and bots ${d.hourly ? 'by the hour (UTC)' : 'a day'}</h2>${stacked(d.hourly || d.daily, d.totals, { period: d.hourly ? 'hour' : 'day', chartNow })}</section>
 <section aria-labelledby="tf-files-h"><h2 id="tf-files-h">${glyph('file')}Files for machines</h2>${files}</section>
 ${arrivals(d)}
 <section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots on this site</h2>${botsTable(d.bots.map((b) => ({ ...b, files: null })), { sites: false })}</section>
@@ -249,7 +256,7 @@ ${pages ? `<section aria-labelledby="tf-pages-h"><h2 id="tf-pages-h">${glyph('li
     return layout({ title: `${d.host}: people and bots`, description: `People and bots on ${d.host}, and who reads its llms.txt, robots.txt and sitemaps.`, body, active: '/traffic', path: `${base}${days === 7 ? '' : `?days=${days}`}` });
 }
 
-function botView({ data: d, days = 7 }) {
+function botView({ chartNow = Date.now(), data: d, days = 7 }) {
     const base = botHref(d.agent);
     const t = d.totals;
     const sites = folded('<div class="rp-table" role="table" aria-label="Sites">', `<div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Requests</span><span role="columnheader">Answered</span><span role="columnheader">Not found</span><span role="columnheader">Last</span></div>`,
@@ -264,7 +271,7 @@ function botView({ data: d, days = 7 }) {
     const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="/traffic">Who visits OpenVibe</a></p><h1>${esc(d.agent)}</h1>
 <p class="rp-lede">${whoChip(d.who)} ${esc(WHO_LINE[d.who] || '')}.</p>${tabs(base, days)}</header>
 <section class="rp-tiles" aria-label="In this window">${tile('Requests', fmt(t.requests))}${tile('Sites', exact(t.sites))}${tile('Answered', share(t.ok, t.requests), answeredSub)}${verified}</section>
-<section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}Requests a day</h2>${stacked(d.daily.map((x) => ({ day: x.day, [d.who]: x.requests })), { by_who: { [d.who]: t.requests } })}</section>
+<section aria-labelledby="tf-day-h"><h2 id="tf-day-h">${glyph('chart')}Requests a day</h2>${stacked(d.daily.map((x) => ({ day: x.day, [d.who]: x.requests })), { by_who: { [d.who]: t.requests } }, { chartNow })}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Sites</h2>${sites}</section>
 ${reads ? `<section aria-labelledby="tf-reads-h"><h2 id="tf-reads-h">${glyph('file')}What it reads</h2>${reads}</section>` : ''}
 <p class="rp-fine">The same numbers: <a href="/api/v1/traffic/bots/${esc(encodeURIComponent(d.agent))}?days=${esc(days)}"><code>/api/v1/traffic/bots/…</code></a>.</p>`;

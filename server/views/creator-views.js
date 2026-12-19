@@ -9,6 +9,8 @@
  * Server-drawn, private and never cached; every number is Media's own (server/views-docs.js builds the documents).
  * Phone first: the four tiles, the range tabs and one chart a screen; desktop puts the tables beside the charts.
  */
+const chartPace = require('./chart-pace');
+const { spark: daySpark } = require('./index');
 const kit = require('openvibe-shared/kit');
 const { layout, exact, fmt } = require('./index');
 const { curveOf } = require('../views-docs');
@@ -142,21 +144,30 @@ function funnel(doc) {
 }
 
 /** Public views (pale) with the watched inside them (strong), a bar a day; the numbers are in the label for readers. */
-function daily(doc) {
-    const rows = (doc.by_day || []).filter((r) => r && r.day);
+function daily(doc, chartNow) {
+    const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
     if (rows.length < 2) return '';
-    const H = 150, max = Math.max(1, ...rows.map((r) => num(r.views) || 0));
+    const H = 150, max = Math.max(1, ...rows.filter((r) => chartPace.visible(r.b)).map((r) => chartPace.plotted(num(r.views) || 0, r.b)));
     const w = 100 / rows.length;
+    const label = (r) => {
+        const views = num(r.views), watched = num(r.watched);
+        const actual = `${r.day}: ${exact(views)} views${watched == null ? '' : `, ${exact(watched)} watched`}`;
+        return r.b.state === 'pace' ? `${actual} so far; on pace for ${exact(chartPace.estimate(views || 0, r.b))} views${watched == null ? '' : `, ${exact(chartPace.estimate(watched, r.b))} watched`}` : actual;
+    };
     const cols = rows.map((r, i) => {
-        const v = num(r.views) || 0, wa = Math.min(v, num(r.watched) || 0);
-        const vh = Math.max(v ? 1.5 : 0, (v / max) * (H - 6)), wh = (wa / max) * (H - 6);
+        if (!chartPace.visible(r.b) || num(r.views) == null) return '';
+        const v = chartPace.plotted(num(r.views), r.b), wa = Math.min(v, chartPace.plotted(num(r.watched) || 0, r.b));
+        const dashed = r.b.state === 'pace' ? ' rp-chart-pace' : '';
+        const attrs = dashed ? ' stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
+        const vh = Math.max(v || dashed ? 1.5 : 0, (v / max) * (H - 6)), wh = (wa / max) * (H - 6);
         const x = (i * w + w * 0.16).toFixed(2), bw = (w * 0.68).toFixed(2);
-        return `<rect class="rp-vw-d-all" x="${x}%" y="${(H - vh).toFixed(1)}" width="${bw}%" height="${vh.toFixed(1)}" rx="1.5"/>${wh > 0 ? `<rect class="rp-vw-d-real" x="${x}%" y="${(H - wh).toFixed(1)}" width="${bw}%" height="${wh.toFixed(1)}" rx="1.5"/>` : ''}`;
+        return `<g data-date="${esc(r.day)}"><title>${esc(label(r))}</title><rect class="rp-vw-d-all${dashed}"${attrs} x="${x}%" y="${(H - vh).toFixed(1)}" width="${bw}%" height="${vh.toFixed(1)}" rx="1.5"/>${wh > 0 ? `<rect class="rp-vw-d-real${dashed}"${attrs} x="${x}%" y="${(H - wh).toFixed(1)}" width="${bw}%" height="${wh.toFixed(1)}" rx="1.5"/>` : ''}</g>`;
     }).join('');
-    const words = rows.map((r) => `${r.day}: ${exact(r.views)} views, ${exact(r.watched)} watched`).join('; ');
+    const legend = chartPace.todayNote(rows.map((r) => r.b));
+    const words = rows.filter((r) => chartPace.visible(r.b)).map(label).join('; ');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-day-h"><h2 id="rp-vw-day-h">Day by day</h2>
-<figure class="rp-vw-days"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(words)}">${cols}</svg>
-<figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption></figure></section>`;
+<figure class="rp-vw-days"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${words}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>
+<figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure></section>`;
 }
 
 /** What kinds of things the views came from: each service+kind's share, its views and real watchers. */
@@ -195,21 +206,29 @@ function hourLabel(hour) {
 }
 
 /** The last 48 hours (Media by_hour): one bar an hour, the tallest at 100 %, zero hours drawn as zero; a table under it. */
-function last48(doc) {
-    const rows = (doc.hours || []).filter((h) => h && typeof h.hour === 'string');
+function last48(doc, chartNow) {
+    const rows = (doc.hours || []).filter((h) => h && typeof h.hour === 'string')
+        .map((h) => ({ ...h, b: chartPace.bucket(h.hour, { period: 'hour', chartNow }) }));
     if (!rows.length) return '';
-    const max = Math.max(1, ...rows.map((h) => num(h.views) || 0));
+    const max = Math.max(1, ...rows.filter((h) => chartPace.visible(h.b)).map((h) => chartPace.plotted(num(h.views) || 0, h.b)));
+    const label = (h) => {
+        const engaged = num(h.engaged);
+        const actual = `${hourLabel(h.hour)}: ${exact(h.views)} views${engaged == null ? '' : `, ${exact(engaged)} engaged`}`;
+        return h.b.state === 'pace' ? `${actual} so far; on pace for ${exact(chartPace.estimate(num(h.views) || 0, h.b))} views` : actual;
+    };
     const bars = rows.map((h) => {
-        const v = num(h.views) || 0;
-        const pct = max > 0 ? Math.round((v / max) * 1000) / 10 : 0;
-        const label = `${hourLabel(h.hour)}: ${exact(v)} views${num(h.engaged) ? `, ${exact(h.engaged)} engaged` : ''}`;
-        return `<span class="rp-vw-h${v ? '' : ' is-zero'}" data-hour="${esc(h.hour)}" style="height:${pct}%" title="${esc(label)}"></span>`;
+        if (!chartPace.visible(h.b) || num(h.views) == null) return '<span class="rp-vw-h-slot" aria-hidden="true"></span>';
+        const v = chartPace.plotted(num(h.views) || 0, h.b);
+        const pct = Math.round((v / max) * 1000) / 10;
+        const cls = h.b.state === 'pace' ? ' rp-chart-pace' : v ? '' : ' is-zero';
+        return `<span class="rp-vw-h${cls}" data-hour="${esc(h.hour)}" style="height:${pct}%" title="${esc(label(h))}"></span>`;
     }).join('');
-    const words = rows.map((h) => `${hourLabel(h.hour)} ${exact(h.views)}`).join(', ');
+    const legend = chartPace.todayNote(rows.map((h) => h.b), 'hour');
+    const words = rows.filter((h) => chartPace.visible(h.b)).map(label).join(', ');
     const trs = rows.map((h) => `<tr><th scope="row">${esc(hourLabel(h.hour))}</th><td>${exact(h.views)}</td><td>${exact(h.engaged)}</td></tr>`).join('');
     return `<section class="rp-vw-sec rp-vw-last48" aria-labelledby="rp-vw-hours-h"><h2 id="rp-vw-hours-h">Last 48 hours</h2>
-<figure class="rp-vw-hours"><div class="rp-vw-hbars" role="img" aria-label="${esc(`Views by hour (UTC), last 48 hours: ${words}`)}">${bars}</div>
-<figcaption><span>${esc(hourLabel(rows[0].hour))}</span><span>UTC</span><span>${esc(hourLabel(rows[rows.length - 1].hour))}</span></figcaption></figure>
+<figure class="rp-vw-hours"><div class="rp-vw-hbars" role="img" aria-label="${esc(`Views by hour (UTC), last 48 hours: ${words}${legend ? `. ${legend}` : ''}`)}">${bars}</div>
+<figcaption><span>${esc(hourLabel(rows[0].hour))}</span><span>UTC</span><span>${esc(hourLabel(rows[rows.length - 1].hour))}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>
 <div class="rp-vw-hours-tablewrap"><table class="rp-vw-hours-table"><caption>Views and engaged viewers by UTC hour, last 48 hours</caption><thead><tr><th scope="col">Hour (UTC)</th><th scope="col">Views</th><th scope="col">Engaged</th></tr></thead><tbody>${trs}</tbody></table></div>
 </section>`;
 }
@@ -267,30 +286,24 @@ function curve(buckets) {
  * Bots by day (Media's aggregate by_day, real answers): a sparkline beside the crawler names, only when every day
  * carries Media's own bot_views — never a made-up zero for a day Media did not answer.
  */
-function botsSpark(doc) {
+function botsSpark(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day);
-    if (rows.length < 2) return '';
-    const counts = rows.map((r) => num(r.bot_views));
-    if (counts.some((v) => v == null)) return '';
-    const vals = counts.map((v) => Math.max(0, v));
-    const max = Math.max(1, ...vals), W = 240, H = 56;
-    const xy = vals.map((v, i) => [(i / (vals.length - 1)) * W, H - 4 - (v / max) * (H - 10)]);
-    const line = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
-    const total = vals.reduce((a, b) => a + b, 0);
-    const words = rows.map((r, i) => `${r.day}: ${exact(vals[i])} ${vals[i] === 1 ? 'look' : 'looks'}`).join(', ');
+    if (rows.length < 2 || rows.some((r) => num(r.bot_views) == null)) return '';
+    const points = rows.map((r) => ({ day: r.day, n: Math.max(0, num(r.bot_views)) }));
+    const total = points.reduce((a, p) => a + p.n, 0);
+    const legend = chartPace.todayNote(points.map((p) => chartPace.bucket(p.day, { chartNow })));
     return `<figure class="rp-vw-botspark"><figcaption><b>Bots</b><span>${exact(total)} ${total === 1 ? 'look' : 'looks'} by day</span></figcaption>
-<svg class="rp-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`Bots by day: ${words}`)}"><path class="rp-spark-area" d="${line} L${W} ${H} L0 ${H}Z"/><path class="rp-spark-line" d="${line}"/></svg>
-<div class="rp-vw-botspark-days" aria-hidden="true"><span>${esc(rows[0].day)}</span><span>${esc(rows[rows.length - 1].day)}</span></div></figure>`;
+${daySpark(points, { pace: { chartNow }, label: 'Bots by day', preserve: true })}
+<div class="rp-vw-botspark-days" aria-hidden="true"><span>${esc(rows[0].day)}</span><span>${esc(rows[rows.length - 1].day)}</span></div>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>`;
 }
 
-/** Which crawlers looked (Media's named bot counts): search engines and AI crawlers that fetched the pages. */
-function crawlers(doc, { daySpark = false } = {}) {
+function crawlers(doc, { daySpark = false, chartNow } = {}) {
     const rows = (doc.bots || []).filter((b) => b && b.agent && num(b.views) > 0);
     if (!rows.length) return '';
     const total = rows.reduce((a, b) => a + num(b.views), 0);
     const list = rows.slice(0, 12).map((b) => `<li><span class="rp-vw-bot">${esc(b.agent)}</span><span class="rp-vw-bn">${exact(b.views)} ${num(b.views) === 1 ? 'look' : 'looks'}</span></li>`).join('');
     const names = `<ul class="rp-vw-bots">${list}</ul>`;
-    const spark = daySpark ? botsSpark(doc) : '';
+    const spark = daySpark ? botsSpark(doc, chartNow) : '';
     const body = spark ? `<div class="rp-vw-botrow">${spark}${names}</div>` : names;
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks in this window. They count in the public number and never as watched.</p>${body}</section>`;
 }
@@ -311,7 +324,7 @@ ${kit.button({ label: 'Save', icon: 'check' })}
 }
 
 /** The public view numbers a creator chose to show, on their /u page (all from Media, through viewsDocs.meDoc). */
-function publicViewsSection(doc, { username = '', days = 30 } = {}) {
+function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 30 } = {}) {
     const who = String(username || 'the creator');
     const from = doc && doc.from ? String(doc.from) : '';
     const to = doc && doc.to ? String(doc.to) : '';
@@ -325,14 +338,14 @@ ${peopleSplit(doc)}
 ${truth(doc, { shared: true })}
 ${rates(doc)}
 ${funnel(doc)}
-${daily(doc)}
+${daily(doc, chartNow)}
 <div class="rp-vw-cols">${byKind(doc)}${bySite(doc)}</div>
 ${crawlers(doc)}
 </section>`;
     return body;
 }
 
-function viewsPage({ user, doc, days = 30, showReal = false, canShare = false, error = '' } = {}) {
+function viewsPage({ chartNow = Date.now(), user, doc, days = 30, showReal = false, canShare = false, error = '' } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
     const username = String((user && user.username) || '');
     // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
@@ -345,29 +358,29 @@ function viewsPage({ user, doc, days = 30, showReal = false, canShare = false, e
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
-${last48(doc)}
+${last48(doc, chartNow)}
 ${peopleSplit(doc)}
 ${truth(doc)}
 ${rates(doc)}
-<div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
+<div class="rp-vw-cols">${funnel(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-function viewsItemPage({ user, doc, days = 30, retention = null } = {}) {
+function viewsItemPage({ chartNow = Date.now(), user, doc, days = 30, retention = null } = {}) {
     const extra = `&service=${encodeURIComponent(doc.service)}&kind=${encodeURIComponent(doc.kind)}&id=${encodeURIComponent(doc.id)}`;
     const own = user && doc.creator && (user.subject_id === doc.creator || user.subject === doc.creator);
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
 <p class="rp-lede">${own ? 'Yours' : 'Seen as an admin'} · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p>${tabs('/views/i', days, extra)}</div></header>
 ${headline(doc)}
-${last48(doc)}
+${last48(doc, chartNow)}
 ${peopleSplit(doc)}
 ${curve(retention)}
 ${truth(doc)}
 ${rates(doc)}
-<div class="rp-vw-cols">${funnel(doc)}${daily(doc)}</div>
-<div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true })}</div>
+<div class="rp-vw-cols">${funnel(doc)}${daily(doc, chartNow)}</div>
+<div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true, chartNow })}</div>
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });
 }
