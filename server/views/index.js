@@ -854,14 +854,16 @@ function recap({ recap: d } = {}) {
     const takes = (r.takes || []).filter((t) => t && t.title).sort((a, b) => (n(a.sec) ?? 1e9) - (n(b.sec) ?? 1e9)).slice(0, 8);
     const at = (sec) => (vod && (vod.id || vod.watch_id) && n(sec) != null ? videoHref(vod.id, sec, vod.watch_id) : null);
     const watching = vod ? videoHref(vod.id, null, vod.watch_id) : null;
-    const health = r.health && r.health.interruptions && typeof r.health.interruptions === 'object' ? r.health.interruptions : null;
+    const healthRaw = r.health && typeof r.health === 'object' && !Array.isArray(r.health) ? r.health : null;
+    const health = healthRaw && healthRaw.interruptions && typeof healthRaw.interruptions === 'object' ? healthRaw.interruptions : healthRaw;
     const causes = health && health.causes && typeof health.causes === 'object'
         ? Object.entries(health.causes).filter(([, value]) => (n(value) || 0) > 0) : [];
     const gapSec = (value) => {
-        const x = Number(value);
-        if (!Number.isFinite(x)) return null;
-        const secs = Math.round(x * 10) / 10;
-        return secs >= 60 ? `${Math.floor(secs / 60)} min ${Math.round(secs % 60)} s` : `${secs} s`;
+        const total = Number(value);
+        if (!Number.isFinite(total)) return null;
+        const seconds = Math.max(0, Math.round(total));
+        const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+        return minutes ? `${minutes} min ${rest} s` : `${rest} s`;
     };
     const healthHTML = health ? `<section aria-labelledby="rp-hl-h"><h2 id="rp-hl-h">Stream health</h2>${(n(health.count) || 0) > 0
         ? `<div class="rp-tiles">${tile('Interruptions', exact(health.count))}${tile('Total interrupted', gapSec(health.total_s) ? esc(gapSec(health.total_s)) : null)}${tile('Longest interruption', gapSec(health.longest_s) ? esc(gapSec(health.longest_s)) : null)}</div>${causes.length ? `<p class="rp-meta">Causes: ${causes.map(([key, value]) => `${esc(String(key))} × ${exact(value)}`).join(', ')}</p>` : ''}`

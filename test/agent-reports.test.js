@@ -87,14 +87,16 @@ const report = (over = {}) => ({
             const recap = views.recap({ recap: { stream: { id: 1, title: 'A stream', started_at: '2026-11-01T10:00:00Z' }, streamer: { username: 'ann' }, viewers: {}, chat: {}, love: {}, write: { headline: 'A stream', summary: 'It went well.' }, vod: { id: 77, watch_id: 'dQw4w9WgXcQ' }, takes: [{ sec: 95, title: 'A moment' }] } });
             assert.match(recap, /href="https:\/\/openvibe\.video\/watch\?v=dQw4w9WgXcQ"/, 'the recording button is the watch page');
             assert.match(recap, /href="https:\/\/openvibe\.video\/watch\?v=dQw4w9WgXcQ&amp;t=95"/, 'a take is a moment on the watch page');
+            assert.ok(!recap.includes('Stream health'), 'missing health data renders no health section');
             const healthRecap = views.recap({ recap: { stream: { id: 1, title: 'A stream' }, streamer: { username: 'ann' }, viewers: {}, chat: {}, love: {}, write: { headline: 'A stream' }, takes: [],
-                health: { interruptions: { count: 2, total_s: 75, longest_s: 45, causes: { network: 1, restart: 1 } } } } });
+                health: { count: 2, total_s: 119.9, longest_s: 45, causes: { network: 1, restart: 1 } } } });
             assert.match(healthRecap, /Stream health/);
             assert.match(healthRecap, /Interruptions/);
-            assert.match(healthRecap, /1 min 15 s/);
+            assert.match(healthRecap, /2 min 0 s/, '119.9 seconds rounds before splitting minutes and seconds');
+            assert.ok(!healthRecap.includes('1 min 60 s'));
             assert.match(healthRecap, /network × 1/);
             const calmRecap = views.recap({ recap: { stream: { id: 1 }, streamer: { username: 'ann' }, viewers: {}, chat: {}, love: {}, write: {}, takes: [],
-                health: { interruptions: { count: 0, total_s: 0, longest_s: 0, causes: { network: 0 } } } } });
+                health: { count: 0, total_s: 0, longest_s: 0, causes: { network: 0 } } } });
             assert.match(calmRecap, /No interruptions between parts/);
         });
 
