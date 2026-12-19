@@ -293,7 +293,7 @@ function botsSpark(doc, chartNow) {
     const total = points.reduce((a, p) => a + p.n, 0);
     const legend = chartPace.todayNote(points.map((p) => chartPace.bucket(p.day, { chartNow })));
     return `<figure class="rp-vw-botspark"><figcaption><b>Bots</b><span>${exact(total)} ${total === 1 ? 'look' : 'looks'} by day</span></figcaption>
-${daySpark(points, { pace: { chartNow }, label: 'Bots by day', preserve: true })}
+${daySpark(points, { pace: { chartNow }, label: 'Bots by day', preserve: true, separator: ', ', describe: (p) => `${p.day}: ${exact(p.value)} ${p.value === 1 ? 'look' : 'looks'}` })}
 <div class="rp-vw-botspark-days" aria-hidden="true"><span>${esc(rows[0].day)}</span><span>${esc(rows[rows.length - 1].day)}</span></div>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>`;
 }
 

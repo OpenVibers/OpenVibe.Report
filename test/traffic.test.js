@@ -79,7 +79,7 @@ const UA = {
         assert.strictEqual(await verify('', ['.googlebot.com']), '');
     });
 
-    const t = await boot({ db: true });
+    const t = await boot({ db: true, now: () => Date.parse(`${today}T12:30:00Z`) });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-traffic-'));
     const file = path.join(dir, 'ov-traffic.log');
     const dns = {
@@ -201,9 +201,9 @@ const UA = {
             assert.match(page.text, /not really/, 'the fake Googlebot is called out');
             // UI note #519 (12-11): no bare dash; a bot that cannot be checked says so.
             assert.match(page.text, /Can't be checked<\/span>/);
-            assert.match(page.text, /class="tf-w-person"/);
+            assert.match(page.text, /<rect class="tf-w-person rp-chart-pace" stroke-dasharray="4 3"/);
             // UI note #522 (12-11): the chart has a scale, and a week shows each day's number, today 'so far'.
-            assert.match(page.text, /<span class="tf-scale" aria-hidden="true">[\d,]+ a day at most<\/span>/);
+            assert.match(page.text, /<span class="tf-scale" aria-hidden="true">[\d,]+ chart scale per day<\/span>/);
             assert.ok(/<ol class="tf-days"/.test(page.text) || /<figcaption>/.test(page.text), 'the days under the chart');
             // UI notes #518/#523 (12-11): the browsers' count says what it is, and the legend lists every kind, a zero too.
             assert.match(page.text, /Browsers \(people\)/);

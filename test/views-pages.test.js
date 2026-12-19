@@ -86,8 +86,9 @@ function fakeViews({ down = false, hiddenPeople = false } = {}) {
 (async () => {
     const sso = createSsoClient({ site: 'report', baseUrl: 'https://openvibe.report', clientId: 'report', clientSecret: 'x', networkUrl: 'https://openvibe.network', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) });
     const viewsData = fakeViews();
-    const t = await boot({ sso, viewsData });
-    const down = await boot({ sso, viewsData: fakeViews({ down: true }) });
+    const now = () => Date.parse('2026-12-17T12:00:00Z');
+    const t = await boot({ sso, viewsData, now });
+    const down = await boot({ sso, viewsData: fakeViews({ down: true }), now });
     const as = (tok) => ({ headers: { cookie: `ov_token=${tok}` } });
     try {
         await check('signed out: what it is and a sign-in back to /views; nothing is read', async () => {

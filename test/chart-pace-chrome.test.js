@@ -148,7 +148,7 @@ function browserToken() {
                 assert.equal(hour.border, 'dashed');
                 assert.deepEqual(hour.table, ['6', '1']);
                 assert.match(hour.daily, /25 views, 5 watched so far; on pace for 48 views/);
-                assert.match(hour.bots, /3 so far; on pace for 6/);
+                assert.match(hour.bots, /3 looks so far; on pace for 6/);
                 assert.ok(hour.chartWidth <= width && hour.overflow <= 1, `hourly chart fits ${width}: ${JSON.stringify(hour)}`);
                 console.log(`chart pace: ${width}px ${theme}, daily 25→48, hourly 6→12, actual tooltip and table, no overflow`);
             } finally {

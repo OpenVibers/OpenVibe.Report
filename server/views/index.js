@@ -316,7 +316,7 @@ function bars(points, label, { h = 140, pace = null } = {}) {
     return `<figure class="rp-bars"><svg viewBox="0 0 100 ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(`${label}: ${pts.filter((p) => chartPace.visible(p.b)).map(labelFor).join(', ')}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>`
         + `<figcaption><span>${esc(day(first.key))}</span><span>${esc(day(last.key))}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>`;
 }
-function spark(points, { pace = null, label = '', preserve = false } = {}) {
+function spark(points, { pace = null, label = '', preserve = false, describe = null, separator = '; ' } = {}) {
     const W = 240, H = 56;
     const pts = (points || []).map((p) => ({
         value: n(typeof p === 'number' ? p : p?.n), day: p?.day,
@@ -334,7 +334,7 @@ function spark(points, { pace = null, label = '', preserve = false } = {}) {
         const q = xy(p, i);
         if (p.b.state === 'pace') {
             const prev = run.at(-1);
-            const detail = `${day(p.day)}: ${exact(p.value)} so far; on pace for ${exact(chartPace.estimate(p.value, p.b))}`;
+            const detail = `${describe ? describe(p) : `${day(p.day)}: ${exact(p.value)}`} so far; on pace for ${exact(chartPace.estimate(p.value, p.b))}`;
             projected += `<g class="rp-spark-pace" data-date="${esc(p.day)}"><title>${esc(detail)}</title>${prev ? `<path class="rp-spark-line" d="M${pos(prev)} L${pos(q)}" stroke-dasharray="4 3"/>` : ''}<circle cx="${Math.min(W - 3, q[0]).toFixed(1)}" cy="${q[1].toFixed(1)}" r="3" stroke-dasharray="2 2"/></g>`;
             if (run.length) runs.push(run);
             run = [];
@@ -348,7 +348,7 @@ function spark(points, { pace = null, label = '', preserve = false } = {}) {
     }).join('');
     const legend = chartPace.todayNote(data.map((p) => p.b));
     const read = data.filter((p) => p.value != null && chartPace.visible(p.b)).map((p) =>
-        `${day(p.day)} ${exact(p.value)}${p.b.state === 'pace' ? ` so far, on pace for ${exact(chartPace.estimate(p.value, p.b))}` : ''}`).join('; ');
+        `${describe ? describe(p) : `${day(p.day)} ${exact(p.value)}`}${p.b.state === 'pace' ? ` so far, on pace for ${exact(chartPace.estimate(p.value, p.b))}` : ''}`).join(separator);
     const a11y = label ? `role="img" aria-label="${esc(`${label}: ${read}${legend ? `. ${legend}` : ''}`)}"` : 'aria-hidden="true"';
     return `<svg class="rp-spark" viewBox="0 0 ${W} ${H}" ${a11y}>${paths}${projected}</svg>`;
 }
