@@ -147,6 +147,7 @@ function fakeViews() {
             assert.doesNotMatch(pub.text, /of the step before|seen without staying|public views was someone who really watched/);
             assert.ok(pub.text.includes('80 people: 50 new, 30 came back within 30 days'), 'the people split is there');
             assert.ok(pub.text.includes('<b>Watched per impression</b> 10%') && pub.text.includes('<b>Completion</b> 12.5%'), 'the rates are there');
+            assert.ok(pub.text.includes('Public views vs real watchers') && pub.text.includes('<b>5 public views per watch</b>'), 'the inflation ratio is there');
             assert.ok(pub.text.includes('OpenVibe.Live') && pub.text.includes('Clip'), 'by site and by kind are there');
             assert.ok(pub.text.includes('The creator chose to share this side with everyone.'), 'the honesty note says it is shared');
             assert.ok(!pub.text.includes('Only you and admins see this side.'), 'never the private-only wording on a shared page');
