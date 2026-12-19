@@ -192,6 +192,17 @@ const UA = {
             assert.strictEqual(folded('<div role="list">', '', ['<div role="listitem">a</div>']), '<div role="list"><div role="listitem">a</div></div>', 'short: one list, no fold');
         });
 
+        await check('a projected traffic scale can be fractional without changing actual counts', async () => {
+            const { stacked } = require('../server/views/traffic');
+            const html = stacked([
+                { day: '2026-12-18', person: 8 },
+                { day: '2026-12-19', person: 10 },
+            ], { by_who: { person: 18 } }, { chartNow: Date.UTC(2026, 11, 19, 12, 30) });
+            assert.match(html, /<span class="tf-scale" aria-hidden="true">19\.2 chart scale per day<\/span>/);
+            assert.match(html, /<small>so far<\/small><\/span><b>10<\/b>/);
+            assert.match(html, /10 so far; on pace for 19/);
+        });
+
         await check('the pages: the network, a site and a bot, people and bots apart; the API answers the same', async () => {
             const page = await t.get('/traffic');
             assert.strictEqual(page.status, 200, page.text.slice(0, 200));
@@ -203,7 +214,7 @@ const UA = {
             assert.match(page.text, /Can't be checked<\/span>/);
             assert.match(page.text, /<rect class="tf-w-person rp-chart-pace" stroke-dasharray="4 3"/);
             // UI note #522 (12-11): the chart has a scale, and a week shows each day's number, today 'so far'.
-            assert.match(page.text, /<span class="tf-scale" aria-hidden="true">[\d,]+ chart scale per day<\/span>/);
+            assert.match(page.text, /<span class="tf-scale" aria-hidden="true">[\d,]+(?:\.\d+)? chart scale per day<\/span>/);
             assert.ok(/<ol class="tf-days"/.test(page.text) || /<figcaption>/.test(page.text), 'the days under the chart');
             // UI notes #518/#523 (12-11): the browsers' count says what it is, and the legend lists every kind, a zero too.
             assert.match(page.text, /Browsers \(people\)/);
