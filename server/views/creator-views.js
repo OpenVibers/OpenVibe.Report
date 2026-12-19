@@ -125,22 +125,24 @@ function rates(doc) {
     return `<section class="rp-vw-sec rp-vw-rates" aria-labelledby="rp-vw-rates-h"><h2 id="rp-vw-rates-h">Watched per impression and completion</h2><ul class="rp-vw-facts">${rows.join('')}</ul></section>`;
 }
 
-/** Public views vs real watchers: the inflation ratio between everyone's public count and qualifying watches. */
+/**
+ * Public views vs real watchers: two independent Media totals shown together with their comparison ratio.
+ * Qualifying watches can land in a different window or day from a public view, so this is never a conversion rate:
+ * 0 public views with watches is a real state (not hidden), and more watches than views is not clamped to 100 %.
+ */
 function publicVsReal(doc) {
     const t = doc.totals || {};
     const views = num(t.views);
     const watched = num(t.watched);
-    if (views == null || watched == null || views <= 0) return '';
-    const ratio = watched > 0 ? views / watched : null;
-    const mediaShare = num(t.real_share);
-    const rate = mediaShare != null ? mediaShare : watched / views;
-    const pct = Math.round(Math.max(0, Math.min(1, rate)) * 1000) / 10;
-    const ratioText = ratio == null ? 'No qualifying watches yet'
-        : `${ratio >= 100 ? Math.round(ratio).toLocaleString('en-US') : Math.round(ratio * 100) / 100} public views per watch`;
-    const detail = `${exact(views)} public views; ${exact(watched)} watched; ${pct}% of public views became a watch`;
+    if (views == null || watched == null) return '';
+    const ratioText = views === 0 && watched === 0 ? 'No public views or qualifying watches yet'
+        : views === 0 ? 'No public views yet'
+        : watched === 0 ? 'No qualifying watches yet'
+        : `${views >= 100 * watched ? Math.round(views / watched).toLocaleString('en-US') : Math.round((views / watched) * 100) / 100} public views per watch`;
+    const detail = `${exact(views)} public views; ${exact(watched)} watched`;
     return `<section class="rp-vw-sec rp-vw-inflation" aria-labelledby="rp-vw-inflation-h"><h2 id="rp-vw-inflation-h">Public views vs real watchers</h2>
 <p class="rp-vw-people-line"><b>${esc(ratioText)}</b> <small>(${esc(detail)})</small></p>
-<p class="rp-fine">The inflation ratio compares the public views everyone sees with the qualifying watches where someone stayed. Both are Media's own totals for this window and can overlap across days.</p></section>`;
+<p class="rp-fine">A ratio comparison, not a conversion rate: public views and qualifying watches are independent Media totals for this window and can overlap across days.</p></section>`;
 }
 
 // Both independently reported counts share one scale, including their current UTC pace.
