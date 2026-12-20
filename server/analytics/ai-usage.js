@@ -110,12 +110,31 @@ async function rollupDay(store, day) {
     return rows.length;
 }
 
-/** The days that still have raw records, rolled up again (the job calls this every hour). */
+/**
+ * The days that still have raw records, rolled up again (the job calls this every hour). The recent window
+ * (14 days from the job) is re-rolled every pass; beyond it, a day is also re-rolled while its effort breakdown
+ * is still recoverable from raw records — its roll-up predates the effort column (effort = '') or is missing —
+ * so the breakdown is not lost when the raw records are pruned at 90 days. A day whose raw records are already
+ * gone keeps its '' rung: nothing is invented for it.
+ */
 async function rollup(store, { days = 14 } = {}) {
-    const list = await store.db.prepare('SELECT DISTINCT day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days));
+    const recent = await store.db.prepare('SELECT DISTINCT day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days));
+    const recoverable = await store.db.prepare(
+        'SELECT DISTINCT r.day AS day FROM report_ai_usage r WHERE COALESCE(r.effort, ' + SQL_EMPTY + ') <> ' + SQL_EMPTY
+        + ' AND (NOT EXISTS (SELECT 1 FROM report_ai_usage_days d WHERE d.day = r.day)'
+        + ' OR EXISTS (SELECT 1 FROM report_ai_usage_days d WHERE d.day = r.day AND d.effort = ' + SQL_EMPTY + ')) ORDER BY r.day').all();
+    const byDay = new Map();
+    for (const r of recent) byDay.set(String(r.day).slice(0, 10), r.day);
+    let backfilled = 0;
+    for (const r of recoverable) {
+        const key = String(r.day).slice(0, 10);
+        if (!byDay.has(key)) backfilled += 1;
+        byDay.set(key, r.day);
+    }
+    const list = [...byDay.values()];
     let n = 0;
-    for (const r of list) n += await rollupDay(store, r.day);
-    return { days: list.length, rows: n };
+    for (const day of list) n += await rollupDay(store, day);
+    return { days: list.length, rows: n, backfilled_days: backfilled };
 }
 
 /** The raw records go after 90 days; the roll-ups stay. */
@@ -125,14 +144,15 @@ async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}
     return { raw: Number(r && r.changes) || 0 };
 }
 
-/** One row of a group, ready to be answered with. The charged cost of one call is the effort-versus-cost reading (S10). */
+/** One row of a group, ready to be answered with. Only the effort group carries cost_per_call (the S10
+ * effort-versus-cost reading): every legacy group keeps its published report.ai-usage-result@1 shape. */
 function rowOf(group, key, r) {
     const people = Number(r.people) || 0;
     const calls = Number(r.calls) || 0;
     return {
         group, key,
         calls,
-        cost_per_call: calls > 0 ? money((Number(r.charged_usd) || 0) / calls) : null,
+        ...(group === 'effort' ? { cost_per_call: calls > 0 ? money((Number(r.charged_usd) || 0) / calls) : null } : {}),
         people: people >= PEOPLE_FLOOR ? people : 'fewer than 10',
         input: Number(r.tokens_input) || 0,
         output: Number(r.tokens_output) || 0,
@@ -458,7 +478,13 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
             addPersonMeasure(m, personMeasure(r));
         }
     }
-    const rows = [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, m]) => ({ key, ...roundedPersonMeasure(m) }));
+    // Only the effort group's rows carry cost_per_call; legacy groups, totals and by_paid_by keep the
+    // published report.ai-usage-me-result@2 measure shape.
+    const rows = [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, m]) => {
+        const row = { key, ...roundedPersonMeasure(m) };
+        if (group === 'effort') row.cost_per_call = row.calls > 0 ? money(row.charged_usd / row.calls) : null;
+        return row;
+    });
     const totals = roundedPersonMeasure(rows.reduce((t, r) => addPersonMeasure(t, r), emptyPersonMeasure()));
     const by_paid_by = await paidByTotals(store, splits, subject);
     return { group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days }), source };

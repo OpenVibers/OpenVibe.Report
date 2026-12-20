@@ -6,7 +6,8 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const { signDeliveryV2 } = require('openvibe-sdk/events');
-const { serviceAuth } = require('openvibe-contracts');
+const contracts = require('openvibe-contracts');
+const { serviceAuth } = contracts;
 const { boot, check, done } = require('./helpers/boot');
 const { createAiUsageJobs } = require('../server/jobs/ai-usage');
 
@@ -123,6 +124,9 @@ function delivery(event) {
             assert.strictEqual(body.usage[0].key, 'site:design');
             assert.strictEqual(body.usage[0].people, 'fewer than 10', 'a group with fewer than ten people does not count them');
             assert.strictEqual(body.totals.calls, 1);
+            assert.ok(!('cost_per_call' in body.usage[0]), 'legacy operator rows keep their published shape, no cost_per_call');
+            const cv = contracts.validate('report.ai-usage-result@1', body);
+            assert.ok(cv.valid, 'legacy operator response matches report.ai-usage-result@1: ' + JSON.stringify(cv.errors));
         });
 
         await check('the route for a person refuses a caller with no session, privately', async () => {
@@ -181,6 +185,8 @@ function delivery(event) {
             assert.strictEqual(byKey.high.cost_per_call, 0.004, 'the high rung costs more a call: the comparison S10 asks for');
             assert.strictEqual(byKey[''].calls, 1);
             assert.strictEqual(body.totals.calls, 4);
+            assert.ok(!('cost_per_call' in body.totals), 'totals keep the published shape');
+            for (const r of body.usage) assert.deepStrictEqual(Object.keys(r).sort(), ['audio_seconds','cache_read','cache_saved_usd','cache_write','calls','charged_usd','cost_per_call','fee_usd','group','images','input','key','list_cost_usd','output','people','reasoning','video_seconds'].sort(), 'effort rows are the legacy row plus cost_per_call (the updated shape)');
         });
 
         await check('S10: a person can read their own calls by effort, and no other group slips in', async () => {
@@ -189,8 +195,32 @@ function delivery(event) {
             assert.deepStrictEqual(mine.rows.map((r) => r.key), ['high', 'low', 'unknown'], 'the empty rung reads unknown for a person');
             const byKey = Object.fromEntries(mine.rows.map((r) => [r.key, r]));
             assert.strictEqual(byKey.low.calls, 2);
+            assert.strictEqual(byKey.low.cost_per_call, 0.001, 'personal effort rows carry cost_per_call too');
             assert.strictEqual(byKey.high.calls, 1);
+            assert.strictEqual(byKey.high.cost_per_call, 0.004);
+            assert.ok(!('cost_per_call' in mine.totals) && !('cost_per_call' in mine.by_paid_by.own_key), 'personal totals keep the published measure shape');
+            const legacy = await aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'model', now: NOW });
+            assert.ok(legacy.rows.every((r) => !('cost_per_call' in r)), 'legacy personal rows keep their published shape');
             await assert.rejects(() => aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'bogus', now: NOW }), RangeError);
+        });
+
+        await check('S10 backfill: recoverable old days split by effort, pruned days stay unknown, fresh days roll normally', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const store = t.ctx.store;
+            // Migrated-but-recoverable: raw on 2026-08-15, roll-up still the pre-effort single '' row.
+            await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLLOW000000001', subject: SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'low', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.002, charged_usd: 0.002, at: '2026-08-15T10:00:00.000Z' }));
+            await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLHIGH00000001', subject: SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.006, charged_usd: 0.006, at: '2026-08-15T11:00:00.000Z' }));
+            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, charged_usd, list_cost_usd) VALUES ('2026-08-15', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 2, 0.008, 0.008)").run(SUBJECT);
+            // Already-pruned: a '' roll-up on 2026-07-01 with no raw left.
+            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, charged_usd, list_cost_usd) VALUES ('2026-07-01', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 1, 0, 0)").run(SUBJECT);
+            const out = await aiUsage.rollup(store, { days: 1 });
+            assert.ok(out.backfilled_days >= 1, 'the recoverable day is re-rolled outside the 1-day window: ' + JSON.stringify(out));
+            const rec = await db.prepare("SELECT effort, calls FROM report_ai_usage_days WHERE day = '2026-08-15' ORDER BY effort").all();
+            assert.deepStrictEqual(rec.map((r) => [r.effort, Number(r.calls)]), [['high', 1], ['low', 1]], 'recoverable breakdown is restored, not lost at prune');
+            const pruned = await db.prepare("SELECT effort, calls FROM report_ai_usage_days WHERE day = '2026-07-01'").all();
+            assert.deepStrictEqual(pruned.map((r) => [r.effort, Number(r.calls)]), [['', 1]], 'already-pruned history stays the empty rung: nothing invented');
+            const mine = await aiUsage.personUsage(store, { subject: SUBJECT, from: '2026-07-01', to: '2026-07-01', group: 'effort', now: NOW });
+            assert.deepStrictEqual(mine.rows.map((r) => r.key), ['unknown'], 'pruned history reads unknown for a person');
         });
     } finally { await t.close(); }
     done();
