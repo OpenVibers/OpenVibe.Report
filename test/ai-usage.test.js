@@ -145,6 +145,53 @@ function delivery(event) {
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 0);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 0);
         });
+
+        await check('S10: effort survives the roll-up and answers as an effort-versus-cost group', async () => {
+            const post = async (event) => {
+                const d = delivery(event);
+                const r = await t.get('/internal/events', { method: 'POST', headers: d.headers, body: d.raw });
+                assert.strictEqual(r.status, 200, r.text);
+                assert.strictEqual(r.json().outcome, 'usage:recorded', r.text);
+            };
+            await post({ ...usageEvent({ run_id: 'run_EFFORTLOW000000000001', effort: 'low', charged_usd: 0.001, list_cost_usd: 0.002 }), event_id: 'evt_EFFORT001' });
+            await post({ ...usageEvent({ run_id: 'run_EFFORTLOW000000000002', effort: 'low', charged_usd: 0.001, list_cost_usd: 0.002 }), event_id: 'evt_EFFORT002' });
+            await post({ ...usageEvent({ run_id: 'run_EFFORTHIGH00000000001', effort: 'high', charged_usd: 0.004, list_cost_usd: 0.008 }), event_id: 'evt_EFFORT003' });
+            await post({ ...usageEvent({ run_id: 'run_EFFORTNONE00000000001', effort: null, charged_usd: 0 }), event_id: 'evt_EFFORT004' });
+            const jobs = createAiUsageJobs({ config: t.config, store: t.ctx.store, now: () => NOW });
+            await jobs.runOnce();
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 3, 'one roll-up row per rung, the empty rung apart');
+
+            const none = await t.get('/api/v1/ai/usage?group=effort');
+            assert.strictEqual(none.status, 401, 'no token, no effort rows');
+            const wrong = await t.get('/api/v1/ai/usage?group=effort', { headers: { authorization: 'Bearer ' + token(['report.other.read']) } });
+            assert.strictEqual(wrong.status, 403, 'the wrong capability gets no effort rows');
+            const bogus = await t.get('/api/v1/ai/usage?group=bogus', { headers: { authorization: 'Bearer ' + token(['report.ai_usage.read']) } });
+            assert.strictEqual(bogus.status, 422, 'an unknown group is still refused');
+
+            const ok = await t.get('/api/v1/ai/usage?group=effort', { headers: { authorization: 'Bearer ' + token(['report.ai_usage.read']) } });
+            assert.strictEqual(ok.status, 200, ok.text);
+            const body = ok.json();
+            assert.strictEqual(body.group, 'effort');
+            assert.deepStrictEqual(body.usage.map((r) => r.key), ['', 'high', 'low'], 'every rung, the unrecorded one first');
+            const byKey = Object.fromEntries(body.usage.map((r) => [r.key, r]));
+            assert.strictEqual(byKey.low.calls, 2);
+            assert.strictEqual(byKey.low.charged_usd, 0.002);
+            assert.strictEqual(byKey.low.cost_per_call, 0.001, 'the low rung costs a tenth of a cent a call');
+            assert.strictEqual(byKey.high.calls, 1);
+            assert.strictEqual(byKey.high.cost_per_call, 0.004, 'the high rung costs more a call: the comparison S10 asks for');
+            assert.strictEqual(byKey[''].calls, 1);
+            assert.strictEqual(body.totals.calls, 4);
+        });
+
+        await check('S10: a person can read their own calls by effort, and no other group slips in', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const mine = await aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'effort', now: NOW });
+            assert.deepStrictEqual(mine.rows.map((r) => r.key), ['high', 'low', 'unknown'], 'the empty rung reads unknown for a person');
+            const byKey = Object.fromEntries(mine.rows.map((r) => [r.key, r]));
+            assert.strictEqual(byKey.low.calls, 2);
+            assert.strictEqual(byKey.high.calls, 1);
+            await assert.rejects(() => aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'bogus', now: NOW }), RangeError);
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

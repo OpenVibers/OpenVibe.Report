@@ -7,8 +7,8 @@
  * records up by day. The raw records are kept for 90 days; the roll-ups are kept for good.
  *
  * The questions:
- *   usage()      the rows of one group (day, site, model, system, paid_by), for one person or for everyone
- *   personUsage() one person's own rows (day, week, month, provider, model, surface, paid_by), their totals, what
+ *   usage()      the rows of one group (day, site, model, effort, system, paid_by), for one person or for everyone
+ *   personUsage() one person's own rows (day, week, month, provider, model, effort, surface, paid_by), their totals, what
  *               each way of paying cost, and two or three plain lines about them. The person is the one their
  *               session names, never a query parameter.
  *   openTotals() the public totals: the tokens, the cache's share, the own-key share and the spend by week.
@@ -19,9 +19,9 @@
 
 const { recordPerformance, recordTask, performance } = require('./ai-performance');
 
-const GROUPS = { day: 'day', site: 'attribution', model: 'model', system: 'system', paid_by: 'paid_by' };
+const GROUPS = { day: 'day', site: 'attribution', model: 'model', effort: 'effort', system: 'system', paid_by: 'paid_by' };
 /** The groups a person may ask for their own rows. */
-const PERSON_GROUPS = Object.freeze(['day', 'week', 'month', 'provider', 'model', 'surface', 'paid_by']);
+const PERSON_GROUPS = Object.freeze(['day', 'week', 'month', 'provider', 'model', 'effort', 'surface', 'paid_by']);
 const RAW_RETENTION_DAYS = 90;
 const DEFAULT_RANGE_DAYS = 30;
 const MAX_RANGE_DAYS = 400;
@@ -88,22 +88,22 @@ async function recordUsage(t, payload, { occurredAt = null, source = 'events' } 
 /** The rows of one day, recomputed from the raw records (delete-then-insert, so a second pass counts nothing twice). */
 async function rollupDay(store, day) {
     const sql = 'SELECT day, COALESCE(subject, ' + SQL_EMPTY + ') AS subject, attribution, system, surface, COALESCE(provider, ' + SQL_EMPTY + ') AS provider,'
-        + ' COALESCE(model, ' + SQL_EMPTY + ') AS model, paid_by, COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS tokens_input,'
+        + ' COALESCE(model, ' + SQL_EMPTY + ') AS model, COALESCE(effort, ' + SQL_EMPTY + ') AS effort, paid_by, COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS tokens_input,'
         + ' SUM(tokens_output)::bigint AS tokens_output, SUM(tokens_reasoning)::bigint AS tokens_reasoning,'
         + ' SUM(tokens_cache_read)::bigint AS tokens_cache_read, SUM(tokens_cache_write)::bigint AS tokens_cache_write,'
         + ' SUM(images)::bigint AS images, SUM(audio_seconds) AS audio_seconds, SUM(video_seconds) AS video_seconds,'
         + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd,'
         + ' SUM(COALESCE(latency_ms, 0))::bigint AS latency_ms, SUM(attempts)::bigint AS attempts'
-        + ' FROM report_ai_usage WHERE day = ?::date GROUP BY day, subject, attribution, system, surface, provider, model, paid_by';
+        + ' FROM report_ai_usage WHERE day = ?::date GROUP BY day, subject, attribution, system, surface, provider, model, effort, paid_by';
     const rows = await store.db.prepare(sql).all(day);
     await store.db.prepare('DELETE FROM report_ai_usage_days WHERE day = ?::date').run(day);
-    const insert = 'INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, paid_by, calls, tokens_input, tokens_output,'
+    const insert = 'INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, tokens_input, tokens_output,'
         + ' tokens_reasoning, tokens_cache_read, tokens_cache_write, images, audio_seconds, video_seconds, list_cost_usd, charged_usd, fee_usd, cache_saved_usd,'
         + ' latency_ms, attempts, updated_at)'
-        + ' VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())';
+        + ' VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())';
     for (const r of rows) {
         await store.db.prepare(insert)
-            .run(r.day, r.subject, r.attribution, r.system, r.surface, r.provider, r.model, r.paid_by, r.calls, r.tokens_input, r.tokens_output,
+            .run(r.day, r.subject, r.attribution, r.system, r.surface, r.provider, r.model, r.effort, r.paid_by, r.calls, r.tokens_input, r.tokens_output,
                 r.tokens_reasoning, r.tokens_cache_read, r.tokens_cache_write, r.images, r.audio_seconds, r.video_seconds,
                 money(r.list_cost_usd), money(r.charged_usd), money(r.fee_usd), money(r.cache_saved_usd), r.latency_ms, r.attempts);
     }
@@ -125,12 +125,14 @@ async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}
     return { raw: Number(r && r.changes) || 0 };
 }
 
-/** One row of a group, ready to be answered with. */
+/** One row of a group, ready to be answered with. The charged cost of one call is the effort-versus-cost reading (S10). */
 function rowOf(group, key, r) {
     const people = Number(r.people) || 0;
+    const calls = Number(r.calls) || 0;
     return {
         group, key,
-        calls: Number(r.calls) || 0,
+        calls,
+        cost_per_call: calls > 0 ? money((Number(r.charged_usd) || 0) / calls) : null,
         people: people >= PEOPLE_FLOOR ? people : 'fewer than 10',
         input: Number(r.tokens_input) || 0,
         output: Number(r.tokens_output) || 0,
@@ -161,7 +163,7 @@ const MEASURES = 'COUNT(DISTINCT NULLIF(subject, ' + SQL_EMPTY + '))::bigint AS 
     + ' SUM(audio_seconds) AS audio_seconds, SUM(video_seconds) AS video_seconds,'
     + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd';
 
-/** The usage rows of one group: 'day', 'site', 'model', 'system' or 'paid_by'. */
+/** The usage rows of one group: 'day', 'site', 'model', 'effort', 'system' or 'paid_by'. */
 async function usage(store, { from = null, to = null, group = 'day', subject = null } = {}) {
     const column = GROUPS[group];
     if (!column) throw new Error('group must be one of ' + Object.keys(GROUPS).join(', '));
@@ -309,6 +311,7 @@ const PERSON_BUCKETS = {
     day: 'day::text', week: 'day::text', month: 'day::text',
     provider: 'COALESCE(provider, ' + SQL_EMPTY + ')',
     model: 'COALESCE(model, ' + SQL_EMPTY + ')',
+    effort: 'COALESCE(effort, ' + SQL_EMPTY + ')',
     surface: 'surface',
     paid_by: 'paid_by',
 };
