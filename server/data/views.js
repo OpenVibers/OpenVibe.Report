@@ -48,9 +48,9 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         }
     }
 
-    async function fetchAggregate(query, { real = false, extra = null } = {}) {
+    async function fetchAggregate(query, { real = false, extra = null, timeoutMs: budgetMs = timeoutMs } = {}) {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        const timer = setTimeout(() => ctrl.abort(), budgetMs);
         try {
             const token = real ? await serviceToken() : null;
             // The pinned SDK (0.216.0) does not forward by_hour/people/by_kind yet; pass those Media filters through `extra`
@@ -115,7 +115,7 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     }
 
     async function load(query, opts = {}) {
-        if (opts.real) return await fetchAggregate(query, { real: true, extra: opts.extra });
+        if (opts.real) return await fetchAggregate(query, { real: true, extra: opts.extra, timeoutMs: opts.timeoutMs });
         const key = JSON.stringify({ query, extra: opts.extra || null });
         const kept = cache.get(key);
         if (kept && now() - kept.at < TTL_MS) return kept.data;
@@ -150,8 +150,8 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
          * Any aggregate Read media answers (scope, creator, item, by_day, offset_days, limit): real=1 with the service
          * token. `extra` carries Media aggregate filters the pinned SDK does not forward yet (by_hour, people).
          */
-        aggregate(query = {}, { real = false, extra = null } = {}) {
-            return load({ ...query }, { real: !!real, extra });
+        aggregate(query = {}, { real = false, extra = null, timeoutMs: budgetMs = null } = {}) {
+            return load({ ...query }, { real: !!real, extra, timeoutMs: budgetMs || undefined });
         },
         /** Many items' counts at once (Media /counts?refs=, 50 a call); real=1 with the service token. */
         async counts(refs, { real = false } = {}) {

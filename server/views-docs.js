@@ -10,7 +10,51 @@ const viewsNumbers = require('./views-numbers');
 const REF_SERVICE = /^[a-z][a-z0-9-]{1,39}$/;
 // Media #641 filters the pinned SDK 0.216.0 does not forward yet: views by hour, by kind and new vs returning people.
 const EXTRA_FILTERS = { by_hour: 1, people: 1, by_kind: 1 };
+const LIVE_EXTRA = { now: 1 };
+const LIVE_BUDGET_MS = 500;
+const HISTORY_COUNTS = ['views', 'impressions', 'previews', 'opens', 'plays', 'bot_views', 'watched', 'people', 'engaged', 'completed', 'watch_seconds', 'chats', 'peak_concurrent'];
+
+/** Live presence stays off by default until Media #758 (live-heartbeat freshness) is deployed and one full
+ * 90-second window has passed after that deploy; only then set VIEWS_LIVE_NOW=1. Ordinary traffic could revive an expired count on Media main. */
+const liveNowEnabled = () => process.env.VIEWS_LIVE_NOW === '1';
 const REF_KIND = /^[a-z][a-z0-9_]{1,39}$/;
+
+/** Active watchers (Media now=1, plan views-analytics): live heartbeats in the last 90 s, real answers only; null when absent, never 0 guessed.
+ * Only a safe non-negative integer JSON number is a verified count: strings, booleans, fractions, negatives and unsafe integers are rejected. */
+function liveNowOf(answer) {
+    const v = answer && answer.totals && answer.totals.live_now;
+    return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+}
+
+/** The optional live read: bounded on its own deadline and null on failure, so it never holds or takes
+ * the historical numbers down (the shared client's normal timeout is four seconds). */
+async function liveCount(viewsData, query) {
+    let timer;
+    try {
+        const ask = viewsData.aggregate({ ...query, limit: 1 }, { real: true, extra: LIVE_EXTRA, timeoutMs: LIVE_BUDGET_MS });
+        const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(null), LIVE_BUDGET_MS); });
+        return liveNowOf(await Promise.race([ask, deadline]));
+    } catch { return null; }
+    finally { clearTimeout(timer); }
+}
+
+/** Raw historical totals never publish a live count: live_now/live_* can only come from the gated, validated live read. */
+function stripLive(totals) {
+    const out = {};
+    for (const [key, value] of Object.entries(totals || {})) if (!/^live_/i.test(key)) out[key] = value;
+    return out;
+}
+
+/** A raw historical totals object is only trusted when every present count is a safe non-negative integer. */
+function validTotals(totals) {
+    if (!totals || typeof totals !== 'object' || Array.isArray(totals)) return false;
+    for (const key of HISTORY_COUNTS) {
+        const v = totals[key];
+        if (v === undefined || v === null) continue;
+        if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) return false;
+    }
+    return true;
+}
 
 /** Network role admin or owner reads every creator's numbers. */
 const isViewsAdmin = (user) => Boolean(user && ['admin', 'owner'].includes(String(user.role || '').trim().toLowerCase()));
@@ -23,21 +67,26 @@ function viewDays(raw) {
 }
 
 /** The signed-in creator's own views over `days`, or null when Media did not answer any part. */
-async function meDoc(viewsData, subject, days) {
-    const [current, sites, items, previous] = await Promise.all([
+async function meDoc(viewsData, subject, days, { includeLive = true } = {}) {
+    const wantLive = includeLive && liveNowEnabled();
+    const [current, sites, items, previous, live] = await Promise.all([
         viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS }),
         viewsData.aggregate({ scope: 'site', creator: subject, days, limit: 50 }, { real: true }),
         viewsData.aggregate({ scope: 'item', creator: subject, days, limit: 20 }, { real: true }),
         viewsData.aggregate({ scope: 'creator', id: subject, days, offset_days: days }, { real: true }),
+        wantLive ? liveCount(viewsData, { scope: 'creator', id: subject, days }) : Promise.resolve(null),
     ]);
     if (!current || !sites || !items || !previous) return null;
+    if (!validTotals(current.totals) || !validTotals(previous.totals)) return null;
+    const currentTotals = stripLive(current.totals), previousTotals = stripLive(previous.totals);
     return {
         subject, days, from: current.from, to: current.to,
-        totals: current.totals,
-        previous: { from: previous.from, to: previous.to, totals: previous.totals },
-        change_pct: viewsNumbers.changePct(current.totals, previous.totals),
-        funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
-        by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
+        totals: currentTotals,
+        live_now: live,
+        previous: { from: previous.from, to: previous.to, totals: previousTotals },
+        change_pct: viewsNumbers.changePct(currentTotals, previousTotals),
+        funnel: viewsNumbers.funnelOf(currentTotals, previousTotals),
+        by_site: viewsNumbers.withViewShare(sites.rows, currentTotals.views),
         by_day: current.daily || [],
         top_items: items.rows,
         // Which crawlers looked (Media 0036, by_agent): [{ agent, views }], an empty list from a Media without it.
@@ -71,20 +120,24 @@ async function itemDoc(viewsData, { user, subject, ref, days }) {
     if (!current.rows.length) return { status: 'not_found' };
     const creator = current.rows[0].creator || null;
     if (!isViewsAdmin(user) && creator !== subject) return { status: 'denied' };
-    const [sites, previous] = await Promise.all([
+    const [sites, previous, live] = await Promise.all([
         viewsData.aggregate({ scope: 'site', service, kind, item_id: id, days, limit: 50 }, { real: true }),
         viewsData.aggregate({ scope: 'item', service, kind, id, days, offset_days: days }, { real: true }),
+        liveNowEnabled() ? liveCount(viewsData, { scope: 'item', service, kind, id, days }) : Promise.resolve(null),
     ]);
     if (!sites || !previous) return { status: 'down' };
+    if (!validTotals(current.totals) || !validTotals(previous.totals)) return { status: 'down' };
+    const currentTotals = stripLive(current.totals), previousTotals = stripLive(previous.totals);
     return {
         status: 'ok',
         doc: {
             service, kind, id, days, from: current.from, to: current.to, creator,
-            totals: current.totals,
-            previous: { from: previous.from, to: previous.to, totals: previous.totals },
-            change_pct: viewsNumbers.changePct(current.totals, previous.totals),
-            funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
-            by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
+            totals: currentTotals,
+            live_now: live,
+            previous: { from: previous.from, to: previous.to, totals: previousTotals },
+            change_pct: viewsNumbers.changePct(currentTotals, previousTotals),
+            funnel: viewsNumbers.funnelOf(currentTotals, previousTotals),
+            by_site: viewsNumbers.withViewShare(sites.rows, currentTotals.views),
             by_day: current.daily || [],
             bots: Array.isArray(current.bots) ? current.bots : [],
             hours: Array.isArray(current.hours) ? current.hours : [],
@@ -113,4 +166,4 @@ function curveOf(buckets) {
     return { people: total, points, half_at_pct: half ? half.at_pct : null, finished_pct: Math.round(((Number(buckets[19]) || 0) / total) * 1000) / 10 };
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, MIN_PEOPLE };
+module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, liveNowOf, validTotals, MIN_PEOPLE };
