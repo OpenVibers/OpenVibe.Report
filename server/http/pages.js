@@ -168,7 +168,7 @@ function createPageRoutes(ctx) {
         } catch { return null; }
     };
     const publicViewsHtml = async (subject, username) => {
-        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30).catch(() => null) : null;
+        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30, { includeLive: false }).catch(() => null) : null;
         return creatorViews.publicViewsSection(doc, { username, chartNow: chartNow() });
     };
     // Open data downloads: the daily numbers as JSON and CSV under CC BY 4.0. Nothing private or per-person is in them.
