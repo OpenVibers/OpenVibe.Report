@@ -56,14 +56,14 @@ function fakeViews(totals, { live = null, liveThrows = false, liveHangs = false,
     assert.strictEqual(liveNowOf({ totals: { live_now: Infinity } }), null);
 
     // Copy distinguishes creator, own item and admin item; malformed counts are omitted.
-    assert.ok(activeWatchers({ live_now: 12 }, { scope: 'creator' }).includes('12 people are watching one of your items right now'));
-    assert.ok(activeWatchers({ live_now: 1 }, { scope: 'creator' }).includes('1 person is watching one of your items right now'));
-    assert.ok(activeWatchers({ live_now: 0 }, { scope: 'creator' }).includes('No one is watching any of your items right now'));
-    assert.ok(activeWatchers({ live_now: 12 }, { scope: 'item' }).includes('12 people are watching this item right now'));
-    assert.ok(activeWatchers({ live_now: 0 }, { scope: 'item' }).includes('No one is watching this item right now'));
-    assert.ok(activeWatchers({ live_now: 1 }, { scope: 'item', admin: true }).includes('1 person is watching this item right now (admin view)'));
-    assert.ok(activeWatchers({ live_now: 0 }, { scope: 'item', admin: true }).includes('No one is watching this item right now (admin view)'));
-    assert.ok(activeWatchers({ live_now: 0 }).includes('live heartbeats in the last 90 seconds; counts only, never who'));
+    assert.ok(activeWatchers({ live_now: 12 }, { scope: 'creator' }).includes('12 active viewers are watching one of your items right now'));
+    assert.ok(activeWatchers({ live_now: 1 }, { scope: 'creator' }).includes('1 active viewer is watching one of your items right now'));
+    assert.ok(activeWatchers({ live_now: 0 }, { scope: 'creator' }).includes('No active viewers are watching any of your items right now'));
+    assert.ok(activeWatchers({ live_now: 12 }, { scope: 'item' }).includes('12 active viewers are watching this item right now'));
+    assert.ok(activeWatchers({ live_now: 0 }, { scope: 'item' }).includes('No active viewers are watching this item right now'));
+    assert.ok(activeWatchers({ live_now: 1 }, { scope: 'item', admin: true }).includes('1 active viewer is watching this item right now (admin view)'));
+    assert.ok(activeWatchers({ live_now: 0 }, { scope: 'item', admin: true }).includes('No active viewers are watching this item right now (admin view)'));
+    assert.ok(activeWatchers({ live_now: 0 }).includes('active viewers from live heartbeats in the last 90 seconds, including anonymous sessions; counts only, never who'));
     assert.strictEqual(activeWatchers({}), '');
     assert.strictEqual(activeWatchers({ live_now: null }), '');
     assert.strictEqual(activeWatchers({ live_now: 'nope' }), '');
@@ -93,7 +93,9 @@ function fakeViews(totals, { live = null, liveThrows = false, liveHangs = false,
     const hung = await meDoc(fakeViews({ ...TOTALS }, { liveHangs: true }), CREATOR, 30);
     assert.ok(hung && hung.totals.views === 500, 'a hanging optional live read keeps history');
     assert.strictEqual(hung.live_now, null);
-    assert.ok(Date.now() - hangStart < 1500, 'a private history read bounds the optional live wait independently');
+    const hungMs = Date.now() - hangStart;
+    assert.ok(hungMs >= 450, `the hang test really waits for the 500 ms deadline (${hungMs} ms)`);
+    assert.ok(hungMs < 1500, 'a private history read bounds the optional live wait independently');
     for (const bad of [{ views: '10' }, { people: 1.5 }, { watched: -1 }, { engaged: Number.MAX_SAFE_INTEGER + 1 }, { impressions: true }]) {
         assert.strictEqual(await meDoc(fakeViews({ ...TOTALS }, { live: 2, prevTotals: { ...TOTALS, ...bad } }), CREATOR, 30), null, `malformed previous totals rejected: ${JSON.stringify(bad)}`);
         assert.strictEqual(validTotals({ ...TOTALS, ...bad }), false);
@@ -115,25 +117,42 @@ function fakeViews(totals, { live = null, liveThrows = false, liveHangs = false,
     assert.ok(itemDown.doc.totals.views === 500 && itemDown.doc.live_now === null);
     const itemFrac = await itemDoc(fakeViews({ ...TOTALS }, { live: 1.25 }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
     assert.strictEqual(itemFrac.doc.live_now, null);
+    const itemHangStart = Date.now();
+    const itemHung = await itemDoc(fakeViews({ ...TOTALS }, { liveHangs: true }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
+    const itemHungMs = Date.now() - itemHangStart;
+    assert.strictEqual(itemHung.status, 'ok');
+    assert.ok(itemHung.doc.totals.views === 500 && itemHung.doc.live_now === null, 'item history survives a hanging optional live read');
+    assert.ok(itemHungMs >= 450 && itemHungMs < 1500, `the item hang test waits the 500 ms deadline (${itemHungMs} ms)`);
     const itemBad = await itemDoc(fakeViews({ ...TOTALS }, { live: 2, prevTotals: { ...TOTALS, watched: 1.5 } }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
     assert.strictEqual(itemBad.status, 'down', 'malformed previous item totals reject the raw history');
     const itemBadCurrent = await itemDoc(fakeViews({ ...TOTALS }, { live: 2, itemTotals: { ...TOTALS, views: '9' } }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
     assert.strictEqual(itemBadCurrent.status, 'down', 'malformed current item totals reject the raw history');
+
+    // Raw history totals never publish live counts: only the gated, validated live_now field may.
+    const rawLive = await meDoc(fakeViews({ ...TOTALS, live_now: 99, live_peak: 7 }, { live: 4, prevTotals: { ...TOTALS, live_now: 88 } }), CREATOR, 30);
+    assert.strictEqual(rawLive.live_now, 4);
+    assert.strictEqual(Object.hasOwn(rawLive.totals, 'live_now'), false, 'current raw totals strip live_now');
+    assert.strictEqual(Object.hasOwn(rawLive.totals, 'live_peak'), false, 'current raw totals strip live_peak');
+    assert.strictEqual(Object.hasOwn(rawLive.previous.totals, 'live_now'), false, 'previous raw totals strip live_now');
+    const rawLiveItem = await itemDoc(fakeViews({ ...TOTALS, live_now: 99 }, { live: 2, itemTotals: { ...TOTALS, live_now: 77 }, prevTotals: { ...TOTALS, live_now: 66 } }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
+    assert.strictEqual(rawLiveItem.doc.live_now, 2);
+    assert.strictEqual(Object.hasOwn(rawLiveItem.doc.totals, 'live_now'), false);
+    assert.strictEqual(Object.hasOwn(rawLiveItem.doc.previous.totals, 'live_now'), false);
 
     // The creator page draws the line even when the history is empty; item page distinguishes own and admin copy.
     const user = { username: 'maker', display_name: 'Maker', subject_id: CREATOR, role: 'user' };
     const admin = { username: 'staff', display_name: 'Staff', subject_id: OTHER, role: 'admin' };
     const pageDoc = { ...doc, service: 'live', kind: 'clip', id: '12', creator: CREATOR, change_pct: {}, funnel: {}, by_site: [], by_day: [], top_items: [], bots: [], hours: [], people: null, by_kind: [] };
     assert.ok(viewsPage({ user, doc: pageDoc, days: 30 }).includes('Watching now'));
-    assert.ok(viewsPage({ user, doc: pageDoc, days: 30 }).includes('4 people are watching one of your items right now'));
-    assert.ok(viewsItemPage({ user, doc: pageDoc, days: 30 }).includes('4 people are watching this item right now'));
+    assert.ok(viewsPage({ user, doc: pageDoc, days: 30 }).includes('4 active viewers are watching one of your items right now'));
+    assert.ok(viewsItemPage({ user, doc: pageDoc, days: 30 }).includes('4 active viewers are watching this item right now'));
     assert.ok(!viewsItemPage({ user, doc: pageDoc, days: 30 }).includes('(admin view)'));
-    assert.ok(viewsItemPage({ user: admin, doc: pageDoc, days: 30 }).includes('4 people are watching this item right now (admin view)'));
+    assert.ok(viewsItemPage({ user: admin, doc: pageDoc, days: 30 }).includes('4 active viewers are watching this item right now (admin view)'));
     const emptyDoc = { ...pageDoc, totals: { views: 0, impressions: 0, watched: 0, people: 0, engaged: 0, completed: 0, watch_seconds: 0 }, live_now: 0 };
     const emptyPage = viewsPage({ user, doc: emptyDoc, days: 30 });
-    assert.ok(emptyPage.includes('Watching now') && emptyPage.includes('No one is watching any of your items right now'), 'a verified zero shows with empty history');
+    assert.ok(emptyPage.includes('Watching now') && emptyPage.includes('No active viewers are watching any of your items right now'), 'a verified zero shows with empty history');
     const emptyLive = viewsPage({ user, doc: { ...emptyDoc, live_now: 2 }, days: 30 });
-    assert.ok(emptyLive.includes('2 people are watching one of your items right now'), 'a verified live count shows with empty history');
+    assert.ok(emptyLive.includes('2 active viewers are watching one of your items right now'), 'a verified live count shows with empty history');
     const offline = viewsPage({ user, doc: { ...pageDoc, live_now: null }, days: 30 });
     assert.ok(!offline.includes('id="rp-vw-live-h"'), 'without the count the section is left out');
 

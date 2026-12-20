@@ -14,7 +14,8 @@ const LIVE_EXTRA = { now: 1 };
 const LIVE_BUDGET_MS = 500;
 const HISTORY_COUNTS = ['views', 'impressions', 'previews', 'opens', 'plays', 'bot_views', 'watched', 'people', 'engaged', 'completed', 'watch_seconds', 'chats', 'peak_concurrent'];
 
-/** Live presence stays off until Media #758 (live-heartbeat freshness) is deployed: ordinary traffic could revive an expired count on Media main. */
+/** Live presence stays off by default until Media #758 (live-heartbeat freshness) is deployed and one full
+ * 90-second window has passed after that deploy; only then set VIEWS_LIVE_NOW=1. Ordinary traffic could revive an expired count on Media main. */
 const liveNowEnabled = () => process.env.VIEWS_LIVE_NOW === '1';
 const REF_KIND = /^[a-z][a-z0-9_]{1,39}$/;
 
@@ -31,10 +32,17 @@ async function liveCount(viewsData, query) {
     let timer;
     try {
         const ask = viewsData.aggregate({ ...query, limit: 1 }, { real: true, extra: LIVE_EXTRA, timeoutMs: LIVE_BUDGET_MS });
-        const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(null), LIVE_BUDGET_MS); if (timer.unref) timer.unref(); });
+        const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(null), LIVE_BUDGET_MS); });
         return liveNowOf(await Promise.race([ask, deadline]));
     } catch { return null; }
     finally { clearTimeout(timer); }
+}
+
+/** Raw historical totals never publish a live count: live_now/live_* can only come from the gated, validated live read. */
+function stripLive(totals) {
+    const out = {};
+    for (const [key, value] of Object.entries(totals || {})) if (!/^live_/i.test(key)) out[key] = value;
+    return out;
 }
 
 /** A raw historical totals object is only trusted when every present count is a safe non-negative integer. */
@@ -70,14 +78,15 @@ async function meDoc(viewsData, subject, days, { includeLive = true } = {}) {
     ]);
     if (!current || !sites || !items || !previous) return null;
     if (!validTotals(current.totals) || !validTotals(previous.totals)) return null;
+    const currentTotals = stripLive(current.totals), previousTotals = stripLive(previous.totals);
     return {
         subject, days, from: current.from, to: current.to,
-        totals: current.totals,
+        totals: currentTotals,
         live_now: live,
-        previous: { from: previous.from, to: previous.to, totals: previous.totals },
-        change_pct: viewsNumbers.changePct(current.totals, previous.totals),
-        funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
-        by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
+        previous: { from: previous.from, to: previous.to, totals: previousTotals },
+        change_pct: viewsNumbers.changePct(currentTotals, previousTotals),
+        funnel: viewsNumbers.funnelOf(currentTotals, previousTotals),
+        by_site: viewsNumbers.withViewShare(sites.rows, currentTotals.views),
         by_day: current.daily || [],
         top_items: items.rows,
         // Which crawlers looked (Media 0036, by_agent): [{ agent, views }], an empty list from a Media without it.
@@ -118,16 +127,17 @@ async function itemDoc(viewsData, { user, subject, ref, days }) {
     ]);
     if (!sites || !previous) return { status: 'down' };
     if (!validTotals(current.totals) || !validTotals(previous.totals)) return { status: 'down' };
+    const currentTotals = stripLive(current.totals), previousTotals = stripLive(previous.totals);
     return {
         status: 'ok',
         doc: {
             service, kind, id, days, from: current.from, to: current.to, creator,
-            totals: current.totals,
+            totals: currentTotals,
             live_now: live,
-            previous: { from: previous.from, to: previous.to, totals: previous.totals },
-            change_pct: viewsNumbers.changePct(current.totals, previous.totals),
-            funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
-            by_site: viewsNumbers.withViewShare(sites.rows, current.totals && current.totals.views),
+            previous: { from: previous.from, to: previous.to, totals: previousTotals },
+            change_pct: viewsNumbers.changePct(currentTotals, previousTotals),
+            funnel: viewsNumbers.funnelOf(currentTotals, previousTotals),
+            by_site: viewsNumbers.withViewShare(sites.rows, currentTotals.views),
             by_day: current.daily || [],
             bots: Array.isArray(current.bots) ? current.bots : [],
             hours: Array.isArray(current.hours) ? current.hours : [],

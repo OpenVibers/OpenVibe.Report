@@ -154,15 +154,15 @@ function activeWatchers(doc, { scope = 'creator', admin = false } = {}) {
     const live = raw;
     let line;
     if (scope === 'item') {
-        const base = live === 0 ? 'No one is watching this item right now'
-            : `${exact(live)} ${live === 1 ? 'person is' : 'people are'} watching this item right now`;
+        const base = live === 0 ? 'No active viewers are watching this item right now'
+            : `${exact(live)} ${live === 1 ? 'active viewer is' : 'active viewers are'} watching this item right now`;
         line = admin ? `${base} (admin view)` : base;
     } else {
-        line = live === 0 ? 'No one is watching any of your items right now'
-            : `${exact(live)} ${live === 1 ? 'person is' : 'people are'} watching one of your items right now`;
+        line = live === 0 ? 'No active viewers are watching any of your items right now'
+            : `${exact(live)} ${live === 1 ? 'active viewer is' : 'active viewers are'} watching one of your items right now`;
     }
     return `<section class="rp-vw-sec rp-vw-live" aria-labelledby="rp-vw-live-h"><h2 id="rp-vw-live-h">Watching now</h2>
-<p class="rp-vw-people-line"><b>${esc(line)}</b> <small>(live heartbeats in the last 90 seconds; counts only, never who)</small></p></section>`;
+<p class="rp-vw-people-line"><b>${esc(line)}</b> <small>(active viewers from live heartbeats in the last 90 seconds, including anonymous sessions; counts only, never who)</small></p></section>`;
 }
 
 // Both independently reported counts share one scale, including their current UTC pace.
