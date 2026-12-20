@@ -9,8 +9,16 @@ const viewsNumbers = require('./views-numbers');
 
 const REF_SERVICE = /^[a-z][a-z0-9-]{1,39}$/;
 // Media #641 filters the pinned SDK 0.216.0 does not forward yet: views by hour, by kind and new vs returning people.
-const EXTRA_FILTERS = { by_hour: 1, people: 1, by_kind: 1 };
+const EXTRA_FILTERS = { by_hour: 1, people: 1, by_kind: 1, now: 1 };
 const REF_KIND = /^[a-z][a-z0-9_]{1,39}$/;
+
+/** Active watchers (Media now=1, plan views-analytics): live heartbeats in the last 90 s, real answers only; null when absent, never 0 guessed. */
+function liveNowOf(answer) {
+    const v = answer && answer.totals && answer.totals.live_now;
+    if (v == null || v === '' || typeof v === 'boolean') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
 
 /** Network role admin or owner reads every creator's numbers. */
 const isViewsAdmin = (user) => Boolean(user && ['admin', 'owner'].includes(String(user.role || '').trim().toLowerCase()));
@@ -34,6 +42,7 @@ async function meDoc(viewsData, subject, days) {
     return {
         subject, days, from: current.from, to: current.to,
         totals: current.totals,
+        live_now: liveNowOf(current),
         previous: { from: previous.from, to: previous.to, totals: previous.totals },
         change_pct: viewsNumbers.changePct(current.totals, previous.totals),
         funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
@@ -81,6 +90,7 @@ async function itemDoc(viewsData, { user, subject, ref, days }) {
         doc: {
             service, kind, id, days, from: current.from, to: current.to, creator,
             totals: current.totals,
+            live_now: liveNowOf(current),
             previous: { from: previous.from, to: previous.to, totals: previous.totals },
             change_pct: viewsNumbers.changePct(current.totals, previous.totals),
             funnel: viewsNumbers.funnelOf(current.totals, previous.totals),
@@ -113,4 +123,4 @@ function curveOf(buckets) {
     return { people: total, points, half_at_pct: half ? half.at_pct : null, finished_pct: Math.round(((Number(buckets[19]) || 0) / total) * 1000) / 10 };
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, MIN_PEOPLE };
+module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, liveNowOf, MIN_PEOPLE };

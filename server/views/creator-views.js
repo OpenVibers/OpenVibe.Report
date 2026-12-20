@@ -145,6 +145,17 @@ function publicVsReal(doc) {
 <p class="rp-fine">A ratio comparison, not a conversion rate: public views and qualifying watches are independent Media totals for this window and can overlap across days.</p></section>`;
 }
 
+/** Active watchers right now: Media's live heartbeats in the last 90 seconds (now=1), counts only, never who.
+ * Shown only when Media answered the live_now count for a real answer; a missing count is left out, never 0 guessed. */
+function activeWatchers(doc) {
+    const live = num(doc && doc.live_now);
+    if (live == null || live < 0) return '';
+    const line = live === 0 ? 'No one is watching any of your items right now'
+        : `${exact(live)} ${live === 1 ? 'person is' : 'people are'} watching one of your items right now`;
+    return `<section class="rp-vw-sec rp-vw-live" aria-labelledby="rp-vw-live-h"><h2 id="rp-vw-live-h">Watching now</h2>
+<p class="rp-vw-people-line"><b>${esc(line)}</b> <small>(live heartbeats in the last 90 seconds; counts only, never who)</small></p></section>`;
+}
+
 // Both independently reported counts share one scale, including their current UTC pace.
 function daily(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
@@ -344,6 +355,7 @@ function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 
     if (!doc || !doc.totals) return `${head}<p class="rp-fine">The view numbers did not answer just now.</p></section>`;
     const body = `${head}
 ${headline(doc)}
+${activeWatchers(doc)}
 ${peopleSplit(doc)}
 ${publicVsReal(doc)}
 ${activity(doc, { shared: true })}
@@ -368,6 +380,7 @@ function viewsPage({ chartNow = Date.now(), user, doc, days = 30, showReal = fal
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' }) : `${headline(doc)}
+${activeWatchers(doc)}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
 ${publicVsReal(doc)}
@@ -384,6 +397,7 @@ function viewsItemPage({ chartNow = Date.now(), user, doc, days = 30, retention 
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
 <p class="rp-lede">${own ? 'Yours' : 'Seen as an admin'} · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p>${tabs('/views/i', days, extra)}</div></header>
 ${headline(doc, true)}
+${activeWatchers(doc)}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
 ${publicVsReal(doc)}
@@ -407,4 +421,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, publicVsReal, showRealPanel, publicViewsSection };
+module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, publicVsReal, activeWatchers, showRealPanel, publicViewsSection };
