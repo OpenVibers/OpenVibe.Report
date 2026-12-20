@@ -104,6 +104,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
             { loc: abs('/datasets'), changefreq: 'daily', priority: 0.9 },
             { loc: abs('/traffic'), changefreq: 'daily', priority: 0.8 },
             { loc: abs('/design'), changefreq: 'weekly', priority: 0.6 },
+            { loc: abs('/glossary'), changefreq: 'weekly', priority: 0.6 },
             ...reports.map((rep) => ({ loc: abs('/s/' + encodeURIComponent(rep.id)), changefreq: 'daily', priority: 0.6 })),
             // A person's public stats page is crawlable only when they published a section; the private default is
             // never in the sitemap. The last modification is the snapshot they last computed.
@@ -130,6 +131,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                     { title: 'Open datasets', url: abs('/datasets'), note: 'daily page views/new accounts and public OpenVibe.Live streams/viewers as JSON and CSV under CC BY 4.0' },
                     { title: 'Who visits OpenVibe', url: abs('/traffic'), note: 'people and bots on every site, and who reads llms.txt, robots.txt and sitemaps' },
                     { title: 'Design health', url: abs('/design'), note: 'how closely each site follows the shared design kit, read from its code; per site at /design/<site>' },
+                    { title: 'Glossary', url: abs('/glossary'), note: 'the OpenVibe terms whose official page lives on OpenVibe.Report, each with its summary and official page; JSON at /api/glossary' },
                     { title: 'The Rundown', url: 'https://openvibe.live/rundown', note: 'what streamers talked about, topic by topic (OpenVibe.Live is its canonical home)' },
                     { title: 'AI model comparison', url: 'https://openvibe.compare/ai', note: 'the leaderboard, ratings, prices and measured speed of every AI model now live on OpenVibe.Compare' },
                     { title: 'The AI Arena', url: 'https://openvibe.compare/arena', note: 'two anonymous answers to one prompt; your vote moves the ratings' },

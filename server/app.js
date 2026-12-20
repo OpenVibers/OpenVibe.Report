@@ -52,6 +52,7 @@ const { createApi } = require('./http/api');
 const { createPageRoutes, createPublicPages } = require('./http/pages');
 const { createViewsClient } = require('./data/views');
 const { createDiscoveryRoutes } = require('./http/discovery');
+const { createGlossary, createGlossaryRoutes } = require('./http/glossary');
 const { createInternalRoutes } = require('./http/internal');
 const { createServiceReadiness } = require('./observability');
 const { createSsoClient } = require('openvibe-sdk/sso');
@@ -399,6 +400,17 @@ async function createApp(opts = {}) {
         handler: (req, res) => contracts.http.sendProblem(res, 429, 'rate_limited', { detail: 'too many requests from this address; retry shortly', ctx: req.ov }),
     }));
     app.use('/api/v1', createApi({ network, live, bench, aiCatalogue, analytics, aiUsage, aiExchange, sessionReports, meStats, popularity, viewsData, trafficStore: store, config, now, log }));
+    // /glossary and /api/glossary (plan-link-graph-1218 piece 7): the OpenVibe terms whose official page lives on
+    // Report, from the network registry; mounted before the /api catch-all and the page routes.
+    const glossary = opts.glossary || createGlossary({
+        fetchImpl,
+        termsUrl: config.glossary.termsUrl,
+        timeoutMs: config.glossary.timeoutMs,
+        now,
+        log,
+    });
+    ctx.glossary = glossary;
+    app.use(createGlossaryRoutes({ glossary, config }));
     app.use('/api', (req, res) => contracts.http.sendProblem(res, 404, 'route.not_found', { detail: 'No such API route', ctx: req.ov }));
 
     // ── Crawl artifacts, then the pages ─────────────────────

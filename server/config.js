@@ -48,6 +48,12 @@ function load(env = process.env) {
         identityHandles: env.REPORT_NETWORK_USERNAMES === '1',
         networkPublicUrl,
         networkInternalUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
+        // OpenVibe.Network's term registry for /glossary (plan-link-graph-1218 piece 7): the public
+        // GET /api/v1/terms list, filtered to terms whose official page is on openvibe.report and cached here.
+        glossary: {
+            termsUrl: trim(env.REPORT_TERMS_URL || `${trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000')}/api/v1/terms`),
+            timeoutMs: Math.max(500, int(env.REPORT_TERMS_TIMEOUT_MS, 4000)),
+        },
         liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),
         // OpenVibe.Media's one view store (GET /api/v1/views/aggregate): every kind's views and engaged viewers.
         mediaUrl: trim(env.OV_MEDIA_INTERNAL_URL || 'http://127.0.0.1:4100'),
