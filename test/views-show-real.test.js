@@ -5,6 +5,11 @@
 // the view numbers out, never invented. The store is a real migrated PGlite, so the switch is tested where it lives.
 //   node test/views-show-real.test.js
 const assert = require('assert');
+const publicCount = (views) => `<b>Public views</b><span class="rp-vw-step-n">${views}</span>`;
+const activityRow = (html, label) => {
+    const start = html.indexOf(`<b>${label}</b><span class="rp-vw-step-n">`);
+    return start === -1 ? '' : html.slice(start, html.indexOf('</div>', start));
+};
 const crypto = require('crypto');
 const { createSsoClient } = require('openvibe-sdk/sso');
 const { boot, check, done, stubFetch } = require('./helpers/boot');
@@ -105,7 +110,7 @@ function fakeViews() {
             const pub = await t.get('/u/maker');
             assert.strictEqual(pub.status, 404, 'nothing is public before the switch is turned on');
             assert.strictEqual(viewsData.asked.length, before, 'no view numbers are read for a private page');
-            assert.ok(!pub.text.includes('rp-u-views') && !pub.text.includes('<b>1 in 5</b>') && !pub.text.includes('80 people:'));
+            assert.ok(!pub.text.includes('rp-u-views') && !pub.text.includes(publicCount(500)) && !pub.text.includes('80 people:'));
         });
 
         await check('turning it on publishes the real numbers on /u/<name>, with the public views beside them', async () => {
@@ -122,9 +127,27 @@ function fakeViews() {
             assert.match(pub.text, /<meta name="robots" content="index, follow">/);
             assert.ok(pub.text.includes('id="rp-u-views"') && pub.text.includes('Views, opened up'), 'the public views section');
             assert.ok(pub.text.includes('chose to show their real view numbers'), 'the page says the creator chose this');
-            assert.ok(pub.text.includes('<b>1 in 5</b> public views was someone who really watched.'), 'the real numbers are there: 100 watched of 500 public views');
+            assert.ok(pub.text.includes(publicCount(500)), 'public view count is shown');
+            assert.match(activityRow(pub.text, 'Watched'), />100<\/span>.*▲ 100%/, 'the opted-in count and its trend stay public');
+            for (const [label, count] of [['Seen in feeds', '1,000'], ['Engaged', '40'], ['Finished', '10']]) {
+                assert.ok(activityRow(pub.text, label).includes(`>${count}</span>`), `keeps the prior public ${label} count`);
+            }
+            assert.match(activityRow(pub.text, 'Crawler views'), />25<\/span>$/, 'only the already-shared crawler count');
+            assert.match(activityRow(page.text, 'Crawler views'), />25<\/span>.*▲ 25%/, 'the owner still sees the crawler trend');
+            const api = await t.get('/api/v1/views/me?days=7', as(maker));
+            assert.strictEqual(api.status, 200);
+            const { totals, change_pct: previousChange } = api.json();
+            for (const [key, label, count, trend] of [
+                ['previews', 'Previews', 80, 33.3], ['opens', 'Opens', 20, 100], ['plays', 'Plays', 300, 50],
+            ]) {
+                assert.ok(activityRow(page.text, label).includes(`>${count}</span><span class="rp-pill is-up" title="Against the period before">▲ ${trend}%`), `owner sees the exact ${label} count and trend`);
+                assert.strictEqual(activityRow(pub.text, label), '', `the existing opt-in does not publish ${label} or its trend`);
+                assert.deepStrictEqual([totals[key], previousChange[key]], [count, trend], `owner API keeps ${label}`);
+            }
+            assert.doesNotMatch(pub.text, /of the step before|seen without staying|public views was someone who really watched/);
             assert.ok(pub.text.includes('80 people: 50 new, 30 came back within 30 days'), 'the people split is there');
             assert.ok(pub.text.includes('<b>Watched per impression</b> 10%') && pub.text.includes('<b>Completion</b> 12.5%'), 'the rates are there');
+            assert.ok(pub.text.includes('Public views vs real watchers') && pub.text.includes('<b>5 public views per watch</b>'), 'the inflation ratio is there');
             assert.ok(pub.text.includes('OpenVibe.Live') && pub.text.includes('Clip'), 'by site and by kind are there');
             assert.ok(pub.text.includes('The creator chose to share this side with everyone.'), 'the honesty note says it is shared');
             assert.ok(!pub.text.includes('Only you and admins see this side.'), 'never the private-only wording on a shared page');
@@ -146,7 +169,7 @@ function fakeViews() {
             assert.ok(page.text.includes('Only you and admins'));
             const pub = await t.get('/u/maker');
             assert.strictEqual(pub.status, 404, 'turning it off hides the public view numbers');
-            assert.ok(!pub.text.includes('rp-u-views') && !pub.text.includes('<b>1 in 5</b>'));
+            assert.ok(!pub.text.includes('rp-u-views') && !pub.text.includes(publicCount(500)));
         });
 
         await check('Media down: the opted-in page says the numbers did not answer, never invents a zero', async () => {
@@ -155,9 +178,9 @@ function fakeViews() {
             const pub = await t.get('/u/maker');
             assert.strictEqual(pub.status, 200);
             assert.ok(pub.text.includes('id="rp-u-views"') && pub.text.includes('The view numbers did not answer just now.'));
-            assert.ok(!pub.text.includes('<b>1 in 5</b>') && !pub.text.includes('80 people:'), 'no fabricated numbers while Media is down');
+            assert.ok(!pub.text.includes(publicCount(500)) && !pub.text.includes('80 people:'), 'no fabricated numbers while Media is down');
             viewsData.state.down = false;
-            assert.ok((await t.get('/u/maker')).text.includes('<b>1 in 5</b>'), 'numbers return once Media answers again');
+            assert.ok((await t.get('/u/maker')).text.includes(publicCount(500)), 'numbers return once Media answers again');
         });
 
         await check('rename and handle reuse keep consent with the verified Network subject', async () => {
@@ -166,14 +189,14 @@ function fakeViews() {
             assert.strictEqual((await t.get('/u/maker')).status, 404, 'the old handle no longer shows the creator');
             const renamed = await t.get('/u/makerdev');
             assert.strictEqual(renamed.status, 200);
-            assert.ok(renamed.text.includes('<b>1 in 5</b>') && renamed.text.includes('@makerdev'), 'the new handle resolves to the same subject and consent');
+            assert.ok(renamed.text.includes(publicCount(500)) && renamed.text.includes('@makerdev'), 'the new handle resolves to the same subject and consent');
             // Maker's old handle is reused by another person (someone, now signing in as maker).
             active.maker = { subject_id: OTHER, current: 'maker', display_name: 'New Maker' };
             delete active.someone;
             const reused = await t.get('/u/maker');
             assert.strictEqual(reused.status, 404, 'the reused handle carries no consent from the old subject');
-            assert.ok(!reused.text.includes('rp-u-views') && !reused.text.includes('<b>1 in 5</b>'), 'a reused handle never shows the old subject’s analytics');
-            assert.ok((await t.get('/u/makerdev')).text.includes('<b>1 in 5</b>'), 'makerdev still shows maker\'s consented numbers');
+            assert.ok(!reused.text.includes('rp-u-views') && !reused.text.includes(publicCount(500)), 'a reused handle never shows the old subject’s analytics');
+            assert.ok((await t.get('/u/makerdev')).text.includes(publicCount(500)), 'makerdev still shows maker\'s consented numbers');
             // The new holder of the old handle opts in; the old subject's cached row must not block their save.
             const optIn = await t.get('/views/show-real', form(newMaker, 'show_real=true'));
             assert.strictEqual(optIn.status, 303);
@@ -233,8 +256,8 @@ function fakeViews() {
             const page = await t.get('/u/maker');
             assert.strictEqual(page.status, 200);
             assert.strictEqual(resolveQueue.length, 2, 'the handle was resolved exactly once');
-            assert.ok(page.text.includes('id="rp-u-views"') && page.text.includes('<b>1 in 5</b>'), 'A\'s page carries A\'s analytics');
-            assert.ok(!page.text.includes('<b>1 in 10</b>'), 'B\'s analytics never appear on A\'s page');
+            assert.ok(page.text.includes('id="rp-u-views"') && page.text.includes(publicCount(500)), 'A\'s page carries A\'s analytics');
+            assert.ok(!page.text.includes(publicCount('1,000')), 'B\'s analytics never appear on A\'s page');
             resolveQueue = [];
         });
 
@@ -266,7 +289,7 @@ function fakeViews() {
             const pub = await t.get('/u/maker');
             assert.strictEqual(pub.status, 200);
             assert.ok(pub.text.includes('id="rp-u-sites"'), 'published stats still render');
-            assert.ok(!pub.text.includes('id="rp-u-views"') && !pub.text.includes('<b>1 in 5</b>'), 'revoked view numbers are not sent');
+            assert.ok(!pub.text.includes('id="rp-u-views"') && !pub.text.includes(publicCount(500)), 'revoked view numbers are not sent');
             // No me-stats snapshot/fallback: a page that existed only for consent becomes a 404 when revoked mid-read.
             await t.ctx.viewVisibility.set({ user: { subject_id: OTHER, username: 'maker', display_name: 'New Maker' }, showReal: true });
             active.maker = { subject_id: OTHER, current: 'maker', display_name: 'New Maker' };
@@ -275,7 +298,7 @@ function fakeViews() {
             };
             const gone = await t.get('/u/maker');
             assert.strictEqual(gone.status, 404, 'a consent-only page revoked mid-read is not rendered');
-            assert.ok(!gone.text.includes('rp-u-views') && !gone.text.includes('<b>1 in 5</b>'));
+            assert.ok(!gone.text.includes('rp-u-views') && !gone.text.includes(publicCount(500)));
         });
     } finally {
         await t.close();
