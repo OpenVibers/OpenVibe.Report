@@ -11,6 +11,11 @@ const REF_SERVICE = /^[a-z][a-z0-9-]{1,39}$/;
 // Media #641 filters the pinned SDK 0.216.0 does not forward yet: views by hour, by kind and new vs returning people.
 const EXTRA_FILTERS = { by_hour: 1, people: 1, by_kind: 1 };
 const LIVE_EXTRA = { now: 1 };
+const LIVE_BUDGET_MS = 500;
+const HISTORY_COUNTS = ['views', 'impressions', 'previews', 'opens', 'plays', 'bot_views', 'watched', 'people', 'engaged', 'completed', 'watch_seconds', 'chats', 'peak_concurrent'];
+
+/** Live presence stays off until Media #758 (live-heartbeat freshness) is deployed: ordinary traffic could revive an expired count on Media main. */
+const liveNowEnabled = () => process.env.VIEWS_LIVE_NOW === '1';
 const REF_KIND = /^[a-z][a-z0-9_]{1,39}$/;
 
 /** Active watchers (Media now=1, plan views-analytics): live heartbeats in the last 90 s, real answers only; null when absent, never 0 guessed.
@@ -20,10 +25,27 @@ function liveNowOf(answer) {
     return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
 }
 
-/** The optional live read: a failure (or malformed answer) is null and never takes the historical numbers down. */
+/** The optional live read: bounded on its own deadline and null on failure, so it never holds or takes
+ * the historical numbers down (the shared client's normal timeout is four seconds). */
 async function liveCount(viewsData, query) {
-    try { return liveNowOf(await viewsData.aggregate({ ...query, limit: 1 }, { real: true, extra: LIVE_EXTRA })); }
-    catch { return null; }
+    let timer;
+    try {
+        const ask = viewsData.aggregate({ ...query, limit: 1 }, { real: true, extra: LIVE_EXTRA, timeoutMs: LIVE_BUDGET_MS });
+        const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(null), LIVE_BUDGET_MS); if (timer.unref) timer.unref(); });
+        return liveNowOf(await Promise.race([ask, deadline]));
+    } catch { return null; }
+    finally { clearTimeout(timer); }
+}
+
+/** A raw historical totals object is only trusted when every present count is a safe non-negative integer. */
+function validTotals(totals) {
+    if (!totals || typeof totals !== 'object' || Array.isArray(totals)) return false;
+    for (const key of HISTORY_COUNTS) {
+        const v = totals[key];
+        if (v === undefined || v === null) continue;
+        if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) return false;
+    }
+    return true;
 }
 
 /** Network role admin or owner reads every creator's numbers. */
@@ -38,14 +60,16 @@ function viewDays(raw) {
 
 /** The signed-in creator's own views over `days`, or null when Media did not answer any part. */
 async function meDoc(viewsData, subject, days, { includeLive = true } = {}) {
+    const wantLive = includeLive && liveNowEnabled();
     const [current, sites, items, previous, live] = await Promise.all([
         viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS }),
         viewsData.aggregate({ scope: 'site', creator: subject, days, limit: 50 }, { real: true }),
         viewsData.aggregate({ scope: 'item', creator: subject, days, limit: 20 }, { real: true }),
         viewsData.aggregate({ scope: 'creator', id: subject, days, offset_days: days }, { real: true }),
-        includeLive ? liveCount(viewsData, { scope: 'creator', id: subject, days }) : Promise.resolve(null),
+        wantLive ? liveCount(viewsData, { scope: 'creator', id: subject, days }) : Promise.resolve(null),
     ]);
     if (!current || !sites || !items || !previous) return null;
+    if (!validTotals(current.totals) || !validTotals(previous.totals)) return null;
     return {
         subject, days, from: current.from, to: current.to,
         totals: current.totals,
@@ -90,9 +114,10 @@ async function itemDoc(viewsData, { user, subject, ref, days }) {
     const [sites, previous, live] = await Promise.all([
         viewsData.aggregate({ scope: 'site', service, kind, item_id: id, days, limit: 50 }, { real: true }),
         viewsData.aggregate({ scope: 'item', service, kind, id, days, offset_days: days }, { real: true }),
-        liveCount(viewsData, { scope: 'item', service, kind, id, days }),
+        liveNowEnabled() ? liveCount(viewsData, { scope: 'item', service, kind, id, days }) : Promise.resolve(null),
     ]);
     if (!sites || !previous) return { status: 'down' };
+    if (!validTotals(current.totals) || !validTotals(previous.totals)) return { status: 'down' };
     return {
         status: 'ok',
         doc: {
@@ -131,4 +156,4 @@ function curveOf(buckets) {
     return { people: total, points, half_at_pct: half ? half.at_pct : null, finished_pct: Math.round(((Number(buckets[19]) || 0) / total) * 1000) / 10 };
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, liveNowOf, MIN_PEOPLE };
+module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, liveNowOf, validTotals, MIN_PEOPLE };

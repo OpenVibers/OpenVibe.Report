@@ -5,32 +5,35 @@
 // malformed or fractional counts are omitted, never 0 guessed or floored; a failed live read never takes the
 // historical numbers down.
 const assert = require('assert');
-const { meDoc, itemDoc, liveNowOf } = require('../server/views-docs');
+const { meDoc, itemDoc, liveNowOf, validTotals } = require('../server/views-docs');
 const { activeWatchers, viewsPage, viewsItemPage, publicViewsSection } = require('../server/views/creator-views');
+
+delete process.env.VIEWS_LIVE_NOW;
 
 const CREATOR = 'usr_01JCREATOR0000000000000000';
 const OTHER = 'usr_01JOTHER000000000000000000';
 const WINDOW = { from: '2026-12-10', to: '2026-12-16' };
 const TOTALS = { views: 500, impressions: 1000, watched: 100, people: 80, engaged: 40, completed: 10, watch_seconds: 7260 };
 
-function fakeViews(totals, { live = null, liveThrows = false } = {}) {
+function fakeViews(totals, { live = null, liveThrows = false, liveHangs = false, prevTotals = null, itemTotals = null } = {}) {
     const asked = [];
     return {
         asked,
         async aggregate(q, opts = {}) {
             const merged = { ...q, ...(opts.extra || {}) };
-            asked.push({ ...merged, real: !!opts.real });
+            asked.push({ ...merged, real: !!opts.real, timeoutMs: opts.timeoutMs });
             const isLive = !!(opts.extra && opts.extra.now === 1);
             if (isLive) {
+                if (liveHangs) return new Promise(() => {});
                 if (liveThrows) throw new Error('live read down');
                 if (live === undefined) return null;
                 return { ...WINDOW, rows: [{ id: 'live', creator: CREATOR }], totals: { ...TOTALS, ...(live === null ? {} : { live_now: live }) } };
             }
-            if (q.offset_days) return { ...WINDOW, rows: [{ id: 'prev', creator: CREATOR }], totals: { ...TOTALS, views: 400 } };
+            if (q.offset_days) return { ...WINDOW, rows: [{ id: 'prev', creator: CREATOR }], totals: prevTotals || { ...TOTALS, views: 400 } };
             if (q.scope === 'creator') return { ...WINDOW, rows: [{ id: q.id, creator: q.id }], totals, daily: [], bots: [] };
             if (q.scope === 'site') return { ...WINDOW, rows: [{ id: 'live', site: 'openvibe.live', views: 300 }], totals: {} };
             if (q.scope === 'item' && q.creator) return { ...WINDOW, rows: [{ id: 'live:clip:12', service: 'live', kind: 'clip', item_id: '12', site: 'live', creator: CREATOR, views: 200 }], totals: {} };
-            if (q.scope === 'item' && q.id === '12') return { ...WINDOW, rows: [{ id: 'live:clip:12', service: 'live', kind: 'clip', item_id: '12', site: 'live', creator: CREATOR, views: 200 }], totals, daily: [], bots: [] };
+            if (q.scope === 'item' && q.id === '12') return { ...WINDOW, rows: [{ id: 'live:clip:12', service: 'live', kind: 'clip', item_id: '12', site: 'live', creator: CREATOR, views: 200 }], totals: itemTotals || totals, daily: [], bots: [] };
             if (q.scope === 'item') return { ...WINDOW, rows: [], totals: {} };
             return null;
         },
@@ -66,11 +69,18 @@ function fakeViews(totals, { live = null, liveThrows = false } = {}) {
     assert.strictEqual(activeWatchers({ live_now: 'nope' }), '');
     assert.strictEqual(activeWatchers({ live_now: 2.5 }), '');
 
-    // meDoc asks Media for the history without now=1 and for the optional live read separately; failure keeps history.
+    // Live presence stays off (no now=1 read) until Media #758 deploys.
+    const offViews = fakeViews({ ...TOTALS }, { live: 4 });
+    const offDoc = await meDoc(offViews, CREATOR, 30);
+    assert.strictEqual(offDoc.live_now, null, 'live counts are off by default until Media #758 deploys');
+    assert.ok(!offViews.asked.some((q) => q.now === 1), 'no optional live read while disabled');
+
+    // With VIEWS_LIVE_NOW=1 meDoc asks for the history without now=1 and the optional bounded live read separately.
+    process.env.VIEWS_LIVE_NOW = '1';
     const views = fakeViews({ ...TOTALS }, { live: 4 });
     const doc = await meDoc(views, CREATOR, 30);
     assert.strictEqual(doc.live_now, 4);
-    assert.ok(views.asked.some((q) => q.scope === 'creator' && q.id === CREATOR && q.real && q.now === 1), 'live read asks now=1 with real=1');
+    assert.ok(views.asked.some((q) => q.scope === 'creator' && q.id === CREATOR && q.real && q.now === 1 && q.timeoutMs === 500), 'live read asks now=1 with real=1 and its own 500 ms budget');
     assert.ok(views.asked.some((q) => q.scope === 'creator' && q.id === CREATOR && q.real && !q.now && q.by_day === 1), 'historical read does not ask now=1');
     const noAnswer = await meDoc(fakeViews({ ...TOTALS }), CREATOR, 30);
     assert.strictEqual(noAnswer.live_now, null, 'Media without now=1 answers omits, never 0');
@@ -79,6 +89,16 @@ function fakeViews(totals, { live = null, liveThrows = false } = {}) {
     assert.strictEqual(down.live_now, null);
     const frac = await meDoc(fakeViews({ ...TOTALS }, { live: 3.5 }), CREATOR, 30);
     assert.strictEqual(frac.live_now, null, 'fractional raw counts are rejected in the document/API answer');
+    const hangStart = Date.now();
+    const hung = await meDoc(fakeViews({ ...TOTALS }, { liveHangs: true }), CREATOR, 30);
+    assert.ok(hung && hung.totals.views === 500, 'a hanging optional live read keeps history');
+    assert.strictEqual(hung.live_now, null);
+    assert.ok(Date.now() - hangStart < 1500, 'a private history read bounds the optional live wait independently');
+    for (const bad of [{ views: '10' }, { people: 1.5 }, { watched: -1 }, { engaged: Number.MAX_SAFE_INTEGER + 1 }, { impressions: true }]) {
+        assert.strictEqual(await meDoc(fakeViews({ ...TOTALS }, { live: 2, prevTotals: { ...TOTALS, ...bad } }), CREATOR, 30), null, `malformed previous totals rejected: ${JSON.stringify(bad)}`);
+        assert.strictEqual(validTotals({ ...TOTALS, ...bad }), false);
+    }
+    assert.strictEqual(await meDoc(fakeViews({ ...TOTALS, views: 2.5 }, { live: 2 }), CREATOR, 30), null, 'malformed current totals rejected');
     const noLive = fakeViews({ ...TOTALS }, { live: 9 });
     const publicDoc = await meDoc(noLive, CREATOR, 30, { includeLive: false });
     assert.strictEqual(publicDoc.live_now, null);
@@ -95,6 +115,10 @@ function fakeViews(totals, { live = null, liveThrows = false } = {}) {
     assert.ok(itemDown.doc.totals.views === 500 && itemDown.doc.live_now === null);
     const itemFrac = await itemDoc(fakeViews({ ...TOTALS }, { live: 1.25 }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
     assert.strictEqual(itemFrac.doc.live_now, null);
+    const itemBad = await itemDoc(fakeViews({ ...TOTALS }, { live: 2, prevTotals: { ...TOTALS, watched: 1.5 } }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
+    assert.strictEqual(itemBad.status, 'down', 'malformed previous item totals reject the raw history');
+    const itemBadCurrent = await itemDoc(fakeViews({ ...TOTALS }, { live: 2, itemTotals: { ...TOTALS, views: '9' } }), { user: { role: 'user' }, subject: CREATOR, ref: { service: 'live', kind: 'clip', id: '12' }, days: 30 });
+    assert.strictEqual(itemBadCurrent.status, 'down', 'malformed current item totals reject the raw history');
 
     // The creator page draws the line even when the history is empty; item page distinguishes own and admin copy.
     const user = { username: 'maker', display_name: 'Maker', subject_id: CREATOR, role: 'user' };
