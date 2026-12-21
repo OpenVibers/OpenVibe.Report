@@ -1,5 +1,5 @@
 'use strict';
-// RSS and Atom feeds for public agent session reports (seo.feedXml), ETag/304, head links and llms Feeds line.
+// RSS, Atom and JSON Feed for public agent session reports (seo.feedXml), ETag/304, head links and llms Feeds line.
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
 
@@ -52,6 +52,13 @@ const atomProblems = (xml) => {
             const rss = await t.get('/feed.xml');
             assert.match(rss.headers.get('content-type') || '', /^application\/rss\+xml/);
             assert.ok(rss.text.includes('<rss version="2.0"') && rss.text.includes('<lastBuildDate>Thu, 01 Jan 1970 00:00:00 GMT</lastBuildDate>'));
+            const json = await t.get('/feed.json');
+            assert.strictEqual(json.status, 200, json.text);
+            assert.match(json.headers.get('content-type') || '', /^application\/feed\+json/);
+            assert.strictEqual(json.text, (await t.get('/feed.json')).text, 'empty JSON feed is byte-identical');
+            const empty = JSON.parse(json.text);
+            assert.strictEqual(empty.version, 'https://jsonfeed.org/version/1.1');
+            assert.deepStrictEqual(empty.items, []);
         });
 
         const pub = await t.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'Ship the checkout page & tests', ref: 'tsk_feed_public' } }), headers: { authorization: 'Bearer good' } });
@@ -62,7 +69,7 @@ const atomProblems = (xml) => {
         const link = await t.get('/internal/session-reports', { method: 'POST', json: report({ task: { title: 'Link-only title', ref: 'tsk_feed_link' }, summary: 'Link-only summary that must not leak.', visibility: 'unlisted' }), headers: { authorization: 'Bearer good' } });
         assert.strictEqual(link.status, 201);
 
-        await check('RSS and Atom list only public reports with valid Atom, escaping and validators', async () => {
+        await check('RSS, Atom and JSON Feed list only public reports with valid Atom, escaping and validators', async () => {
             const rss = await t.get('/feed.xml');
             assert.strictEqual(rss.status, 200, rss.text);
             assert.strictEqual(rss.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
@@ -73,6 +80,23 @@ const atomProblems = (xml) => {
             assert.ok(!rss.text.includes('Secret private title') && !rss.text.includes('Private summary') && !rss.text.includes('Link-only'), 'nonpublic reports stay out');
             assert.strictEqual((await t.get('/feed.xml', { headers: { 'if-none-match': rss.headers.get('etag') } })).status, 304);
             assert.strictEqual((await t.get('/feed.xml', { headers: { 'if-none-match': '"stale"' } })).status, 200);
+
+            const json = await t.get('/feed.json');
+            assert.strictEqual(json.status, 200, json.text);
+            assert.match(json.headers.get('content-type') || '', /^application\/feed\+json/);
+            assert.strictEqual(json.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+            assert.ok(json.headers.get('etag'));
+            const jbody = JSON.parse(json.text);
+            assert.strictEqual(jbody.version, 'https://jsonfeed.org/version/1.1');
+            assert.strictEqual(jbody.title, 'OpenVibe.Report: public agent reports');
+            assert.strictEqual(jbody.feed_url, 'https://openvibe.report/feed.json');
+            assert.strictEqual(jbody.home_page_url, 'https://openvibe.report/');
+            assert.strictEqual(jbody.items.length, 1, 'only the one public report');
+            assert.strictEqual(jbody.items[0].url, `https://openvibe.report/s/${pubId}`);
+            assert.strictEqual(jbody.items[0].title, 'Ship the checkout page & tests');
+            assert.ok(jbody.items[0].content_text.includes('Asked for a checkout page & tests; the agent built <it>.'));
+            assert.ok(!json.text.includes('Secret private title') && !json.text.includes('Private summary') && !json.text.includes('Link-only'), 'nonpublic reports never enter JSON Feed');
+            assert.strictEqual((await t.get('/feed.json', { headers: { 'if-none-match': json.headers.get('etag') } })).status, 304);
 
             const atom = await t.get('/feed.atom');
             const again = await t.get('/feed.atom');
@@ -93,6 +117,9 @@ const atomProblems = (xml) => {
             assert.ok(!after.text.includes('Ship the checkout page & tests') && !after.text.includes('Asked for a checkout page'), 'revoked report leaves the feed');
             assert.notStrictEqual(after.headers.get('etag'), beforeEtag, 'revocation changes the validator');
             assert.strictEqual((await t.get('/feed.xml', { headers: { 'if-none-match': beforeEtag } })).status, 200, 'old cache must revalidate');
+            const goneJson = await t.get('/feed.json');
+            assert.strictEqual(goneJson.status, 200);
+            assert.deepStrictEqual(JSON.parse(goneJson.text).items, [], 'revoked report leaves the JSON feed');
         });
 
         await check('head links on pages and llms.txt Feeds line', async () => {
@@ -101,9 +128,10 @@ const atomProblems = (xml) => {
                 assert.strictEqual(page.status, 200, path);
                 assert.ok(page.text.includes('type="application/rss+xml"') && page.text.includes('href="/feed.xml"'), `${path}: RSS link`);
                 assert.ok(page.text.includes('type="application/atom+xml"') && page.text.includes('href="/feed.atom"'), `${path}: Atom link`);
+                assert.ok(page.text.includes('type="application/feed+json"') && page.text.includes('href="/feed.json"'), `${path}: JSON Feed link`);
             }
             const llms = await t.get('/llms.txt');
-            assert.ok(llms.text.includes('https://openvibe.report/feed.xml') && llms.text.includes('https://openvibe.report/feed.atom'));
+            assert.ok(llms.text.includes('https://openvibe.report/feed.xml') && llms.text.includes('https://openvibe.report/feed.atom') && llms.text.includes('https://openvibe.report/feed.json'));
             assert.ok(/Feeds/.test(llms.text));
         });
     } finally { await t.close(); }
