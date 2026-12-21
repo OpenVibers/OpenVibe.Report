@@ -135,10 +135,14 @@ function publicVsReal(doc) {
     const views = num(t.views);
     const watched = num(t.watched);
     if (views == null || watched == null) return '';
+    // The document carries the same ratio (views-docs.js), so the page and the API never say different things; a
+    // document without it falls back to the same rounding from the totals.
+    const carried = doc.inflation && typeof doc.inflation.ratio === 'number' ? doc.inflation.ratio : null;
+    const ratio = carried != null ? carried : (views >= 100 * watched ? Math.round(views / watched) : Math.round((views / watched) * 100) / 100);
     const ratioText = views === 0 && watched === 0 ? 'No public views or qualifying watches yet'
         : views === 0 ? 'No public views yet'
         : watched === 0 ? 'No qualifying watches yet'
-        : `${views >= 100 * watched ? Math.round(views / watched).toLocaleString('en-US') : Math.round((views / watched) * 100) / 100} public views per watch`;
+        : `${ratio.toLocaleString('en-US')} public views per watch`;
     const detail = `${exact(views)} public views; ${exact(watched)} watched`;
     return `<section class="rp-vw-sec rp-vw-inflation" aria-labelledby="rp-vw-inflation-h"><h2 id="rp-vw-inflation-h">Public views vs real watchers</h2>
 <p class="rp-vw-people-line"><b>${esc(ratioText)}</b> <small>(${esc(detail)})</small></p>
@@ -335,7 +339,18 @@ function crawlers(doc, { daySpark = false, chartNow } = {}) {
     const names = `<ul class="rp-vw-bots">${list}</ul>`;
     const spark = daySpark ? botsSpark(doc, chartNow) : '';
     const body = spark ? `<div class="rp-vw-botrow">${spark}${names}</div>` : names;
-    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks from the crawlers listed below. They count in the public number and never as watched.</p>${body}</section>`;
+    // What part of the public number the crawlers were (the plan's "bot share"): Media's own share (its real rows
+    // carry bot_share) read from the totals, never a second derivation here. No share means no line - a share is never
+    // guessed, and Media's crawler views are counted in the public views, so the share can never pass 1.
+    const totals = doc.totals || {};
+    const share = typeof totals.bot_share === 'number' && Number.isFinite(totals.bot_share) && totals.bot_share >= 0 && totals.bot_share <= 1 ? totals.bot_share : null;
+    const crawlerViews = num(totals.bot_views);
+    const publicViews = num(totals.views);
+    const shareText = share == null ? ''
+        : crawlerViews != null && publicViews != null
+            ? ` Crawler views were ${exact(crawlerViews)} of the ${exact(publicViews)} public views (${Math.round(share * 1000) / 10}%).`
+            : ` Crawlers were ${Math.round(share * 1000) / 10}% of the public views.`;
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">Which crawlers looked</h2><p class="rp-fine">Search engines and AI crawlers that fetched your pages, once an hour each at most: ${exact(total)} looks from the crawlers listed below.${shareText} They count in the public number and never as watched.</p>${body}</section>`;
 }
 
 const fine = (json) => `<p class="rp-fine">How each number is counted: <a href="https://openvibe.media/docs/views">the views guide</a>. ${json ? `<a href="${esc(json)}">These numbers as JSON</a>.` : ''}</p>`;
