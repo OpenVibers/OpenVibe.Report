@@ -187,6 +187,8 @@ function delivery(event) {
             assert.strictEqual(body.totals.calls, 4);
             assert.ok(!('cost_per_call' in body.totals), 'totals keep the published shape');
             for (const r of body.usage) assert.deepStrictEqual(Object.keys(r).sort(), ['audio_seconds','cache_read','cache_saved_usd','cache_write','calls','charged_usd','cost_per_call','fee_usd','group','images','input','key','list_cost_usd','output','people','reasoning','video_seconds'].sort(), 'effort rows are the legacy row plus cost_per_call (the updated shape)');
+            const ev = contracts.validate('report.ai-usage-result@2', body);
+            assert.ok(ev.valid, 'the real effort operator response matches report.ai-usage-result@2: ' + JSON.stringify(ev.errors));
         });
 
         await check('S10: a person can read their own calls by effort, and no other group slips in', async () => {
