@@ -45,6 +45,28 @@ function stripLive(totals) {
     return out;
 }
 
+/** A count Media sent: a safe non-negative integer, or null (never a guessed zero). */
+function countOf(value) {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * The public number beside the real one (the plan's "public vs real", the inflation ratio): how many public views there
+ * were per qualifying watch. Never a rate: the two totals are independent and can overlap across days, so more watches
+ * than views is a real state and is not clamped. No qualifying watch means no ratio, and never a guessed zero. Media
+ * sends its own `real_share` (the other way round, clamped to 1); this is the figure the creator's page reads in words,
+ * so the page and this document say the same thing.
+ */
+function inflationOf(totals) {
+    const views = countOf(totals && totals.views);
+    const watched = countOf(totals && totals.watched);
+    if (views == null || watched == null) return null;
+    if (watched === 0) return { public: views, real: 0, ratio: null };
+    // The same rounding the page reads in words: a whole number above a hundred, two decimals below it.
+    const ratio = views >= 100 * watched ? Math.round(views / watched) : Math.round((views / watched) * 100) / 100;
+    return { public: views, real: watched, ratio };
+}
+
 /** A raw historical totals object is only trusted when every present count is a safe non-negative integer. */
 function validTotals(totals) {
     if (!totals || typeof totals !== 'object' || Array.isArray(totals)) return false;
@@ -97,6 +119,10 @@ async function meDoc(viewsData, subject, days, { includeLive = true } = {}) {
         people: current.people && typeof current.people === 'object' ? current.people : null,
         // Views and real watchers split by service and kind (Media by_kind): [{ service, kind, views, ...real }].
         by_kind: Array.isArray(current.by_kind) ? current.by_kind : [],
+        // The figure the plan names and the totals alone do not say (views-analytics-1216, piece 4: "public vs real",
+        // the inflation ratio): the public number beside the real one. The crawlers' share is Media's own (its rows
+        // carry bot_share) and is drawn from the totals, not derived here a second time.
+        inflation: inflationOf(currentTotals),
     };
 }
 
@@ -142,6 +168,8 @@ async function itemDoc(viewsData, { user, subject, ref, days }) {
             bots: Array.isArray(current.bots) ? current.bots : [],
             hours: Array.isArray(current.hours) ? current.hours : [],
             people: current.people && typeof current.people === 'object' ? current.people : null,
+            // The same figure as the creator's page: the public number beside the real one.
+            inflation: inflationOf(currentTotals),
         },
     };
 }
@@ -166,4 +194,4 @@ function curveOf(buckets) {
     return { people: total, points, half_at_pct: half ? half.at_pct : null, finished_pct: Math.round(((Number(buckets[19]) || 0) / total) * 1000) / 10 };
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, liveNowOf, validTotals, MIN_PEOPLE };
+module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
