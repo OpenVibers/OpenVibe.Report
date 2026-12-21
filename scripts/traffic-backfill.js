@@ -9,17 +9,13 @@ const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
 const { createGunzip } = require('node:zlib');
 const { createTrafficCollector, trafficEntry } = require('../server/traffic/collect');
+const { createIncidentLedger, recordId, hourOf, HOUR, FROM, TO } = require('../server/traffic/incident-backfill');
 
-const HOUR = 3_600_000;
-const FROM = Date.parse('2026-12-17T12:09:00Z');
-const TO = Date.parse('2026-12-21T22:37:00Z');
 const RETAINED_ROTATIONS = 14;
 const BATCH_SIZE = 4096;
 const BATCH_BYTES = 8 * 1024 * 1024;
 const MAX_LINE = 256 * 1024;
 const iso = (time) => new Date(time).toISOString();
-const hourOf = (time) => Math.floor(time / HOUR) * HOUR;
-const checkpoint = (hour) => 'nginx-backfill:' + iso(hour);
 
 function validateRange(from, to) {
     if (!(from >= FROM && to <= TO && from < to)
@@ -63,7 +59,7 @@ function checkSnapshot({ name, rotation, stat }, current) {
     }
 }
 
-async function* completeLines(stream) {
+async function* completeLines(stream, retired) {
     stream.setEncoding('utf8');
     let pending = '';
     for await (const chunk of stream) {
@@ -72,7 +68,10 @@ async function* completeLines(stream) {
         if (pending.length > MAX_LINE) throw new Error('Traffic log line exceeds the supported size.');
         yield* parts;
     }
-    // As in the live collector, discard any final line without a newline.
+    if (retired && pending) {
+        if (!trafficEntry(pending)) throw new Error('A retired traffic rotation ends in an invalid record.');
+        yield pending;
+    }
 }
 
 async function scan(snapshot, visit) {
@@ -85,7 +84,7 @@ async function scan(snapshot, visit) {
         const unpack = gzip ? pipeline(input, gzip) : null;
         unpack?.catch(() => {}); // The iterator below also observes errors from the gzip stream.
         try {
-            for await (const line of completeLines(gzip || input)) await visit(line);
+            for await (const line of completeLines(gzip || input, snapshot.rotation !== 0)) await visit(line);
         } finally {
             if (unpack) await unpack;
         }
@@ -99,14 +98,12 @@ async function backfill({ file, store, verify, from = FROM, to = TO, apply = fal
     if (apply && !store) throw new Error('A Report database connection is required with --apply.');
     const files = snapshots(file);
     const totals = new Map();
-    const hours = new Map();
-    if (apply) {
-        const recorded = await store.db.prepare("SELECT source FROM report_traffic_cursor WHERE source LIKE 'nginx-backfill:%'").all();
-        for (const { source } of recorded) hours.set(source, { recorded: true });
-    }
+    const hours = new Set();
+    const boundaryRows = new Map();
 
     const directory = apply ? fs.mkdtempSync(path.join(os.tmpdir(), 'ov-traffic-backfill-')) : null;
     const collector = apply ? createTrafficCollector({ store, verify, recent: null }) : null;
+    const incident = apply ? createIncidentLedger(store, trafficEntry) : null;
     const staged = new Map();
     let batchSize = 0;
     let batchBytes = 0;
@@ -114,10 +111,9 @@ async function backfill({ file, store, verify, from = FROM, to = TO, apply = fal
     let newest = -Infinity;
     let written = 0;
     let skipped = 0;
-    async function flush() {
+    function flush() {
         for (const [hour, lines] of staged) {
-            const part = await collector.aggregate(lines);
-            fs.appendFileSync(path.join(directory, String(hour)), JSON.stringify(part) + '\n');
+            fs.appendFileSync(path.join(directory, String(hour)), lines.join('\n') + '\n', { mode: 0o600 });
         }
         staged.clear();
         batchSize = 0;
@@ -125,53 +121,77 @@ async function backfill({ file, store, verify, from = FROM, to = TO, apply = fal
     }
 
     try {
-        for (const snapshot of files) {
+        for (const [index, snapshot] of files.entries()) {
+            let validRows = 0;
             await scan(snapshot, async (line) => {
                 const entry = trafficEntry(line);
                 if (!entry) return;
+                validRows++;
                 const { t } = entry;
                 oldest = Math.min(oldest, t);
                 newest = Math.max(newest, t);
-                if (t < from || t >= to) return;
                 const hour = hourOf(t);
+                if (t < FROM || t >= TO) {
+                    if (hour === hourOf(FROM) || hour === hourOf(TO)) {
+                        boundaryRows.set(hour, (boundaryRows.get(hour) || 0) + 1);
+                    }
+                }
+                if (t < from || t >= to) return;
                 const day = iso(hour).slice(0, 10);
                 totals.set(day, (totals.get(day) || 0) + 1);
                 if (!apply) return;
 
-                const key = checkpoint(hour);
-                const count = hours.get(key);
-                if (count?.recorded) { skipped++; return; }
-                hours.set(key, { hour, count: (count?.count || 0) + 1 });
+                hours.add(hour);
                 if (!staged.has(hour)) staged.set(hour, []);
                 staged.get(hour).push(line);
                 batchBytes += Buffer.byteLength(line);
-                if (++batchSize === BATCH_SIZE || batchBytes >= BATCH_BYTES) await flush();
+                if (++batchSize === BATCH_SIZE || batchBytes >= BATCH_BYTES) flush();
             });
+            if (index > 0 && index < files.length - 1 && !validRows) {
+                throw new Error('Empty intervening traffic log rotation: ' + path.basename(snapshot.name));
+            }
         }
         for (const snapshot of files) checkSnapshot(snapshot, fs.statSync(snapshot.name));
         if (oldest > from || newest < to) throw new Error('Traffic logs do not span the whole requested interval.');
-        if (apply) await flush();
+        if (apply) flush();
 
-        for (const [key, entry] of [...hours].sort(([a], [b]) => a.localeCompare(b))) {
-            if (entry.recorded) continue;
-            const { hour, count } = entry;
-            const applied = await store.tx(async () => {
-                // A crash rolls back the aggregates and this claim together. Same-hour replays wait here.
-                const claim = await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines)
-                    VALUES (?, 'archive', 0, ?) ON CONFLICT (source) DO NOTHING RETURNING source`).get(key, count);
-                if (!claim) return false;
-                if (hour >= FROM && hour + HOUR <= TO) {
-                    const live = await store.db.prepare('SELECT 1 AS present FROM report_traffic_hours WHERE hour = ?::timestamptz LIMIT 1').get(iso(hour));
-                    if (live) throw new Error('Traffic is already present in ' + iso(hour) + ' without a backfill checkpoint.');
+        for (const hour of [...hours].sort((a, b) => a - b)) {
+            const result = await store.tx(async () => {
+                await incident.lock(file);
+                const ledger = await incident.hourLedger(hour);
+                const existing = await store.db.prepare(
+                    'SELECT COALESCE(SUM(requests), 0) AS requests FROM report_traffic_hours WHERE hour = ?::timestamptz',
+                ).get(iso(hour));
+                if (Number(existing.requests) > ledger.counted + (boundaryRows.get(hour) || 0)) {
+                    throw new Error('Existing traffic cannot be reconciled with retained records for ' + iso(hour) + '.');
+                }
+                const occurrences = new Map();
+                const selected = [];
+                let bytes = 0;
+                let inserted = 0;
+                let alreadyCounted = 0;
+                async function writeBatch() {
+                    await collector.writeRows(await collector.aggregate(selected));
+                    selected.length = 0;
+                    bytes = 0;
                 }
                 const input = fs.createReadStream(path.join(directory, String(hour)));
                 for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-                    await collector.writeRows(JSON.parse(line));
+                    const id = recordId(line);
+                    const count = (occurrences.get(id) || 0) + 1;
+                    occurrences.set(id, count);
+                    if (!ledger.count(id, count)) { alreadyCounted++; continue; }
+                    inserted++;
+                    selected.push(line);
+                    bytes += Buffer.byteLength(line);
+                    if (selected.length === BATCH_SIZE || bytes >= BATCH_BYTES) await writeBatch();
                 }
-                return true;
+                if (selected.length) await writeBatch();
+                await ledger.save();
+                return { inserted, alreadyCounted };
             });
-            if (applied) written += count;
-            else skipped += count;
+            written += result.inserted;
+            skipped += result.alreadyCounted;
         }
         return { days: Object.fromEntries([...totals].sort()), written, skipped };
     } finally {
@@ -210,7 +230,7 @@ async function main(args = process.argv.slice(2)) {
         const totals = await backfill({ file, from, to, store, verify, apply: values.apply });
         console.log('Archived traffic requests by UTC day:');
         for (const [day, count] of Object.entries(totals.days)) console.log(day + ' ' + count);
-        if (values.apply) console.log(totals.written + ' written, ' + totals.skipped + ' already backfilled.');
+        if (values.apply) console.log(totals.written + ' written, ' + totals.skipped + ' already counted.');
         else console.log('Dry run. No database connection or writes.');
     } finally {
         await store?.close();

@@ -16,6 +16,7 @@ const fs = require('fs');
 const { classify } = require('./agents');
 const { kindOf } = require('./paths');
 const { sourceOf, countryOf, AI_SOURCES } = require('./sources');
+const { createIncidentLedger } = require('./incident-backfill');
 // The one reader of browsers for every site and Report (openvibe-shared 4.399.0).
 const { clientOf } = require('openvibe-shared/analytics/clients');
 
@@ -25,9 +26,10 @@ const MAX_SOURCES = 100;             // referring sites kept per site and day; t
 const HOURS_KEPT_DAYS = 15;
 const HOST = /^[a-z0-9][a-z0-9.-]{0,252}$/i;
 
-function readRange(file, start, end) {
+function readRange(file, start, end, inode) {
     const fd = fs.openSync(file, 'r');
     try {
+        if (String(fs.fstatSync(fd).ino) !== String(inode)) throw new Error('Traffic log rotated during the pass.');
         const len = Math.max(0, end - start);
         const buf = Buffer.alloc(len);
         let got = 0;
@@ -220,13 +222,52 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         }
     }
 
-    async function save(rows, place) {
-        await store.tx(async () => {
-            await writeRows(rows);
-            await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines, updated_at) VALUES (?, ?, ?, ?, now())
-                ON CONFLICT (source) DO UPDATE SET inode = EXCLUDED.inode, position = EXCLUDED.position, lines = report_traffic_cursor.lines + EXCLUDED.lines, updated_at = now()`)
-                .run(SOURCE, place.inode, place.position, place.lines);
-        });
+    const incident = createIncidentLedger(store, trafficEntry);
+    async function collectOnce() {
+        if (!fs.existsSync(file)) return { skipped: 'no_log' };
+        await incident.lock(file);
+        let st;
+        try { st = fs.statSync(file); } catch { return { skipped: 'no_log' }; }
+        const cur = await store.db.prepare('SELECT inode, position FROM report_traffic_cursor WHERE source = ?').get(SOURCE);
+        const inode = String(st.ino);
+        let savedInode = inode;
+        const lines = [];
+        let budget = maxBytes;
+        let position = 0;
+        if (cur && String(cur.inode) === inode) {
+            position = Number(cur.position) > st.size ? 0 : Number(cur.position);   // truncated: from the start
+        } else if (cur) {
+            // Rotated since the last pass: finish the old file (now <file>.1) from the saved place.
+            const oldPath = `${file}.1`;
+            const old = fs.statSync(oldPath, { throwIfNoEntry: false });
+            if (old && String(old.ino) === String(cur.inode) && Number(cur.position) < old.size) {
+                const start = Number(cur.position);
+                const end = Math.min(old.size, start + budget);
+                const buffer = readRange(oldPath, start, end, old.ino);
+                const got = wholeLines(buffer);
+                lines.push(...got.lines);
+                budget -= got.used;
+                if (end < old.size) {
+                    savedInode = String(old.ino);
+                    position = start + got.used;
+                } else {
+                    const tail = buffer.subarray(got.used).toString('utf8');
+                    if (trafficEntry(tail)) lines.push(tail);
+                    budget -= buffer.length - got.used;
+                }
+            }
+        }
+        if (savedInode === inode && budget > 0 && position < st.size) {
+            const got = wholeLines(readRange(file, position, Math.min(st.size, position + budget), st.ino));
+            lines.push(...got.lines);
+            position += got.used;
+        }
+        const rows = await aggregate(await incident.filterLive(lines));
+        await writeRows(rows);
+        await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines, updated_at) VALUES (?, ?, ?, ?, now())
+            ON CONFLICT (source) DO UPDATE SET inode = EXCLUDED.inode, position = EXCLUDED.position, lines = report_traffic_cursor.lines + EXCLUDED.lines, updated_at = now()`)
+            .run(SOURCE, savedInode, position, lines.length);
+        return { lines: lines.length, rows: rows.days.length };
     }
 
     async function runOnce() {
@@ -234,35 +275,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         if (running) return { skipped: 'running' };
         running = true;
         try {
-            let st;
-            try { st = fs.statSync(file); } catch { return { skipped: 'no_log' }; }
-            const cur = await store.db.prepare('SELECT inode, position FROM report_traffic_cursor WHERE source = ?').get(SOURCE);
-            const inode = String(st.ino);
-            const lines = [];
-            let budget = maxBytes;
-            let position = 0;
-            if (cur && String(cur.inode) === inode) {
-                position = Number(cur.position) > st.size ? 0 : Number(cur.position);   // truncated: from the start
-            } else if (cur) {
-                // Rotated since the last pass: finish the old file (now <file>.1) from the saved place.
-                try {
-                    const old = fs.statSync(`${file}.1`);
-                    if (String(old.ino) === String(cur.inode) && Number(cur.position) < old.size) {
-                        const end = Math.min(old.size, Number(cur.position) + budget);
-                        const got = wholeLines(readRange(`${file}.1`, Number(cur.position), end));
-                        lines.push(...got.lines);
-                        budget -= got.used;
-                    }
-                } catch { /* the old file is gone: its rest is lost, the new one starts at 0 */ }
-            }
-            if (budget > 0 && position < st.size) {
-                const got = wholeLines(readRange(file, position, Math.min(st.size, position + budget)));
-                lines.push(...got.lines);
-                position += got.used;
-            }
-            const rows = await aggregate(lines);
-            await save(rows, { inode, position, lines: lines.length });
-            return { lines: lines.length, rows: rows.days.length };
+            return await store.tx(collectOnce);
         } catch (err) {
             const msg = String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200);
             log.warn('[OpenVibe.Report] traffic: the pass failed: ' + msg);

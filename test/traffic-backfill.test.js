@@ -27,8 +27,8 @@ const line = (time, url = '/') => JSON.stringify({
     const ordinary = line('2026-12-17T12:58:00Z') + line('2026-12-18T00:20:00Z');
     const last = line('2026-12-21T22:36:59Z', '/loops.md');
     const totals = { '2026-12-17': 2, '2026-12-18': 1, '2026-12-21': 1 };
-    fs.writeFileSync(file + '.2.gz', gzipSync(outsideBefore + first));
-    fs.writeFileSync(file + '.1', ordinary + 'not JSON\n');
+    fs.writeFileSync(file + '.2.gz', gzipSync(outsideBefore + first.trimEnd()));
+    fs.writeFileSync(file + '.1', 'not JSON\n' + ordinary.trimEnd());
     fs.writeFileSync(file, last + outsideAfter + line('2026-12-21T22:05:00Z').trimEnd());
     let ctx;
 
@@ -51,13 +51,25 @@ const line = (time, url = '/') => JSON.stringify({
         const { store } = fixture.ctx;
         const prep = (sql) => store.db.prepare(sql);
         const rows = async (table) => Number((await prep('SELECT COALESCE(SUM(requests), 0) AS count FROM ' + table).get()).count);
-        const checkpoints = () => prep('SELECT source, inode, position, lines FROM report_traffic_cursor ORDER BY source').all();
+        const checkpoints = () => prep("SELECT source, inode, position, lines FROM report_traffic_cursor WHERE source = 'nginx' OR source LIKE 'nginx-backfill:%' ORDER BY source").all();
         const liveFile = path.join(dir, 'live.log');
         fs.writeFileSync(liveFile, outsideBefore + outsideAfter);
         const collector = createTrafficCollector({ store, file: liveFile, recent: null });
         assert.equal((await collector.runOnce()).lines, 2);
         const [live] = await checkpoints();
         const apply = (range = {}) => backfill({ file, apply: true, store, ...range });
+
+        await check('an empty intervening rotation is rejected before totals are written', async () => {
+            const rotated = fs.readFileSync(file + '.1');
+            fs.writeFileSync(file + '.1', '');
+            try {
+                await assert.rejects(apply(), /empty.*rotation/i);
+                assert.equal(await rows('report_traffic_days'), 2);
+                assert.deepEqual(await checkpoints(), [live]);
+            } finally {
+                fs.writeFileSync(file + '.1', rotated);
+            }
+        });
 
         await check('missing archive coverage cannot leave any count or checkpoint behind', async () => {
             fs.renameSync(file + '.2.gz', file + '.missing');
@@ -99,6 +111,50 @@ const line = (time, url = '/') => JSON.stringify({
             assert.deepEqual(final[0], live, 'backfill never advances the live cursor');
             assert.deepEqual(final.slice(1).map(({ lines }) => Number(lines)), [2, 1, 1]);
         });
+
+        await check('retry recovers a newly completed record without recounting the hour', async () => {
+            fs.appendFileSync(file, '\n');
+            assert.deepEqual(await apply(), { days: { ...totals, '2026-12-21': 2 }, written: 1, skipped: 4 });
+            assert.equal(await rows('report_traffic_hours'), 7);
+            assert.deepEqual(await apply(), { days: { ...totals, '2026-12-21': 2 }, written: 0, skipped: 5 });
+        });
+
+        for (const order of ['legacy live first', 'live first', 'archive first']) {
+            await check(order + ' reconciles both incident boundaries and the full hour across restart and rotation', async () => {
+                await prep(`TRUNCATE report_traffic_cursor, report_traffic_days, report_traffic_hours,
+                    report_traffic_sources, report_traffic_countries, report_traffic_clients, report_traffic_ai_days`).run();
+                const log = path.join(dir, order + '.log');
+                const fullHour = line('2026-12-18T00:20:00Z');
+                const oldContents = outsideBefore + first + fullHour + fullHour + last + outsideAfter;
+                fs.writeFileSync(log, oldContents);
+                const runLive = (options) => createTrafficCollector({ store, file: log, recent: null, ...options }).runOnce();
+                const replay = () => backfill({ file: log, apply: true, store });
+
+                if (order === 'archive first') {
+                    assert.equal((await replay()).written, 4);
+                    assert.equal((await runLive({ maxBytes: Buffer.byteLength(outsideBefore + first) })).lines, 2);
+                } else {
+                    assert.equal((await runLive()).lines, 6);
+                    if (order === 'legacy live first') {
+                        await prep("DELETE FROM report_traffic_cursor WHERE source <> 'nginx'").run();
+                    }
+                }
+                fs.renameSync(log, log + '.1');
+                fs.writeFileSync(log, line('2026-12-21T22:38:00Z'));
+                if (order === 'legacy live first') assert.equal((await replay()).written, 0);
+                const next = await runLive();
+                assert.equal(next.lines, order === 'archive first' ? 5 : 1);
+                fs.writeFileSync(log + '.2.gz', gzipSync(fs.readFileSync(log + '.1')));
+                fs.renameSync(log, log + '.1');
+                fs.writeFileSync(log, '');
+                assert.equal((await replay()).written, 0);
+                assert.deepEqual((await prep(`SELECT SUM(requests) AS count FROM report_traffic_hours GROUP BY hour ORDER BY hour`).all())
+                    .map(({ count }) => Number(count)), [2, 2, 3]);
+                assert.equal(await rows('report_traffic_days'), 7);
+                assert.equal(await rows('report_traffic_ai_days'), 2);
+                assert.equal((await runLive()).lines, 0);
+            });
+        }
     } finally {
         if (ctx) await ctx.close();
         fs.rmSync(dir, { recursive: true, force: true });
