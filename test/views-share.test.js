@@ -8,7 +8,7 @@
  */
 const assert = require('assert');
 const { meDoc, itemDoc, inflationOf } = require('../server/views-docs');
-const { viewsPage } = require('../server/views/creator-views');
+const { viewsPage, viewsItemPage, publicViewsSection } = require('../server/views/creator-views');
 
 const SUBJECT = 'usr_01JTESTCREATOR00000000000000';
 // Media's totals carry its own crawler share (bot_share: bot_views over views) next to the counts.
@@ -16,15 +16,22 @@ const TOTALS = { views: 500, impressions: 1000, previews: 80, opens: 20, plays: 
 const PREV = { views: 400, impressions: 900, bot_views: 20, watched: 50, people: 40, engaged: 20, completed: 5, watch_seconds: 3600 };
 const BOTS = [{ agent: 'Googlebot', views: 14 }, { agent: 'GPTBot', views: 4 }];
 
+/** The answer without a breakdown at all: the field is not there. */
+const ABSENT = Symbol('absent');
+
 /** Media's answers for the queries the document makes: the window, the sites, the items, the window before. */
-function fakeViews({ totals = TOTALS, previous = PREV } = {}) {
+function fakeViews({ totals = TOTALS, previous = PREV, bots = BOTS } = {}) {
     return {
         async aggregate(query) {
             const window = { from: '2026-12-10', to: '2026-12-16', real: true };
             if (query.offset_days) return { ...window, rows: [{ id: 'x' }], totals: previous };
             if (query.scope === 'site') return { ...window, rows: [{ id: 'live', site: 'openvibe.live', views: 300 }], totals };
-            if (query.scope === 'item') return { ...window, rows: [{ id: 'live:clip:1', service: 'live', kind: 'clip', item_id: '1', creator: SUBJECT }], totals, daily: [], bots: BOTS };
-            return { ...window, rows: [{ id: SUBJECT }], totals, daily: [], bots: BOTS };
+            const rows = query.scope === 'item'
+                ? [{ id: 'live:clip:1', service: 'live', kind: 'clip', item_id: '1', creator: SUBJECT }]
+                : [{ id: SUBJECT }];
+            const answer = { ...window, rows, totals, daily: [] };
+            if (bots !== ABSENT) answer.bots = bots;
+            return answer;
         },
     };
 }
@@ -66,6 +73,50 @@ assert.strictEqual(inflationOf({ views: 500, watched: 1.5 }), null, 'a fraction 
         const withBad = await meDoc(fakeViews({ totals: { ...TOTALS, bot_share: bad } }), SUBJECT, 30);
         assert.ok(!viewsPage({ user: { display_name: 'Maker', username: 'maker' }, doc: withBad }).includes('Crawler views were'), `no share for ${bad}`);
     }
+
+    // The share stands on its own: a creator whose crawlers are not named still gets the share.
+    for (const [what, bots] of [['no breakdown', ABSENT], ['an empty breakdown', []], ['a breakdown with no looks', [{ agent: 'Googlebot', views: 0 }]]]) {
+        const nameless = await meDoc(fakeViews({ bots }), SUBJECT, 30);
+        const page = viewsPage({ user: { display_name: 'Maker', username: 'maker' }, doc: nameless });
+        assert.match(page, /Crawler views were 25 of the 500 public views \(5%\)/, `the share with ${what}`);
+        assert.ok(!page.includes('Googlebot'), `no crawler is named with ${what}`);
+    }
+
+    // A real zero is a share, not the absence of one: no crawler looked, and the page says so.
+    const zero = await meDoc(fakeViews({ totals: { ...TOTALS, bot_views: 0, bot_share: 0 }, bots: [] }), SUBJECT, 30);
+    assert.match(
+        viewsPage({ user: { display_name: 'Maker', username: 'maker' }, doc: zero }),
+        /Crawler views were 0 of the 500 public views \(0%\)/,
+        'a zero share is a share',
+    );
+
+    // A partial breakdown: the crawler that is named is listed, and the share is still there.
+    const partial = await meDoc(fakeViews({ bots: [BOTS[0]] }), SUBJECT, 30);
+    const partialPage = viewsPage({ user: { display_name: 'Maker', username: 'maker' }, doc: partial });
+    assert.match(partialPage, /Googlebot/, 'the crawler that is named is listed');
+    assert.match(partialPage, /Crawler views were 25 of the 500 public views \(5%\)/, 'and the share is still there');
+
+    // No names and no share: the page says nothing about the crawlers at all.
+    for (const bad of [undefined, 1.5, '0.5']) {
+        const nothing = await meDoc(fakeViews({ totals: { ...TOTALS, bot_share: bad, bot_views: undefined }, bots: [] }), SUBJECT, 30);
+        const page = viewsPage({ user: { display_name: 'Maker', username: 'maker' }, doc: nothing });
+        assert.ok(!page.includes('Crawler views were'), `no share for ${bad}`);
+        assert.ok(!page.includes('Crawlers that looked'), `and no crawler section without a share for ${bad}`);
+    }
+
+    // The item's own page and the creator's public page draw the same share.
+    const namelessItem = await itemDoc(fakeViews({ bots: [] }), { user: { subject_id: SUBJECT }, subject: SUBJECT, ref: { service: 'live', kind: 'clip', id: '1' }, days: 30 });
+    assert.match(
+        viewsItemPage({ user: { subject_id: SUBJECT }, doc: namelessItem.doc }),
+        /Crawler views were 25 of the 500 public views \(5%\)/,
+        "the item's page draws the share without a breakdown",
+    );
+    const namelessPublic = await meDoc(fakeViews({ bots: [] }), SUBJECT, 30);
+    assert.match(
+        publicViewsSection(namelessPublic, { username: 'maker' }),
+        /Crawler views were 25 of the 500 public views \(5%\)/,
+        'the opted-in public page draws the share without a breakdown',
+    );
 
     console.log('views shares: ok');
 })().catch((err) => { console.error(err); process.exit(1); });
