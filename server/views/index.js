@@ -408,6 +408,50 @@ function streamCard(s) {
     return imgFallback.card({ href: `/rundown/e/${encodeURIComponent(s.stream_id)}`, title: ep ? ep.title : s.title || 'Stream', peek: ep ? (ep.logline || s.title || '') : '', type: 'stream', live: !!s.live, corner: n(s.minutes) ? `${s.minutes} min` : '', who: who(s.user), avatar: s.user && s.user.avatar_url, when: s.started_at ? ts(s.started_at) : null, image: s.thumbnail_url, count: n(s.takes_total) ? [s.takes_total, Number(s.takes_total) === 1 ? 'take' : 'takes'] : null });
 }
 
+// ── What it costs (plan 336): free here, free to run yourself, and where your data goes ──
+// The licences are read from the installed packages, so the block cannot name a licence the code does not carry.
+const REPO = 'https://github.com/OpenVibers/OpenVibe.Report';
+const ACCOUNT_DATA = 'https://openvibe.network/my#accounts';
+const accountData = require('../identity/account-data');
+const spdx = (manifest) => {
+    try { return String(require(manifest).license || '').replace(/-only$/, ''); } catch { return ''; }
+};
+function libraryLicences() {
+    const byLicence = new Map();
+    for (const lib of ['openvibe-shared', 'openvibe-sdk', 'openvibe-contracts']) {
+        const lic = spdx(`${lib}/package.json`);
+        if (lic) byLicence.set(lic, [...(byLicence.get(lic) || []), lib]);
+    }
+    return [...byLicence].map(([lic, libs]) => `${libs.join(' and ')} (${lic})`).join(', ');
+}
+function costsBlock() {
+    const own = spdx('../../package.json');
+    const libs = libraryLicences();
+    const section = sc.pricing({
+        title: 'What it costs',
+        lede: 'Nothing. Report is free to read here and free to run on your own server.',
+        tiers: [
+            { name: 'Here, on openvibe.report', price: 0, highlight: true, items: [
+                'The public numbers, the Rundown and the open API, no account needed',
+                'We run the server, keep it up to date and read the other OpenVibe sites for you',
+                'Sign in for your own stats, views and session reports, and to open a report someone shared only with chosen people',
+                'Staff pages need a staff account',
+            ], action: { href: '/stats', label: 'See the numbers' } },
+            { name: 'On your own server', price: 0, items: [
+                own ? `Report's code is open under ${own}` : 'Report\'s code is open',
+                libs ? `Built on ${libs}` : '',
+                'Node 22 and PostgreSQL; PGlite to try it on a laptop',
+                'You run it and keep it up yourself',
+            ].filter(Boolean), action: { href: REPO, label: 'Get the code' } },
+        ],
+    });
+    // What Report adds to the copy comes from its account-data table map, the code that builds the export.
+    const data = `<p class="sc-note rp-costs-note">Your data: download a copy or delete your account in <a href="${esc(ACCOUNT_DATA)}">your OpenVibe account</a>. `
+        + `Report adds ${esc(accountData.exportedList())} to the copy. ${esc(accountData.NOT_EXPORTED)}. `
+        + 'Deleting the account erases all of it here, the sharing of your reports included.</p>';
+    return section.replace(/<\/section>$/, `${data}</section>`);
+}
+
 // ── Pages ──
 function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
     const T = (stats && stats.totals) || {};
@@ -453,7 +497,7 @@ function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
         rails: streams.length ? [{ id: 'episodes', title: 'Latest episodes', more: { href: '/rundown', label: 'The Rundown' }, items: streams }] : [],
         html: leadHTML + topicsBlock + promptBlock([
             askPrompt('Summarize the latest OpenVibe numbers and what streamers talked about this week, with dates and sources.', '/'),
-        ]),
+        ]) + costsBlock(),
         scenes: [numbersScene].filter(Boolean),
         explore: { title: 'More on Report', items: [
             { title: 'Every site\'s numbers', text: 'Page views, people, streams and how fast each service answers', href: '/stats', icon: 'ov:gauge' },
@@ -474,6 +518,7 @@ function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
     });
     // The numbers, the code samples and the questions are the parts a reader rarely needs on a phone.
     let out = foldAround(body, '>Every number says what it counts</h2>', 'numbers', '<h2 id="rp-numbers-h">Every number says what it counts</h2>');
+    out = foldAround(out, '>What it costs</h2>', 'costs', '<h2 id="rp-costs-h">What it costs</h2>');
     out = foldAround(out, '>For developers</h2>', 'dev', '<h2 id="rp-dev-h">For developers</h2>');
     out = foldAround(out, '>Questions</h2>', 'faq', '<h2 id="rp-faq-h">Questions</h2>');
     return layout({
