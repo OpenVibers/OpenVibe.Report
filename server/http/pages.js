@@ -516,18 +516,22 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         // Your AI (plan L40/L41): the ledger's own rows for this person, read in-process, never by a query value.
         const subject = typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
-        const from = new Date((ctx.now ? ctx.now() : Date.now()) - (days - 1) * 86400000).toISOString().slice(0, 10);
-        const [stats, recaps, speaker, ai, reports] = await Promise.all([
+        const readAt = ctx.now ? ctx.now() : Date.now();
+        const from = new Date(readAt - (days - 1) * 86400000).toISOString().slice(0, 10);
+        const [stats, recaps, speaker, ai, reports, aiModels] = await Promise.all([
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
             subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : null,
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
+            // The same ledger by model, same subject and window: a row the meter has, never one worked out here.
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'model' }).catch(() => null) : null,
         ]);
+        const aiRead = { from, to: new Date(readAt).toISOString().slice(0, 10), at: new Date(readAt).toISOString() };
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {

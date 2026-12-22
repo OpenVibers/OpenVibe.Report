@@ -43,6 +43,16 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
     const aiUsage = {
         async forPerson({ subject, from, group }) {
             aiAsked.push({ subject, from, group });
+            if (group === 'model') {
+                return {
+                    group, source: 'raw',
+                    rows: [
+                        { key: 'unknown', calls: 1, input_tokens: 50, output_tokens: 10, cost_usd: 0 },
+                        { key: 'gemini-2.5-flash', calls: 2, input_tokens: 1200, output_tokens: 580, cost_usd: 0.0531 },
+                    ],
+                    totals: { calls: 3 },
+                };
+            }
             return {
                 group, source: 'raw',
                 rows: [{ key: '2026-10-30', calls: 1, cost_usd: 0.05 }, { key: '2026-10-31', calls: 2, cost_usd: 0.002 }],
@@ -85,6 +95,20 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
             assert.ok(html.includes('<b>Your own keys</b> 2 calls'), 'who paid, in words');
             assert.ok(html.includes('<b>The OpenVibe key</b> 1 call') && html.includes('incl. $0.01 fee'));
             assert.ok(html.includes('href="https://ai.openvibe.services/you"'), 'where the keys are');
+            // By model (plan 107): the same ledger, same subject and window, read by model; most calls first.
+            const modelAsk = aiAsked.find((a) => a.group === 'model');
+            assert.ok(modelAsk, 'the page asks the meter by model');
+            assert.strictEqual(modelAsk.subject, 'usr_01JTESTGOOSELY0000000000000');
+            assert.strictEqual(modelAsk.from, new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10), 'the same window');
+            assert.ok(html.includes('<h3 class="rp-you-sub">By model</h3>') && html.includes('<caption>Your AI calls by model, most calls first</caption>'));
+            const flash = html.indexOf('>gemini-2.5-flash<'), unnamed = html.indexOf('>Not named by the site<');
+            assert.ok(flash > 0 && unnamed > flash, 'most calls first; a call without a model is named so, not dropped');
+            assert.ok(html.includes('data-label="Tokens">1,780<'), 'tokens are input plus output, as the meter counted them');
+            assert.ok(html.includes('data-label="Cost">$0.05<') && html.includes('data-label="Cost">$0<'), 'a true zero is $0, the meter\'s own cost');
+            // Where the numbers come from, for which days, and when they were read.
+            const today = new Date().toISOString().slice(0, 10);
+            const fmtDay = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+            assert.ok(html.includes(`From Report\u2019s AI meter, ${fmtDay(modelAsk.from)} to ${fmtDay(today)} (UTC): each call as the meter recorded it. Read <time datetime="${today}`), 'source, window and read time');
             const before = await t.get('/you?days=7&subject=usr_01JSOMEONEELSE00000000000000', { headers: { cookie: `ov_token=${goosely}` } });
             assert.strictEqual(before.status, 200);
             assert.strictEqual(aiAsked[aiAsked.length - 1].subject, 'usr_01JTESTGOOSELY0000000000000', 'a subject in the address changes nothing');
@@ -98,6 +122,23 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
             const r = await t.get('/you', { headers: { cookie: `ov_token=${quiet}` } });
             assert.ok(r.text.includes('In the last 30 days, Quiet, you were written up in The Rundown 1 time.'));
             assert.ok(!r.text.includes('Most at once') && !r.text.includes('id="rp-you-mo"'), 'no tiles without numbers, no money without payments');
+        });
+
+        await check('by model: a failed read says so, never an empty table; past twelve models, a counted More', async () => {
+            const views = require('../server/views');
+            const ai = { totals: { calls: 20, input_tokens: 100, output_tokens: 100 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' };
+            const failed = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai, aiModels: null });
+            assert.ok(failed.includes('Your AI by model did not load this time. Nothing is shown as a zero.'));
+            assert.ok(!failed.includes('By model</h3>'), 'no table when the read failed');
+            const rows = Array.from({ length: 14 }, (_, i) => ({ key: `model-${String(i).padStart(2, '0')}`, calls: 100 - i, input_tokens: 1, output_tokens: 1, cost_usd: 0 }));
+            const many = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai, aiModels: { rows } });
+            assert.ok(many.includes('>model-11<') && !many.includes('>model-12<'), 'twelve rows, most calls first');
+            assert.ok(many.includes('2 more models with fewer calls: <a href="/api/v1/me/ai/usage?group=model">every model as JSON</a>.'));
+            const windowed = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 7, ai, aiModels: { rows }, aiRead: { from: '2026-12-16', to: '2026-12-22', at: '2026-12-22T10:00:00Z' } });
+            assert.ok(windowed.includes('href="/api/v1/me/ai/usage?group=model&amp;from=2026-12-16"'), 'the JSON covers the days on the page');
+            assert.ok(windowed.includes('From Report\u2019s AI meter, Dec 16, 2026 to Dec 22, 2026 (UTC): each call as the meter recorded it.'));
+            const none = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai: null, aiModels: { rows: [] } });
+            assert.ok(!none.includes('By model') && !none.includes('did not load'), 'no calls, no table and no warning');
         });
 
         await check('someone with nothing yet gets a plain sentence', async () => {

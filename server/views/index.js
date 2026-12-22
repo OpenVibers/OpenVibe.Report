@@ -947,7 +947,43 @@ const PAID_BY = { own_key: 'Your own keys', openvibe_key: 'The OpenVibe key', pl
 const aiUsd = (v) => { const x = n(v); if (x == null) return '\u2014'; if (x === 0) return '$0'; return x < 0.01 ? 'under $0.01' : `$${x.toFixed(x < 10 ? 2 : 0)}`; };
 const bigNum = (v) => { const x = n(v) || 0; return x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e4 ? `${Math.round(x / 1e3)}k` : exact(x); };
 
-function youAi(ai, days, chartNow) {
+// Your AI by model (plan 107): the meter's own rows, most calls first. A call the site sent without a model name is
+// 'Not named', never dropped or guessed; a read that failed says so instead of showing an empty table.
+const AI_MODEL_ROWS = 12;
+const AI_SOURCE_TEXT = { raw: 'each call as the meter recorded it', rollups: 'the meter\u2019s daily totals', 'raw+rollups': 'each call for the last 90 days and the daily totals before' };
+
+function youAiModels(models, read = null) {
+    if (!models) return '<p class="rp-fine">Your AI by model did not load this time. Nothing is shown as a zero.</p>';
+    const list = (Array.isArray(models.rows) ? models.rows : []).filter((r) => r && n(r.calls) > 0)
+        .sort((a, b) => (n(b.calls) || 0) - (n(a.calls) || 0) || (n(b.cost_usd) || 0) - (n(a.cost_usd) || 0) || String(a.key).localeCompare(String(b.key)));
+    if (!list.length) return '';
+    const rows = list.slice(0, AI_MODEL_ROWS).map((r) => ({
+        model: r.key && r.key !== 'unknown' ? String(r.key) : 'Not named by the site',
+        calls: n(r.calls),
+        tokens: (n(r.input_tokens) || 0) + (n(r.output_tokens) || 0),
+        cost: n(r.cost_usd),
+    }));
+    const more = list.length - rows.length;
+    return `<h3 class="rp-you-sub">By model</h3>
+${kit.table({
+        caption: 'Your AI calls by model, most calls first',
+        columns: [
+            { key: 'model', label: 'Model', primary: true },
+            { key: 'calls', label: 'Calls', num: true, fmt: 'int' },
+            { key: 'tokens', label: 'Tokens', num: true, fmt: bigNum },
+            { key: 'cost', label: 'Cost', num: true, fmt: aiUsd },
+        ],
+        rows,
+    })}${more > 0 ? `<p class="rp-fine">${esc(plural(more, 'more model', 'more models'))} with fewer calls: <a href="/api/v1/me/ai/usage?group=model${read && /^\d{4}-\d{2}-\d{2}$/.test(read.from || '') ? `&amp;from=${read.from}` : ''}">every model as JSON</a>.</p>` : ''}`;
+}
+
+function youAiSource(ai, read) {
+    if (!read || !read.from || !read.to) return '';
+    const how = AI_SOURCE_TEXT[ai && ai.source] || 'the meter\u2019s records';
+    return `<p class="rp-fine">From Report\u2019s AI meter, ${esc(day(read.from))} to ${esc(day(read.to))} (UTC): ${esc(how)}.${read.at ? ` Read ${whenTag(read.at)}.` : ''}</p>`;
+}
+
+function youAi(ai, days, chartNow, models = null, read = null) {
     const T = ai && ai.totals;
     if (!T || !n(T.calls)) {
         return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;
@@ -963,12 +999,14 @@ ${lines.length ? `<p class="rp-lede">${esc(lines[0])}</p>` : ''}
 <div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(T.calls))}${tile('Tokens', esc(bigNum(tokens)))}${tile('From cache', `${Math.round(cacheShare * 100)}%`)}${tile('Cost', esc(aiUsd(T.cost_usd)), n(T.saved_usd) ? `cache saved ${esc(aiUsd(T.saved_usd))}` : '')}${tile('Fees', esc(aiUsd(T.fee_usd)))}</div>
 ${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100, pace: { chartNow } }) : ''}
 ${chips ? `<h3 class="rp-you-sub">Who paid</h3><ul class="rp-chips rp-paid">${chips}</ul>` : ''}
+${youAiModels(models, read)}
 ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
+${youAiSource(ai, read)}
 <p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a> \u00b7 <a href="/api/v1/me/ai/usage">As JSON</a></p>
 </section>`;
 }
 
-function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, reports = null, defaultAudience = 'private' } = {}) {
+function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, aiModels = null, aiRead = null, reports = null, defaultAudience = 'private' } = {}) {
     const name = String(user.display_name || user.username || 'you');
     const username = String(user.username || '');
     const T = (stats && stats.totals) || {};
@@ -991,7 +1029,7 @@ ${(sp.episodes || []).length ? `<p class="rp-meta">${plural(sp.episodes.length, 
 </section>` : '';
     const body = `<header class="rp-page-h rp-person">${kit.mark({ name, src: user.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your numbers</p><h1${nameAttr(user)}>${esc(name)}</h1>
 <p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
-${streams}${money}${youAi(ai, days, chartNow)}${youReports(reports, defaultAudience)}${rundown}
+${streams}${money}${youAi(ai, days, chartNow, aiModels, aiRead)}${youReports(reports, defaultAudience)}${rundown}
 <section aria-labelledby="rp-you-next" class="rp-you-next"><h2 id="rp-you-next">Coming here</h2><p class="rp-fine">Your agents' work and what your computers ran. Only you see this page.</p></section>`;
     return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams, money and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
 }
