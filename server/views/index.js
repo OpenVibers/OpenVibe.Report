@@ -1074,7 +1074,10 @@ ${meta}
 </section>`;
     }
     if (!aiFailed && !hasCalls && !modelCalls) {
-        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;
+        // The day read answered empty; a by-model read that failed is still said, never passed over as agreeing.
+        const modelsFailed = Boolean(models && models.unavailable);
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p>${modelsFailed ? `
+${youAiModels(models, read)}` : ''}</section>`;
     }
     const source = (!aiFailed && ai && ai.source) || (modelsOk && models.source) || null;
     if (!hasCalls) {

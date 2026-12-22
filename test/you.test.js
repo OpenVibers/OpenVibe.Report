@@ -173,6 +173,13 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
             const dayDownEmpty = views.you({ user, days: 30, ai: { unavailable: true }, aiModels: { source: 'raw', rows: [] } });
             assert.ok(dayDownEmpty.includes('did not load this time') && dayDownEmpty.includes('By model, the meter has no calls for these days.'));
             assert.ok(!dayDownEmpty.includes('No AI calls in the last'));
+            // The day read answered with no calls and the model read failed: no calls, and the failed read still marked.
+            const dayEmptyModelsDown = views.you({ user, days: 30, ai: { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' }, aiModels: { unavailable: true } });
+            assert.ok(dayEmptyModelsDown.includes('No AI calls in the last 30 days.'), 'the day read that answered is shown');
+            assert.ok(dayEmptyModelsDown.includes('Your AI by model did not load this time. Nothing is shown as a zero.'), 'the failed model read is marked');
+            // Both answered empty: the plain sentence, no warning.
+            const bothEmpty = views.you({ user, days: 30, ai: { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' }, aiModels: { source: 'raw', rows: [] } });
+            assert.ok(bothEmpty.includes('No AI calls in the last 30 days.') && !bothEmpty.includes('did not load'));
         });
 
         await check('window-provenance: 7/30/90 page and its JSON keep one fixed window across UTC midnight, read time from the meter', async () => {
