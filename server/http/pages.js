@@ -439,6 +439,26 @@ function createPageRoutes(ctx) {
             .type('text/csv; charset=utf-8').send(viewsDocs.meCsv(doc));
     });
 
+    // One item's numbers as a download, behind the same REPORT_VIEWS_CSV switch: only its creator or an admin, private
+    // and never cached. Off, it is a plain 404, as if it did not exist.
+    r.get('/views/i.csv', async (req, res) => {
+        if (!ctx.config.viewsCsv) return notFound(req, res);
+        res.set('Cache-Control', 'private, no-store');
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return res.status(401).type('text/plain; charset=utf-8').send('Sign in to download your views.\n');
+        const ref = viewsDocs.refOf(req.query);
+        if (!ref) return res.status(404).type('text/plain; charset=utf-8').send('Not an item.\n');
+        const days = viewsDocs.viewDays(req.query.days) || 30;
+        const out = viewsData ? await viewsDocs.itemDoc(viewsData, { user, subject, ref, days }).catch(() => ({ status: 'down' })) : { status: 'down' };
+        if (out.status === 'not_found' || out.status === 'denied') return res.status(404).type('text/plain; charset=utf-8').send('Nothing to show.\n');
+        if (out.status !== 'ok') return res.status(503).type('text/plain; charset=utf-8').send('The view counts did not answer just now. Try again in a minute.\n');
+        const doc = out.doc;
+        const to = /^\d{4}-\d{2}-\d{2}$/.test(String(doc.to || '')) ? `-to-${doc.to}` : '';
+        return res.status(200).set('Content-Disposition', `attachment; filename="openvibe-views-item-${days}d${to}.csv"`)
+            .type('text/csv; charset=utf-8').send(viewsDocs.itemCsv(doc));
+    });
+
     r.get('/views/i', async (req, res) => {
         const user = req.user;
         const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
@@ -451,7 +471,7 @@ function createPageRoutes(ctx) {
         if (out.status === 'not_found' || out.status === 'denied') return send(req, res, creatorViews.viewsProblem({ title: 'Nothing to show', text: 'Nothing of yours was counted under this item in this window.' }), 404, 'private, no-store');
         if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
-        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
     });
 
     r.get('/people/:subject', async (req, res) => {

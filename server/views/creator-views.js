@@ -422,7 +422,7 @@ ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-function viewsItemPage({ chartNow = Date.now(), user, doc, days = 30, retention = null } = {}) {
+function viewsItemPage({ chartNow = Date.now(), user, doc, days = 30, retention = null, csv = false } = {}) {
     const extra = `&service=${encodeURIComponent(doc.service)}&kind=${encodeURIComponent(doc.kind)}&id=${encodeURIComponent(doc.id)}`;
     const own = user && doc.creator && (user.subject_id === doc.creator || user.subject === doc.creator);
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
@@ -436,6 +436,7 @@ ${curve(retention)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true, chartNow })}</div>
+${csv ? `<p class="rp-vw-csv"><a class="rp-btn is-quiet" href="${esc(`/views/i.csv?service=${encodeURIComponent(doc.service)}&kind=${encodeURIComponent(doc.kind)}&id=${encodeURIComponent(doc.id)}&days=${days}`)}" download>Download CSV</a> <span class="rp-fine">This item's counts day by day. Private to you: no viewer names or ids.</span></p>` : ''}
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });
 }
