@@ -827,6 +827,7 @@ function revisionLine(c) {
         case 'outputs': return c.from === c.to ? 'What came out changed' : fromTo('Outputs', Number);
         case 'tests': return fromTo('Tests', tests);
         case 'review': return fromTo('Review', (v) => v || 'none');
+        case 'review_notes': return 'The review notes changed';
         case 'screenshots': return fromTo('Screenshots', Number);
         case 'cost_usd': return fromTo('Cost', usd);
         case 'models': return 'The models changed';

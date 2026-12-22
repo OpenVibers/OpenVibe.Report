@@ -224,7 +224,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             const again = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ?')
                 .get(clean.source, clean.task_ref);
             if (!again) throw err;
-            const revision = await revise(again.id, clean);
+            const revision = await revise(again.id, clean, body);
             return { id: again.id, url: urlFor(again.id), created: false, ...(revision ? { revision } : {}) };
         }
     }
@@ -247,33 +247,56 @@ function createSessionReports({ store, config, log = console, sharing = null, on
     }
 
     /**
-     * A repeat write for a report that exists. Only with REPORT_SESSION_REVISIONS on, only for the same owner, and only
-     * when that owner opted in: the content is updated in place and one dated revision says what changed. The audience
-     * (share row and old column), the stream and the creation date are never touched, so a report never becomes more
-     * public by being refreshed. An identical repeat changes nothing. The answer is the new revision number, or null.
+     * A repeat write for a report that exists. Only with REPORT_SESSION_REVISIONS on, only for the same owner, only
+     * when that owner has opted in, and only for a newer version: the content is updated in place and one dated
+     * revision says what changed. An identical repeat changes nothing.
+     *
+     * Newer means a later ended_at than the stored one (the contract's own time of the version; it carries no other
+     * counter). An older retry, or a different body with the same ended_at whose order cannot be told, changes nothing,
+     * so a late retry never replaces a newer report.
+     *
+     * A field the version leaves out keeps what is stored; a field it names replaces it, and null or an empty list
+     * clears it (nextVersion). So a summary-only update keeps the proof, the steps and the review's notes.
+     *
+     * Everything is decided under locks in one transaction: the report row (FOR UPDATE: two updates queue and the
+     * second sees the first), the owner's switch (FOR SHARE: turning it off waits for, or wins over, an update that is
+     * running; it is never read before the transaction) and the share row (FOR SHARE: an audience change waits until
+     * this commits, then its own sync takes the Search copy where the new audience says). The audience (share row and
+     * old column), the stream and the creation date are never written, so a report never becomes more public by being
+     * refreshed; the Search copy is refreshed only for the audience read under that lock. The answer is the new
+     * revision number, or null.
      */
-    async function revise(id, clean) {
-        if (!config || !config.sessionRevisions || !(await refreshOnSource(clean.owner))) return null;
+    async function revise(id, clean, body = {}) {
+        if (!config || !config.sessionRevisions) return null;
         const out = await db.tx(async () => {
             const before = rowToReport(await db.prepare('SELECT * FROM report_sessions WHERE id = ? FOR UPDATE').get(id));
             if (!before || before.owner !== clean.owner) return null;
-            const changes = changesBetween(before, clean);
+            const consent = await db.prepare('SELECT refresh_on_source FROM report_session_defaults WHERE owner_subject = ? FOR SHARE').get(String(clean.owner));
+            if (!consent || !consent.refresh_on_source) return null;
+            if (!isNewer(before.ended_at, clean.ended_at)) return null;
+            const next = nextVersion(before, body, clean);
+            const changes = changesBetween(before, next);
             if (!changes.length) return null;
+            const share = await db.prepare('SELECT audience FROM shares WHERE service = ? AND kind = ? AND resource_id = ? FOR SHARE')
+                .get('report', 'session-report', id);
+            const audience = share && (shares.AUDIENCES || []).includes(share.audience) ? share.audience
+                : (typeof shares.audienceFor === 'function' ? shares.audienceFor(before.visibility) : 'private');
             await db.prepare(`UPDATE report_sessions SET task_title = ?, task_url = ?, started_at = ?, ended_at = ?, worked_seconds = ?,
                     outcome = ?, stopped_because = ?, summary = ?, timeline = ?::jsonb, outputs = ?::jsonb, proof = ?::jsonb,
                     cost_usd = ?, models = ?::jsonb, highlights = ?::jsonb, updated_at = now() WHERE id = ?`)
-                .run(clean.task_title, clean.task_url, clean.started_at, clean.ended_at, clean.worked_seconds, clean.outcome,
-                    clean.stopped_because, clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs),
-                    JSON.stringify(clean.proof), clean.cost_usd, JSON.stringify(clean.models), JSON.stringify(clean.highlights), id);
-            const next = await db.prepare('SELECT COALESCE(MAX(revision), 0) + 1 AS n FROM report_session_revisions WHERE report_id = ?').get(id);
-            const n = Number(next && next.n) || 1;
+                .run(next.task_title, next.task_url, next.started_at, next.ended_at, next.worked_seconds, next.outcome,
+                    next.stopped_because, next.summary, JSON.stringify(next.timeline), JSON.stringify(next.outputs),
+                    JSON.stringify(next.proof), next.cost_usd, JSON.stringify(next.models), JSON.stringify(next.highlights), id);
+            const seq = await db.prepare('SELECT COALESCE(MAX(revision), 0) + 1 AS n FROM report_session_revisions WHERE report_id = ?').get(id);
+            const n = Number(seq && seq.n) || 1;
             await db.prepare('INSERT INTO report_session_revisions (report_id, revision, owner, revised_at, changes) VALUES (?, ?, ?, now(), ?::jsonb)')
                 .run(id, n, clean.owner, JSON.stringify(changes));
-            // A report in Everyone has a Search copy: it follows the new text now, never at the next sweep.
-            if ((await shares.audienceOf(before)) === 'public') {
+            // A report in Everyone has a Search copy: it follows the new text in this transaction, never at the next
+            // sweep. A savepoint keeps a failed sync from aborting the update; the hourly sweep is the backstop.
+            if (audience === 'public') {
                 try {
                     const index = require('./search-index').instance && require('./search-index').instance();
-                    if (index && typeof index.syncReport === 'function') await index.syncReport(id, 'public');
+                    if (index && typeof index.syncReport === 'function') await db.tx(() => index.syncReport(id, audience));
                 } catch (err) { log.warn(`[SessionReports] the search copy of ${id} was not refreshed: ${err.message}`); }
             }
             return n;
@@ -446,6 +469,61 @@ function canon(value) {
 const at = (v) => { const t = v == null ? NaN : new Date(v).getTime(); return Number.isFinite(t) ? t : null; };
 const testsOf = (p) => (p && p.tests ? { passed: Number(p.tests.passed) || 0, failed: Number(p.tests.failed) || 0 } : null);
 
+/** True when a version's ended_at is later than the stored one's (an unknown stored time is older than any). */
+function isNewer(storedEnd, incomingEnd) {
+    const next = at(incomingEnd);
+    if (next === null) return false;
+    const prior = at(storedEnd);
+    return prior === null || next > prior;
+}
+
+const named = (o, k) => Boolean(o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined);
+
+/**
+ * The report a newer version leaves, in cleanBody's shape. The title, the summary and the end time are required and
+ * always come from the version. Every other field the version names (a value, null or an empty list) replaces the
+ * stored one, so a tool can clear a field; a field it leaves out keeps what is stored. Inside the proof the same holds
+ * for tests, screenshots and the review, and a review that leaves its notes out keeps the stored notes.
+ */
+function nextVersion(before, body, clean) {
+    const b = body && typeof body === 'object' ? body : {};
+    const task = b.task && typeof b.task === 'object' ? b.task : {};
+    const prior = before.proof && typeof before.proof === 'object' ? before.proof : {};
+    let proof;
+    if (!named(b, 'proof')) {
+        proof = { tests: prior.tests || null, screenshots: prior.screenshots || [], review: prior.review || null };
+    } else if (!b.proof || typeof b.proof !== 'object') {
+        proof = { tests: null, screenshots: [], review: null };
+    } else {
+        const p = b.proof;
+        let review = named(p, 'review') ? clean.proof.review : (prior.review || null);
+        if (review && named(p, 'review') && !named(p.review, 'notes')) review = { ...review, notes: (prior.review && prior.review.notes) || null };
+        proof = {
+            tests: named(p, 'tests') ? clean.proof.tests : (prior.tests || null),
+            screenshots: named(p, 'screenshots') ? clean.proof.screenshots : (prior.screenshots || []),
+            review,
+        };
+    }
+    const pick = (key, fromClean, stored) => (named(b, key) ? fromClean : stored);
+    return {
+        ...clean,
+        task_title: clean.task_title,
+        task_url: named(task, 'url') ? clean.task_url : (before.task.url || null),
+        started_at: pick('started_at', clean.started_at, before.started_at),
+        ended_at: clean.ended_at,
+        worked_seconds: pick('worked_seconds', clean.worked_seconds, before.worked_seconds),
+        outcome: ['done', 'stopped', 'failed'].includes(b.outcome) ? b.outcome : before.outcome,
+        stopped_because: pick('stopped_because', clean.stopped_because, before.stopped_because || null),
+        summary: clean.summary,
+        timeline: pick('timeline', clean.timeline, before.timeline),
+        outputs: pick('outputs', clean.outputs, before.outputs),
+        proof,
+        cost_usd: pick('cost_usd', clean.cost_usd, before.cost_usd),
+        models: pick('models', clean.models, before.models),
+        highlights: pick('highlights', clean.highlights, before.highlights),
+    };
+}
+
 /**
  * What a newer version changed, as plain facts: a field's name, and the old and new value only where that is a word or
  * a count (outcome, tests, steps, outputs, time, cost, the review's verdict). Text is never copied into a revision:
@@ -466,6 +544,8 @@ function changesBetween(before, after) {
     ifDiff('tests', testsOf(before.proof), testsOf(after.proof));
     const verdict = (p) => (p && p.review && p.review.verdict) || null;
     ifDiff('review', verdict(before.proof), verdict(after.proof));
+    const notes = (p) => (p && p.review && p.review.notes) || null;
+    ifDiff('review_notes', notes(before.proof), notes(after.proof), false);
     const shots = (p) => ((p && p.screenshots) || []);
     if (canon(shots(before.proof)) !== canon(shots(after.proof))) out.push({ field: 'screenshots', from: shots(before.proof).length, to: shots(after.proof).length });
     ifDiff('cost_usd', before.cost_usd, after.cost_usd);
@@ -479,4 +559,4 @@ function normalizeTopic(value) {
     return String(value || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-module.exports = { changesBetween, createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE };
+module.exports = { changesBetween, nextVersion, isNewer, createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE };

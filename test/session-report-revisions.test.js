@@ -11,7 +11,12 @@
  *   - the switch on /you, a plain same-origin form post, and a cross-site post refused;
  *   - opted in: the content changes, one dated revision lists the changes without the old text, the audience (share
  *     row and old column) is kept, a stranger still gets the 404, and an identical repeat adds nothing;
- *   - a write naming another owner never revises someone's report.
+ *   - a write naming another owner never revises someone's report;
+ *   - stale-equal-new-and-partial: only a later ended_at revises (an older retry or a different body with the same
+ *     ended_at changes nothing), a field left out keeps what is stored (a summary-only update keeps the proof, the
+ *     steps and the review notes), a field sent as null or [] clears it, and a notes-only change is a revision;
+ *   - the owner's switch and the audience are read inside the update's transaction, under a lock: a switch turned off
+ *     before the update takes its locks wins.
  */
 const assert = require('assert');
 const crypto = require('crypto');
@@ -34,6 +39,7 @@ function token(claims) {
 const asOwner = token({ sub: '7', subject_id: OWNER, username: 'goosely', display_name: 'goosely' });
 const asStranger = token({ sub: '9', subject_id: STRANGER, username: 'stranger', display_name: 'stranger' });
 const cookie = (t) => ({ cookie: `ov_token=${t}` });
+const LATER = '2026-11-06T19:00:00.000Z';
 const sameOrigin = { 'sec-fetch-site': 'same-origin', 'content-type': 'application/x-www-form-urlencoded' };
 
 function body(over = {}) {
@@ -61,6 +67,15 @@ function body(over = {}) {
     await check('the switch is off unless REPORT_SESSION_REVISIONS turns it on', async () => {
         assert.strictEqual(configLib.load({}).sessionRevisions, false);
         assert.strictEqual(configLib.load({ REPORT_SESSION_REVISIONS: '1' }).sessionRevisions, true);
+    });
+
+    await check('a change in the review notes alone is a change, named without its text', async () => {
+        const { changesBetween, rowToReport, cleanBody } = require('../server/session-reports');
+        const review = (notes) => ({ tests: { passed: 1, failed: 0 }, screenshots: [], review: { verdict: 'approved', notes } });
+        const stored = cleanBody(body({ proof: review('The first notes.') }));
+        const before = rowToReport({ ...stored, id: 'rps_x', task_title: stored.task_title, task_ref: stored.task_ref, task_url: stored.task_url });
+        const changes = changesBetween(before, cleanBody(body({ proof: review('The second notes.') })));
+        assert.deepStrictEqual(changes, [{ field: 'review_notes' }]);
     });
 
     const verifyServiceToken = async () => ({ ok: true, claims: { sub: 'svc:codes', cap: ['report.session.write'], aud: ['openvibe.report'] } });
@@ -122,7 +137,7 @@ function body(over = {}) {
 
         await check('opted in: a newer version updates the report and leaves one dated revision', async () => {
             const r = await write({
-                outcome: 'failed', summary: 'The newer words.', proof: { tests: { passed: 12, failed: 2 }, screenshots: [], review: null },
+                ended_at: LATER, outcome: 'failed', summary: 'The newer words.', proof: { tests: { passed: 12, failed: 2 }, screenshots: [], review: null },
                 outputs: [...body().outputs, { kind: 'page', url: 'https://openvibe.example/checkout', title: 'The page' }],
             });
             assert.strictEqual(r.status, 200, r.text.slice(0, 200));
@@ -132,7 +147,7 @@ function body(over = {}) {
             assert.strictEqual(row.summary, 'The newer words.');
             const [rev] = await revisionsOf(id);
             const fields = rev.changes.map((c) => c.field);
-            assert.deepStrictEqual(fields, ['summary', 'outcome', 'outputs', 'tests']);
+            assert.deepStrictEqual(fields, ['summary', 'outcome', 'times', 'outputs', 'tests']);
             assert.ok(!JSON.stringify(rev.changes).includes('first words'), 'the old text is never kept');
             assert.strictEqual(row.visibility, 'private', 'the old column still says Only me');
             assert.strictEqual(await audienceOf(id), 'private', 'the share row still says Only me');
@@ -155,7 +170,7 @@ function body(over = {}) {
 
         await check('an identical repeat adds no revision', async () => {
             const r = await write({
-                outcome: 'failed', summary: 'The newer words.', proof: { tests: { passed: 12, failed: 2 }, screenshots: [], review: null },
+                ended_at: LATER, outcome: 'failed', summary: 'The newer words.', proof: { tests: { passed: 12, failed: 2 }, screenshots: [], review: null },
                 outputs: [...body().outputs, { kind: 'page', url: 'https://openvibe.example/checkout', title: 'The page' }],
             });
             assert.strictEqual(r.json().revision, undefined);
@@ -165,7 +180,7 @@ function body(over = {}) {
         await check('a link report stays a link report after an update and is never listed', async () => {
             const linked = await write({ task: { title: 'A link one', ref: 'tsk_link' }, visibility: 'unlisted' });
             const lid = linked.json().id;
-            const r = await write({ task: { title: 'A link one', ref: 'tsk_link' }, visibility: 'public', outcome: 'stopped' });
+            const r = await write({ task: { title: 'A link one', ref: 'tsk_link' }, visibility: 'public', outcome: 'stopped', ended_at: LATER });
             assert.strictEqual(r.json().revision, 1);
             assert.strictEqual(await audienceOf(lid), 'link', 'a write naming Everyone does not widen it');
             assert.strictEqual((await db.maybe('SELECT visibility FROM report_sessions WHERE id = $1', [lid])).visibility, 'unlisted');
@@ -174,9 +189,100 @@ function body(over = {}) {
         });
 
         await check('a write naming another owner never revises the report', async () => {
-            const r = await write({ owner: STRANGER, outcome: 'done', summary: 'Someone else.' });
+            const r = await write({ owner: STRANGER, outcome: 'done', summary: 'Someone else.', ended_at: '2026-11-06T23:00:00.000Z' });
             assert.strictEqual(r.json().revision, undefined);
             assert.strictEqual((await db.maybe('SELECT summary FROM report_sessions WHERE id = $1', [id])).summary, 'The newer words.');
+        });
+
+        await check('stale-equal-new-and-partial: only a newer version revises, and what it leaves out is kept', async () => {
+            const ref = { title: 'Ship the receipts page', ref: 'tsk_stale_partial' };
+            const at = (h) => `2026-11-07T${h}:00:00.000Z`;
+            const proof = { tests: { passed: 30, failed: 0 }, screenshots: ['receipts.png'], review: { verdict: 'approved', notes: 'The receipts add up.' } };
+            const made = await write({ task: ref, ended_at: at('10'), summary: 'Version one.', proof });
+            const rid = made.json().id;
+            const row = () => db.maybe('SELECT summary, outcome, proof, timeline, outputs, cost_usd, ended_at FROM report_sessions WHERE id = $1', [rid]);
+            const json = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
+
+            // new: a later ended_at revises
+            const newer = await write({ task: ref, ended_at: at('12'), summary: 'Version three.', proof });
+            assert.strictEqual(newer.json().revision, 1);
+            // stale: an older retry that arrives late changes nothing
+            const stale = await write({ task: ref, ended_at: at('11'), summary: 'Version two, late.', outcome: 'failed', proof });
+            assert.strictEqual(stale.json().revision, undefined);
+            assert.strictEqual((await row()).summary, 'Version three.', 'an older retry never replaces a newer report');
+            assert.strictEqual((await row()).outcome, 'done');
+            // equal: the same ended_at with other words cannot be ordered, so it changes nothing
+            const equal = await write({ task: ref, ended_at: at('12'), summary: 'Same time, other words.', proof });
+            assert.strictEqual(equal.json().revision, undefined);
+            assert.strictEqual((await row()).summary, 'Version three.');
+            assert.strictEqual((await revisionsOf(rid)).length, 1);
+
+            // partial: a summary-only version keeps the proof (tests, screenshots, review and its notes), steps and outputs
+            const partial = await t.get('/internal/session-reports', { json: { owner: OWNER, source: 'codes', task: ref, ended_at: at('13'), summary: 'Version four.' }, headers: { authorization: 'Bearer good' } });
+            assert.strictEqual(partial.json().revision, 2, partial.text.slice(0, 200));
+            let now = await row();
+            assert.strictEqual(now.summary, 'Version four.');
+            assert.deepStrictEqual(json(now.proof), proof, 'a summary-only update keeps the proof and the review notes');
+            assert.strictEqual(json(now.timeline).length, 1, 'and the steps');
+            assert.strictEqual(json(now.outputs).length, 1, 'and the outputs');
+            assert.strictEqual(Number(now.cost_usd), 0.31, 'and the cost');
+            assert.deepStrictEqual((await revisionsOf(rid))[1].changes.map((c) => c.field), ['summary', 'times']);
+
+            // notes-only: a review whose notes alone changed is a revision, and the old notes are not copied into it
+            const notes = await write({ task: ref, ended_at: at('14'), summary: 'Version four.', proof: { review: { verdict: 'approved', notes: 'Checked again on the phone.' } } });
+            assert.strictEqual(notes.json().revision, 3, notes.text.slice(0, 200));
+            now = await row();
+            assert.deepStrictEqual(json(now.proof), { ...proof, review: { verdict: 'approved', notes: 'Checked again on the phone.' } }, 'tests and screenshots left out are kept');
+            const third = (await revisionsOf(rid))[2].changes;
+            assert.ok(third.some((c) => c.field === 'review_notes'), 'the notes change is listed');
+            assert.ok(!JSON.stringify(third).includes('add up'), 'the old notes are never kept in a revision');
+            const page = await t.get('/s/' + rid, { headers: cookie(asOwner) });
+            assert.ok(page.text.includes('The review notes changed'));
+
+            // clear: a field sent as null or [] is cleared, which is not the same as leaving it out
+            const cleared = await write({ task: ref, ended_at: at('15'), summary: 'Version four.', outputs: [], cost_usd: null, proof: { review: null } });
+            assert.strictEqual(cleared.json().revision, 4, cleared.text.slice(0, 200));
+            now = await row();
+            assert.deepStrictEqual(json(now.outputs), []);
+            assert.strictEqual(now.cost_usd, null);
+            assert.deepStrictEqual(json(now.proof), { tests: proof.tests, screenshots: proof.screenshots, review: null });
+        });
+
+        await check('the switch and the audience are read inside the update transaction, under a lock', async () => {
+            const ref = { title: 'Ship the bound page', ref: 'tsk_bound' };
+            const made = await write({ task: ref, visibility: 'public' });
+            const bid = made.json().id;
+            assert.strictEqual(await audienceOf(bid), 'public');
+            const origTx = db.tx;
+            const origPrepare = db.prepare;
+            const seen = [];
+            let armed = true;
+            // The owner turns the switch off and that commits after the write has started, just before the update
+            // takes its transaction: the update must see Off.
+            db.tx = async (fn, opts) => {
+                if (armed) { armed = false; await db.query('UPDATE report_session_defaults SET refresh_on_source = false WHERE owner_subject = $1', [OWNER]); }
+                return origTx(fn, opts);
+            };
+            db.prepare = (text) => { seen.push({ text: String(text).replace(/\s+/g, ' '), inTx: db.inTransaction() }); return origPrepare(text); };
+            try {
+                const r = await write({ task: ref, ended_at: LATER, summary: 'Words the owner did not consent to.' });
+                assert.strictEqual(r.json().revision, undefined, 'a switch turned off before the update locks wins');
+                assert.strictEqual((await revisionsOf(bid)).length, 0);
+                assert.notStrictEqual((await db.maybe('SELECT summary FROM report_sessions WHERE id = $1', [bid])).summary, 'Words the owner did not consent to.');
+
+                await db.query('UPDATE report_session_defaults SET refresh_on_source = true WHERE owner_subject = $1', [OWNER]);
+                seen.length = 0;
+                const ok = await write({ task: ref, ended_at: LATER, summary: 'Words the owner allowed.' });
+                assert.strictEqual(ok.json().revision, 1);
+                const consent = seen.filter((q) => q.text.includes('refresh_on_source FROM report_session_defaults'));
+                assert.ok(consent.length && consent.every((q) => q.inTx && /FOR SHARE/.test(q.text)), 'the switch is read only inside the transaction, locked');
+                const share = seen.filter((q) => /FROM shares/.test(q.text));
+                assert.ok(share.length && share.every((q) => q.inTx && /FOR SHARE/.test(q.text)), 'the audience is read inside the transaction, locked');
+                assert.strictEqual(await audienceOf(bid), 'public', 'the audience is untouched');
+            } finally {
+                db.tx = origTx;
+                db.prepare = origPrepare;
+            }
         });
     } finally {
         await t.close();
