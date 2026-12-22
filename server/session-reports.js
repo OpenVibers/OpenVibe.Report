@@ -17,6 +17,8 @@ const contracts = require('openvibe-contracts');
 
 const ID_RE = /^rps_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SOURCES = new Set(['codes', 'actor', 'desk', 'node']);
+// A task ref as it may appear in a link: the ids Codes, Actor, Live and Node send (tsk_…, ags_…, a ULID).
+const TASK_REF_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
 const VISIBILITIES = new Set(['private', 'unlisted', 'public']);
 
 /** The house redactor over one string. The SDK answers { text, count }. */
@@ -204,8 +206,8 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             await db.prepare(`INSERT INTO report_sessions
                 (id, owner, source, task_ref, task_title, task_url, started_at, ended_at, worked_seconds, outcome,
                  stopped_because, summary, timeline, outputs, proof, cost_usd, models, highlights, stream, visibility,
-                 created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, now(), now())`)
+                 owner_unread, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, true, now(), now())`)
                 .run(id, clean.owner, clean.source, clean.task_ref, clean.task_title, clean.task_url,
                     clean.started_at, clean.ended_at, clean.worked_seconds, clean.outcome, clean.stopped_because,
                     clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs), JSON.stringify(clean.proof),
@@ -320,6 +322,48 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         if (!db || !ID_RE.test(String(id || ''))) return null;
         const row = await db.prepare('SELECT * FROM report_sessions WHERE id = ?').get(id);
         return rowToReport(row);
+    }
+
+    /**
+     * One report by the session it is about: the source and the task ref the tool wrote it with (DESK-04). The Dock
+     * knows a finished session only by that id, so this is how its row reaches the report.
+     */
+    async function getByTask(source, taskRef) {
+        if (!db || !SOURCES.has(source) || !TASK_REF_RE.test(String(taskRef || ''))) return null;
+        const row = await db.prepare('SELECT * FROM report_sessions WHERE source = ? AND task_ref = ?').get(source, String(taskRef));
+        return rowToReport(row);
+    }
+
+    /** The owner opened their report: its one unread mark clears. Nobody else's visit touches it. */
+    async function markRead(id, owner) {
+        if (!db || !ID_RE.test(String(id || '')) || !owner) return false;
+        const out = await db.prepare('UPDATE report_sessions SET owner_unread = false WHERE id = ? AND owner = ? AND owner_unread RETURNING id')
+            .run(String(id), String(owner));
+        return Boolean(out && out.rows && out.rows.length);
+    }
+
+    /**
+     * The owner's unread reports: how many, and the newest one as the single item to show. Only the owner ever asks,
+     * so the item carries the title and the way back to the session, never anything the report page would hide.
+     *
+     * The count and the item come from one statement (the window count is taken before the LIMIT), so they are one
+     * snapshot: a mark that clears or appears while the badge is read can never give a count without its item.
+     */
+    async function unreadFor(owner) {
+        if (!db || !owner) return { unread: 0, report: null };
+        const row = await db.prepare(
+            `SELECT *, count(*) OVER () AS unread_total FROM report_sessions WHERE owner = ? AND owner_unread
+             ORDER BY created_at DESC, id DESC LIMIT 1`).get(String(owner));
+        const unread = Number(row && row.unread_total) || 0;
+        const rep = unread ? rowToReport(row) : null;
+        if (!rep) return { unread: 0, report: null };
+        return {
+            unread,
+            report: {
+                id: rep.id, url: urlFor(rep.id), title: rep.task.title, source: rep.source, task_ref: rep.task.ref,
+                outcome: rep.outcome, ended_at: rep.ended_at, created_at: rep.created_at,
+            },
+        };
     }
 
     /**
@@ -451,7 +495,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
     }
 
     return {
-        write, writeStream, get, getWithAudience, listPublic, listPublicNewest, listPublicToday, listForOwner, attachStream, urlFor,
+        write, writeStream, get, getByTask, markRead, unreadFor, getWithAudience, listPublic, listPublicNewest, listPublicToday, listForOwner, attachStream, urlFor,
         defaultAudience, setDefaultAudience, startingAudience, listPublicMatchingTopic,
         refreshOnSource, setRefreshOnSource, revisions,
     };
@@ -559,4 +603,4 @@ function normalizeTopic(value) {
     return String(value || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-module.exports = { changesBetween, nextVersion, isNewer, createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE };
+module.exports = { changesBetween, nextVersion, isNewer, createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE, SOURCES, TASK_REF_RE };

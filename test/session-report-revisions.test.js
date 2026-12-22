@@ -16,13 +16,17 @@
  *     ended_at changes nothing), a field left out keeps what is stored (a summary-only update keeps the proof, the
  *     steps and the review notes), a field sent as null or [] clears it, and a notes-only change is a revision;
  *   - the owner's switch and the audience are read inside the update's transaction, under a lock: a switch turned off
- *     before the update takes its locks wins.
+ *     before the update takes its locks wins;
+ *   - merged with main: every migration has its own NNNN slot and this one runs after DESK-04's unread column, and on
+ *     that combined schema an updated report still opens by its session id (/s/<source>/<task id>) with its revisions.
  */
 const assert = require('assert');
 const crypto = require('crypto');
 const { createSsoClient } = require('openvibe-sdk/sso');
 const { boot, check, done } = require('./helpers/boot');
 const configLib = require('../server/config');
+const fs = require('fs');
+const path = require('path');
 
 const OWNER = 'usr_7M1EV8N2FW9P3GXAQ4HYBR5JZC';
 const STRANGER = 'usr_N2FW9P3GXAQ4HYBR5JZCS6K0DT';
@@ -67,6 +71,17 @@ function body(over = {}) {
     await check('the switch is off unless REPORT_SESSION_REVISIONS turns it on', async () => {
         assert.strictEqual(configLib.load({}).sessionRevisions, false);
         assert.strictEqual(configLib.load({ REPORT_SESSION_REVISIONS: '1' }).sessionRevisions, true);
+    });
+
+    await check('every migration has its own slot, and the revisions one runs after the unread mark', async () => {
+        const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => f.endsWith('.sql')).sort();
+        const slots = files.map((f) => f.slice(0, 4));
+        const twice = slots.filter((n, i) => slots.indexOf(n) !== i);
+        assert.deepStrictEqual(twice, [], `migration slots used twice: ${files.filter((f) => twice.includes(f.slice(0, 4))).join(', ')}`);
+        const mine = files.find((f) => /_session_report_revisions\.sql$/.test(f));
+        const unread = files.find((f) => /_session_report_unread\.sql$/.test(f));
+        assert.ok(mine && unread, `both migrations are here: ${files.slice(-3).join(', ')}`);
+        assert.ok(mine > unread, `${mine} runs after ${unread}`);
     });
 
     await check('a change in the review notes alone is a change, named without its text', async () => {
@@ -166,6 +181,15 @@ function body(over = {}) {
             const api = await t.get('/api/v1/session-reports/' + id, { headers: cookie(asOwner) });
             assert.strictEqual(api.json().revisions.length, 1);
             assert.strictEqual(api.json().audience, 'private');
+        });
+
+        await check('combined with DESK-04: an updated report opens by its session id, with its revisions', async () => {
+            const link = await t.get('/s/codes/tsk_revisions', { headers: cookie(asOwner) });
+            assert.strictEqual(link.status, 302, link.text.slice(0, 200));
+            assert.ok(String(link.headers.get('location')).endsWith('/s/' + id));
+            assert.strictEqual((await t.get('/s/codes/tsk_revisions', { headers: cookie(asStranger) })).status, 404);
+            const unread = await db.maybe('SELECT owner_unread FROM report_sessions WHERE id = $1', [id]);
+            assert.strictEqual(unread.owner_unread, false, 'the owner opened it above, so the one unread mark is clear');
         });
 
         await check('an identical repeat adds no revision', async () => {

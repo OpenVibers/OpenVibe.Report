@@ -79,6 +79,23 @@ function validTotals(totals) {
     return true;
 }
 
+/** Totals Media left out are no counts (each reads Not reported), never a reason to drop the rows it did send. */
+const sentTotals = (totals) => (totals === undefined || totals === null ? {} : totals);
+
+/**
+ * With a clock, note when each count read came back; the document's read_at is the earliest of them, so "Updated"
+ * never claims the numbers are fresher than the oldest one on the page, and a slower read beside them cannot move it.
+ */
+function readClock(clock) {
+    const stamps = [];
+    const seen = (promise) => (clock ? Promise.resolve(promise).then((answer) => { if (answer) stamps.push(Number(clock())); return answer; }) : promise);
+    const readAt = () => {
+        const ok = stamps.filter((t) => Number.isFinite(t) && t > 0);
+        return ok.length ? Math.min(...ok) : null;
+    };
+    return { seen, readAt };
+}
+
 /** Network role admin or owner reads every creator's numbers. */
 const isViewsAdmin = (user) => Boolean(user && ['admin', 'owner'].includes(String(user.role || '').trim().toLowerCase()));
 
@@ -89,21 +106,27 @@ function viewDays(raw) {
     return [7, 30, 90].includes(d) ? d : null;
 }
 
-/** The signed-in creator's own views over `days`, or null when Media did not answer any part. */
-async function meDoc(viewsData, subject, days, { includeLive = true } = {}) {
+/**
+ * The signed-in creator's own views over `days`, or null when Media did not answer any part. With `clock` (the
+ * pages), the document carries `read_at`: when the counts came back, not when the slowest read beside them did.
+ */
+async function meDoc(viewsData, subject, days, { includeLive = true, clock = null } = {}) {
     const wantLive = includeLive && liveNowEnabled();
+    const { seen, readAt } = readClock(clock);
     const [current, sites, items, previous, live] = await Promise.all([
-        viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS }),
-        viewsData.aggregate({ scope: 'site', creator: subject, days, limit: 50 }, { real: true }),
-        viewsData.aggregate({ scope: 'item', creator: subject, days, limit: 20 }, { real: true }),
-        viewsData.aggregate({ scope: 'creator', id: subject, days, offset_days: days }, { real: true }),
+        seen(viewsData.aggregate({ scope: 'creator', id: subject, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS })),
+        seen(viewsData.aggregate({ scope: 'site', creator: subject, days, limit: 50 }, { real: true })),
+        seen(viewsData.aggregate({ scope: 'item', creator: subject, days, limit: 20 }, { real: true })),
+        seen(viewsData.aggregate({ scope: 'creator', id: subject, days, offset_days: days }, { real: true })),
         wantLive ? liveCount(viewsData, { scope: 'creator', id: subject, days }) : Promise.resolve(null),
     ]);
     if (!current || !sites || !items || !previous) return null;
-    if (!validTotals(current.totals) || !validTotals(previous.totals)) return null;
-    const currentTotals = stripLive(current.totals), previousTotals = stripLive(previous.totals);
+    const currentSent = sentTotals(current.totals), previousSent = sentTotals(previous.totals);
+    if (!validTotals(currentSent) || !validTotals(previousSent)) return null;
+    const currentTotals = stripLive(currentSent), previousTotals = stripLive(previousSent);
     return {
         subject, days, from: current.from, to: current.to,
+        ...(clock ? { read_at: readAt() } : {}),
         totals: currentTotals,
         live_now: live,
         previous: { from: previous.from, to: previous.to, totals: previousTotals },
@@ -140,25 +163,28 @@ function refOf(q) {
  * One item's views for its creator or an admin: { status: 'ok', doc } or { status: 'down' | 'not_found' | 'denied' }.
  * Whether the item exists is said only after the caller is known to be signed in (the routes check that first).
  */
-async function itemDoc(viewsData, { user, subject, ref, days }) {
+async function itemDoc(viewsData, { user, subject, ref, days, clock = null }) {
     const { service, kind, id } = ref;
-    const current = await viewsData.aggregate({ scope: 'item', service, kind, id, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS });
+    const { seen, readAt } = readClock(clock);
+    const current = await seen(viewsData.aggregate({ scope: 'item', service, kind, id, days, by_day: 1, by_agent: 1 }, { real: true, extra: EXTRA_FILTERS }));
     if (!current) return { status: 'down' };
     if (!current.rows.length) return { status: 'not_found' };
     const creator = current.rows[0].creator || null;
     if (!isViewsAdmin(user) && creator !== subject) return { status: 'denied' };
     const [sites, previous, live] = await Promise.all([
-        viewsData.aggregate({ scope: 'site', service, kind, item_id: id, days, limit: 50 }, { real: true }),
-        viewsData.aggregate({ scope: 'item', service, kind, id, days, offset_days: days }, { real: true }),
+        seen(viewsData.aggregate({ scope: 'site', service, kind, item_id: id, days, limit: 50 }, { real: true })),
+        seen(viewsData.aggregate({ scope: 'item', service, kind, id, days, offset_days: days }, { real: true })),
         liveNowEnabled() ? liveCount(viewsData, { scope: 'item', service, kind, id, days }) : Promise.resolve(null),
     ]);
     if (!sites || !previous) return { status: 'down' };
-    if (!validTotals(current.totals) || !validTotals(previous.totals)) return { status: 'down' };
-    const currentTotals = stripLive(current.totals), previousTotals = stripLive(previous.totals);
+    const currentSent = sentTotals(current.totals), previousSent = sentTotals(previous.totals);
+    if (!validTotals(currentSent) || !validTotals(previousSent)) return { status: 'down' };
+    const currentTotals = stripLive(currentSent), previousTotals = stripLive(previousSent);
     return {
         status: 'ok',
         doc: {
             service, kind, id, days, from: current.from, to: current.to, creator,
+            ...(clock ? { read_at: readAt() } : {}),
             totals: currentTotals,
             live_now: live,
             previous: { from: previous.from, to: previous.to, totals: previousTotals },
@@ -209,11 +235,20 @@ const CSV_DAY = /^\d{4}-\d{2}-\d{2}$/;
  * counts only. A count Media did not send is an empty cell, never a guessed zero; a row without a plain date is left
  * out. No item, site, crawler or viewer id is written: only the day and the counts.
  */
-function meCsv(doc) {
-    const rows = (doc && Array.isArray(doc.by_day) ? doc.by_day : [])
+function dailyCsv(byDay) {
+    const rows = (Array.isArray(byDay) ? byDay : [])
         .filter((r) => r && CSV_DAY.test(String(r.day || '')))
         .map((r) => Object.fromEntries(CSV_COLUMNS.map(([name, key]) => [name, key ? countOf(r[key]) : String(r.day)])));
     return datasets.toCsv({ columns: CSV_COLUMNS.map(([name]) => name), rows });
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, meCsv, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
+function meCsv(doc) {
+    return dailyCsv(doc && doc.by_day);
+}
+
+/** One item's views document as a download: the same day/count columns, no item, site, crawler or viewer id. */
+function itemCsv(doc) {
+    return dailyCsv(doc && doc.by_day);
+}
+
+module.exports = { isViewsAdmin, viewDays, meDoc, meCsv, itemCsv, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
