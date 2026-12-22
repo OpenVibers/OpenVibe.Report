@@ -8,11 +8,11 @@
   "runtime": "node 22, express 4, PostgreSQL (PGlite in development), no sessions",
   "port": "5080",
   "domain": "openvibe.report",
-  "contracts": "openvibe-contracts v0.486.0",
+  "contracts": "openvibe-contracts v0.487.0",
   "sdk": "openvibe-sdk v0.236.0",
   "shared": "openvibe-shared v4.487.0",
   "packages": [
-    "openvibe-contracts v0.486.0",
+    "openvibe-contracts v0.487.0",
     "openvibe-publishing v1.12.3",
     "openvibe-sdk v0.236.0",
     "openvibe-shared v4.487.0",
