@@ -169,23 +169,43 @@ function activeWatchers(doc, { scope = 'creator', admin = false } = {}) {
 <p class="rp-vw-people-line"><b>${esc(line)}</b> <small>(active viewers from live heartbeats in the last 90 seconds, including anonymous sessions; counts only, never who)</small></p></section>`;
 }
 
+// Media answers only the days that have a row (GROUP BY day), so a quiet or pruned day is missing, not zero. Lay the
+// reported days on the real UTC calendar of the window: a gap stays a blank slot, never closed up by even spacing and
+// never drawn as a counted zero. Undated or repeated days keep the old order (nothing to place them by).
+const DAY_MS = 86400000;
+function calendar(rows, doc) {
+    const at = (key) => chartPace.bucketStart(key, 'day');
+    const own = rows.map((r) => at(r.day));
+    const from = at(doc.from), to = at(doc.to);
+    const times = own.concat(Number.isFinite(from) && Number.isFinite(to) && from <= to ? [from, to] : []);
+    const first = Math.min(...times), span = (Math.max(...times) - first) / DAY_MS + 1;
+    if (own.some((t) => !Number.isFinite(t)) || new Set(own).size !== own.length || span > 400) return rows.map((row) => ({ day: row.day, row }));
+    const byTime = new Map(rows.map((row, i) => [own[i], row]));
+    return Array.from({ length: span }, (_, i) => {
+        const t = first + i * DAY_MS;
+        return { day: new Date(t).toISOString().slice(0, 10), row: byTime.get(t) || null };
+    });
+}
+
 // Both independently reported counts share one scale, including their current UTC pace.
 function daily(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
     if (rows.length < 2) return '';
+    const slots = calendar(rows, doc);
+    const blank = slots.filter((s) => !s.row).length;
     const plottedRows = rows.filter((r) => chartPace.visible(r.b));
     const H = 150;
     const max = Math.max(1, ...plottedRows.map((r) => Math.max(
         chartPace.plotted(num(r.views) || 0, r.b), chartPace.plotted(num(r.watched) || 0, r.b))));
-    const w = 100 / rows.length;
+    const w = 100 / slots.length;
     const label = (r) => {
         const counts = [[num(r.views), 'views'], [num(r.watched), 'watched']].filter(([n]) => n != null);
         if (!counts.length) return `${r.day}: counts unavailable`;
         const actual = `${r.day}: ${counts.map(([n, name]) => `${exact(n)} ${name}`).join(', ')}`;
         return r.b.state === 'pace' ? `${actual} so far; on pace for ${counts.map(([n, name]) => `${exact(chartPace.estimate(n, r.b))} ${name}`).join(', ')}` : actual;
     };
-    const cols = rows.map((r, i) => {
-        if (!chartPace.visible(r.b)) return '';
+    const cols = slots.map(({ row: r }, i) => {
+        if (!r || !chartPace.visible(r.b)) return '';
         const dashed = r.b.state === 'pace' ? ' rp-chart-pace' : '';
         const attrs = dashed ? ' stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
         const bar = (value, x, cls) => {
@@ -198,10 +218,11 @@ function daily(doc, chartNow) {
         return bars ? `<g data-date="${esc(r.day)}"><title>${esc(label(r))}</title>${bars}</g>` : '';
     }).join('');
     const legend = chartPace.todayNote(rows.map((r) => r.b));
-    const words = plottedRows.map(label).join('; ');
+    const gaps = blank ? `Blank: ${blank} ${blank === 1 ? 'day' : 'days'} with no count from Media.` : '';
+    const words = plottedRows.map(label).join('; ') + (gaps ? `. ${gaps}` : '');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-day-h"><h2 id="rp-vw-day-h">Day by day</h2>
 <figure class="rp-vw-days"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${words}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>
-<figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure></section>`;
+<figcaption><span>${esc(slots[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(slots[slots.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}${gaps ? `<p class="rp-pace-note rp-vw-gaps">${esc(gaps)}</p>` : ''}</figure></section>`;
 }
 
 /** What kinds of things the views came from: each service+kind's share, its views and real watchers. */
