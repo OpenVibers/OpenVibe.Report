@@ -412,6 +412,7 @@ function streamCard(s) {
 // The licences are read from the installed packages, so the block cannot name a licence the code does not carry.
 const REPO = 'https://github.com/OpenVibers/OpenVibe.Report';
 const ACCOUNT_DATA = 'https://openvibe.network/my#accounts';
+const accountData = require('../identity/account-data');
 const spdx = (manifest) => {
     try { return String(require(manifest).license || '').replace(/-only$/, ''); } catch { return ''; }
 };
@@ -431,9 +432,10 @@ function costsBlock() {
         lede: 'Nothing. Report is free to read here and free to run on your own server.',
         tiers: [
             { name: 'Here, on openvibe.report', price: 0, highlight: true, items: [
-                'Every page and the open API, no account needed',
+                'The public numbers, the Rundown and the open API, no account needed',
                 'We run the server, keep it up to date and read the other OpenVibe sites for you',
-                'An account only for your own stats and session reports',
+                'Sign in for your own stats, views and session reports, and to open a report someone shared only with chosen people',
+                'Staff pages need a staff account',
             ], action: { href: '/stats', label: 'See the numbers' } },
             { name: 'On your own server', price: 0, items: [
                 own ? `Report's code is open under ${own}` : 'Report\'s code is open',
@@ -443,8 +445,10 @@ function costsBlock() {
             ].filter(Boolean), action: { href: REPO, label: 'Get the code' } },
         ],
     });
+    // What Report adds to the copy comes from its account-data table map, the code that builds the export.
     const data = `<p class="sc-note rp-costs-note">Your data: download a copy or delete your account in <a href="${esc(ACCOUNT_DATA)}">your OpenVibe account</a>. `
-        + 'Report adds your session reports and how you share them to the copy, and erases them with the account.</p>';
+        + `Report adds ${esc(accountData.exportedList())} to the copy. ${esc(accountData.NOT_EXPORTED)}. `
+        + 'Deleting the account erases all of it here, the sharing of your reports included.</p>';
     return section.replace(/<\/section>$/, `${data}</section>`);
 }
 

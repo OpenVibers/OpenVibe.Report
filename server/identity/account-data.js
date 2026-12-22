@@ -9,11 +9,24 @@
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 
 const SERVICE = 'report';
+// `says` is how a person reads the file: the export note and the home page's "Your data" line are built from it, so
+// neither can name something the copy does not carry.
 const TABLES = [
-    { table: 'report_sessions', subject: 'owner', value: (usr) => usr, file: 'session_reports.json', erase: 'delete' },
-    { table: 'report_session_defaults', subject: 'owner_subject', value: (usr) => usr, file: 'session_report_defaults.json', erase: 'delete' },
-    { table: 'report_view_visibility', subject: 'subject', value: (usr) => usr, file: 'view_visibility.json', erase: 'delete' },
+    { table: 'report_sessions', subject: 'owner', value: (usr) => usr, file: 'session_reports.json', erase: 'delete', says: 'your agent session reports' },
+    { table: 'report_session_defaults', subject: 'owner_subject', value: (usr) => usr, file: 'session_report_defaults.json', erase: 'delete', says: 'the audience your new reports start with' },
+    { table: 'report_view_visibility', subject: 'subject', value: (usr) => usr, file: 'view_visibility.json', erase: 'delete', says: 'your Show my real numbers choice' },
 ];
+// Who each report is shared with lives in the sharing system's rows (shares, share_members), which name other people:
+// those rows are erased with the account (extraErase below) but are not exported, so the copy must not claim them.
+const NOT_EXPORTED = 'Who each report is shared with is not in the copy';
+
+/** "a, b and c": what Report adds to a person's copy, in the order of TABLES. */
+function exportedList() {
+    const says = TABLES.map((t) => t.says);
+    return says.length > 1 ? `${says.slice(0, -1).join(', ')} and ${says[says.length - 1]}` : says.join('');
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const NOTE = `${cap(exportedList())}. ${NOT_EXPORTED}; it is erased with the account. The network's metrics and the Rundown are not yours to export.`;
 
 function create({ db, log = console } = {}) {
     return createAccountData({
@@ -37,9 +50,9 @@ function create({ db, log = console } = {}) {
                 }
             }
         },
-        note: 'Your agent session reports, how you share them and your Show my real numbers choice. The network\'s metrics and the Rundown are not yours to export.',
+        note: NOTE,
         log,
     });
 }
 
-module.exports = { create, TABLES, TOPICS, SERVICE };
+module.exports = { create, TABLES, TOPICS, SERVICE, NOTE, NOT_EXPORTED, exportedList };

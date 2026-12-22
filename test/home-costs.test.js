@@ -36,10 +36,30 @@ const { boot, check, done } = require('./helpers/boot');
             assert.match(block, /href="https:\/\/github\.com\/OpenVibers\/OpenVibe\.Report"[^>]*>[\s\S]*?Get the code/);
         });
 
-        await check('it links to account export and deletion on OpenVibe.Network', async () => {
+        await check('access-copy: only the public routes are described as needing no account', async () => {
+            const items = [...block.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((m) => m[1].replace(/<[^>]+>/g, '').trim());
+            const free = items.filter((x) => /no account/i.test(x));
+            assert.deepStrictEqual(free, ['The public numbers, the Rundown and the open API, no account needed'], JSON.stringify(items));
+            assert.ok(!/every page/i.test(block), 'the block never says every page is open');
+            assert.ok(items.includes('Sign in for your own stats, views and session reports, and to open a report someone shared only with chosen people'), JSON.stringify(items));
+            assert.ok(items.includes('Staff pages need a staff account'), JSON.stringify(items));
+            // And the routes the copy calls signed-in are: signed out, /me, /you and /views say so, privately.
+            for (const path of ['/me', '/you', '/views']) {
+                const res = await t.get(path);
+                assert.match(String(res.headers.get('cache-control') || ''), /private, no-store/, `${path} is private signed out`);
+                assert.match(res.text, /[Ss]ign in/, `${path} asks a signed-out visitor to sign in`);
+            }
+        });
+
+        await check('export-copy: the data note names what the export carries, from its table map, and no sharing export', async () => {
+            const { TABLES } = require('../server/identity/account-data');
+            const esc = (x) => x.replace(/'/g, '&#39;');
             assert.match(block, /<p class="sc-note rp-costs-note">/);
             assert.match(block, /download a copy or delete your account in <a href="https:\/\/openvibe\.network\/my#accounts">your OpenVibe account<\/a>/);
-            assert.match(block, /Report adds your session reports and how you share them to the copy, and erases them with the account/);
+            assert.ok(!/how you share them/.test(block), 'the note does not claim how you share your reports is in the copy');
+            for (const x of TABLES) assert.ok(x.says && (block.includes(x.says) || block.includes(esc(x.says))), `the note names ${x.file}`);
+            assert.match(block, /Report adds your agent session reports, the audience your new reports start with and your Show my real numbers choice to the copy\. Who each report is shared with is not in the copy\./);
+            assert.match(block, /Deleting the account erases all of it here, the sharing of your reports included\./);
         });
         await check('on touch the tier buttons and the account link are 44 px targets', async () => {
             const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'css', 'app.css'), 'utf8');
