@@ -16,6 +16,7 @@
  */
 const { createServiceOutbox } = require('openvibe-sdk/events');
 const { createSearchFeed } = require('openvibe-publishing/search-feed');
+const { forViewer } = require('./session-reports');
 
 const EVENT_TYPES = ['report.index_document.upserted', 'report.index_document.deleted'];
 const START_DELAY_MS = 60_000;
@@ -53,8 +54,12 @@ function describeTopic(t) {
     };
 }
 
-/** One session report -> what its Report page says, as search-feed's document description. */
-function describeSession(rep) {
+/**
+ * One session report -> what its Report page says to anyone but its owner, as search-feed's document description:
+ * the stream and its recording are the owner's, so they are never in Search (forViewer, as the page and the JSON).
+ */
+function describeSession(report) {
+    const rep = forViewer(report, false);
     const outputs = (rep.outputs || []).map((o) => o.title).filter(Boolean);
     return {
         listed: true,

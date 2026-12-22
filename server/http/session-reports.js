@@ -57,8 +57,10 @@ function createSessionReportRoutes({ config, sessionReports, log = console, veri
     });
 
 
-    // The stream part: Live tells Report that an agent stream ended. The report the tool wrote gets the stream added
-    // to it; when there is no such report, a stream-only report is written.
+    // The stream part: Live tells Report that an agent stream ended (and again when its recording is ready). The
+    // owner's report the tool wrote gets the stream added to it; when there is no such report, a stream-only report
+    // is written. Besides Live's fields the body may carry `recording: 'unavailable'` and the recording's verified
+    // playback timeline, `parts: [{ stream_offset_sec, start_sec, duration_sec }]` (media-proxy/vod-time.js).
     r.post('/session-reports/stream', express.json({ limit: '64kb' }), async (req, res) => {
         const token = bearer(req);
         if (!token) return res.status(401).json({ error: 'token.required', detail: 'a service token is required' });
@@ -68,12 +70,19 @@ function createSessionReportRoutes({ config, sessionReports, log = console, veri
             const code = v.code === 'token.unavailable' ? 503 : 401;
             return res.status(code).json({ error: v.code || 'token.invalid', detail: v.reason || 'the token was not accepted' });
         }
-        const caps = [].concat((v.claims || {}).cap || (v.claims || {}).scope || []);
+        const claims = v.claims || {};
+        const caps = [].concat(claims.cap || claims.scope || []);
         if (!caps.includes(CAP)) {
             return res.status(403).json({ error: 'capability.forbidden', detail: 'the token does not hold ' + CAP });
         }
+        // The same rule as the tool's write: a token that acts for a person adds a stream only to that person's report.
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const subject = claims.on_behalf_of || claims.subject || null;
+        if (subject && subject !== body.owner) {
+            return res.status(403).json({ error: 'subject.forbidden', detail: 'the token may only write the report of the person it acts for' });
+        }
         try {
-            const out = await sessionReports.writeStream(req.body || {});
+            const out = await sessionReports.writeStream(body);
             return res.status(out.created ? 201 : 200).json(out);
         } catch (err) {
             return res.status(400).json({ error: 'report.invalid', detail: String((err && err.message) || err).slice(0, 300) });

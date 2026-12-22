@@ -115,24 +115,139 @@ function cleanBody(body) {
     };
 }
 
+// A time as the writers send it: ISO 8601 with a zone, or Live's zone-less UTC ("2026-12-21 10:05:00"). Anything else -
+// a bare number, a word, 30 February - is not a time, and nothing is placed on it.
+const TIME_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?$/i;
+
+/** A time as epoch milliseconds, or NaN when it is not a real time. */
+function moment(value) {
+    if (value instanceof Date) return value.getTime();
+    const m = TIME_RE.exec(String(value == null ? '' : value).trim());
+    if (!m) return NaN;
+    const [, y, mo, d, h, mi, sec = '00', frac = '', zone = 'Z'] = m;
+    if (+mo < 1 || +mo > 12 || +d < 1 || +h > 23 || +mi > 59 || +sec > 59) return NaN;
+    if (new Date(Date.UTC(+y, +mo - 1, +d)).getUTCDate() !== +d) return NaN;
+    const z = zone.toUpperCase() === 'Z' ? 'Z' : zone.replace(/^([+-]\d{2}):?(\d{2})$/, '$1:$2');
+    return Date.parse(`${y}-${mo}-${d}T${h}:${mi}:${sec}${frac.slice(0, 4)}${z}`);
+}
+
 /** A moment as ISO text, or null when it is not a real time. */
 function when(value) {
-    const t = value ? Date.parse(String(value)) : NaN;
+    const t = moment(value);
     return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }
 
+const RECORDING_STATES = new Set(['ready', 'pending', 'unavailable']);
+
 /**
- * The stream part as stored: its id, the recording it left and when it ran. The start and end let the page place a
- * step inside the recording (DESK-04 chapters); a stream without them still links its recording, just not its steps.
+ * The recording's verified playback timeline, in Live's shape (media-proxy/vod-time.js): each part is a half-open
+ * range of stream time [stream_offset_sec, +duration_sec) that plays from start_sec in the recording. A stream that
+ * resumed after a gap is several parts joined back to back; a trimmed one starts its first part after second 0. An
+ * incomplete or self-contradicting timeline is not verified: null, and no step is placed on it.
+ */
+function cleanParts(parts) {
+    if (!Array.isArray(parts) || !parts.length || parts.length > 500) return null;
+    const num = (v) => (v != null && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const out = [];
+    for (const p of parts) {
+        const off = num(p && p.stream_offset_sec), start = num(p && p.start_sec), dur = num(p && p.duration_sec);
+        if (off == null || off < 0 || start == null || start < 0 || dur == null || !(dur > 0)) return null;
+        out.push({ stream_offset_sec: off, start_sec: start, duration_sec: dur });
+    }
+    out.sort((a, b) => a.stream_offset_sec - b.stream_offset_sec);
+    const overlaps = (list, key) => list.some((p, i) => i > 0 && list[i - 1][key] + list[i - 1].duration_sec > p[key]);
+    if (overlaps(out, 'stream_offset_sec')) return null;
+    if (overlaps([...out].sort((a, b) => a.start_sec - b.start_sec), 'start_sec')) return null;
+    return out;
+}
+
+/**
+ * The stream part as stored: its id, the recording it left, when it ran, the recording's state (ready, pending while
+ * it is being made, unavailable when it is gone) and its verified playback timeline. The bounds and the timeline let
+ * the owner's page place a step inside the recording (DESK-04 chapters); without a timeline the recording is still
+ * linked, its steps are not.
  */
 function cleanStream(st) {
+    const s = st && typeof st === 'object' ? st : {};
+    const vod = s.vod_id != null && String(s.vod_id).trim() ? str(String(s.vod_id).trim(), 120) : null;
     return {
-        ags_id: str(st.ags_id, 64),
-        vod_id: st.vod_id ? str(st.vod_id, 120) : null,
-        started_at: when(st.started_at),
-        ended_at: when(st.ended_at),
+        ags_id: str(s.ags_id, 64),
+        vod_id: vod,
+        started_at: when(s.started_at),
+        ended_at: when(s.ended_at),
+        recording: s.recording === 'unavailable' ? 'unavailable' : vod ? 'ready' : 'pending',
+        parts: cleanParts(s.parts),
     };
 }
+
+/**
+ * A stream part that arrives again for the same stream (Live retries, an older Live that sends no times, the
+ * recording finished later) adds to what is stored and never takes away: a missing time, recording or timeline keeps
+ * the stored one. A recording once marked unavailable stays so unless the writer says it is ready again. A different
+ * stream replaces the old one.
+ */
+function mergeStream(existing, incoming) {
+    const next = cleanStream(incoming);
+    const old = existing && typeof existing === 'object' ? existing : null;
+    if (!old || !old.ags_id || old.ags_id !== next.ags_id) return next;
+    const vod = next.vod_id || (old.vod_id != null && String(old.vod_id).trim() ? String(old.vod_id) : null);
+    const named = incoming && RECORDING_STATES.has(incoming.recording) ? incoming.recording : null;
+    let recording;
+    if (named === 'unavailable') recording = 'unavailable';
+    else if (named === 'ready' && vod) recording = 'ready';
+    else if (old.recording === 'unavailable') recording = 'unavailable';
+    else recording = vod ? 'ready' : 'pending';
+    return {
+        ags_id: next.ags_id,
+        vod_id: vod,
+        started_at: next.started_at || when(old.started_at),
+        ended_at: next.ended_at || when(old.ended_at),
+        recording,
+        parts: next.parts || cleanParts(old.parts),
+    };
+}
+
+/**
+ * Where a moment of the session plays in its recording, in whole seconds, or null. Only a verified playback timeline
+ * places it: the moment must fall inside the stream's bounds and inside one part (half-open, so a moment on a join
+ * belongs to the part that starts there); one in a gap, a trimmed piece, past the end, before the start, on a stream
+ * without a timeline or on a time that is not a time gets nothing.
+ */
+function recordingSecond(at, stream) {
+    const parts = cleanParts(stream && stream.parts);
+    if (!parts) return null;
+    const t = moment(at), start = moment(stream.started_at);
+    if (!Number.isFinite(t) || !Number.isFinite(start) || t < start) return null;
+    if (stream.ended_at != null) {
+        const end = moment(stream.ended_at);
+        if (!Number.isFinite(end) || t >= end) return null;
+    }
+    const s = (t - start) / 1000;
+    const part = parts.find((p) => s >= p.stream_offset_sec && s < p.stream_offset_sec + p.duration_sec);
+    if (!part) return null;
+    let sec = Math.floor(part.start_sec + s - part.stream_offset_sec);
+    if (sec < part.start_sec) sec = Math.ceil(part.start_sec);
+    return sec < part.start_sec + part.duration_sec ? sec : null;
+}
+
+/**
+ * A report as someone other than its owner may read it, on the page, in the JSON and in Search alike. The stream Live
+ * attached and its recording are the owner's: the stream may have been private while the report is shared, so the
+ * stream part is left out (absent, not null, so nothing tells whether there was one) and so is a recording or clip
+ * the writer gave no address for (an older stream-only report's placeholder).
+ */
+function forViewer(rep, isOwner = false) {
+    if (!rep || isOwner) return rep;
+    const { stream: _stream, ...rest } = rep;
+    return {
+        ...rest,
+        outputs: (Array.isArray(rep.outputs) ? rep.outputs : []).filter((o) => !(o && (o.kind === 'vod' || o.kind === 'clip') && !o.url)),
+    };
+}
+
+// What a stream-only report says until the tool that ran the session writes its own; how a late tool report is
+// recognised so it takes that report's place instead of being dropped.
+const STREAM_ONLY_SUMMARY = 'The agent streamed this session; there is no tool to finish it, so this is the stream itself.';
 
 function rowToReport(row) {
     if (!row) return null;
@@ -238,11 +353,51 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             }
             return { id, url: urlFor(id), created: true };
         } catch (err) {
-            const again = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ?')
+            const again = await db.prepare('SELECT * FROM report_sessions WHERE source = ? AND task_ref = ?')
                 .get(clean.source, clean.task_ref);
-            if (again) return { id: again.id, url: urlFor(again.id), created: false };
-            throw err;
+            if (!again) throw err;
+            // The report is its owner's: another person's write for the same task never reads or changes it.
+            if (again.owner !== clean.owner) throw new Error('the task ref belongs to another report');
+            await reconcile(rowToReport(again), clean, body);
+            return { id: again.id, url: urlFor(again.id), created: false };
         }
+    }
+
+    /**
+     * A second write for a report that is already there, in either order. The stream and the tool report the same
+     * session separately, and either may come first or be retried:
+     *   - a stream-only write that finds the tool's report adds its stream to it (the race between Live's attach and
+     *     its stream-only write);
+     *   - the tool's report that finds a stream-only one takes its place: its summary, steps and proof replace the
+     *     placeholder, the stream (with its times and recording) stays, a time the tool did not send keeps the
+     *     stream's, and the audience stays what it is (a later write never widens it);
+     *   - anything else is a retry and changes nothing.
+     */
+    async function reconcile(existing, clean, raw) {
+        if (clean.stream_only) {
+            if (clean.stream) await saveStream(existing.id, mergeStream(existing.stream, raw && raw.stream));
+            return;
+        }
+        if (!isStreamOnly(existing)) return;
+        const stream = clean.stream ? mergeStream(existing.stream, raw && raw.stream) : existing.stream;
+        await db.prepare(`UPDATE report_sessions SET task_title = ?, task_url = COALESCE(?, task_url),
+                started_at = COALESCE(?, started_at), ended_at = COALESCE(?, ended_at),
+                worked_seconds = GREATEST(?, worked_seconds), outcome = ?, stopped_because = ?, summary = ?,
+                timeline = ?::jsonb, outputs = ?::jsonb, proof = ?::jsonb, cost_usd = ?, models = ?::jsonb,
+                highlights = ?::jsonb, stream = ?::jsonb, updated_at = now()
+            WHERE id = ? AND summary = ?`)
+            .run(clean.task_title, clean.task_url, clean.started_at, clean.ended_at, clean.worked_seconds, clean.outcome,
+                clean.stopped_because, clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs),
+                JSON.stringify(clean.proof), clean.cost_usd, JSON.stringify(clean.models), JSON.stringify(clean.highlights),
+                stream ? JSON.stringify(stream) : null, existing.id, STREAM_ONLY_SUMMARY);
+    }
+
+    function isStreamOnly(rep) {
+        return Boolean(rep && rep.summary === STREAM_ONLY_SUMMARY && !(Array.isArray(rep.timeline) && rep.timeline.length));
+    }
+
+    async function saveStream(id, stream) {
+        await db.prepare('UPDATE report_sessions SET stream = ?::jsonb, updated_at = now() WHERE id = ?').run(JSON.stringify(stream), id);
     }
 
     /** One report, by id. */
@@ -259,31 +414,36 @@ function createSessionReports({ store, config, log = console, sharing = null, on
      * (matched by the same source and task ref). When there is no such report - the session was the stream itself and
      * no tool finished it - a stream-only report is written instead.
      */
-    async function writeStream({ source, task_ref: taskRef, ags_id: agsId, vod_id: vodId = null, owner = null, task = null, started_at: startedAt = null, ended_at: endedAt = null, worked_seconds: workedSeconds = 0, visibility = 'private' } = {}) {
+    async function writeStream({ source, task_ref: taskRef, ags_id: agsId, vod_id: vodId = null, owner = null, task = null, started_at: startedAt = null, ended_at: endedAt = null, worked_seconds: workedSeconds = 0, visibility = 'private', recording = null, parts = null } = {}) {
         if (!db) throw new Error('no database');
         if (!agsId) throw new Error('the agent stream id is missing');
-        const stream = cleanStream({ ags_id: agsId, vod_id: vodId, started_at: startedAt, ended_at: endedAt });
-        const attached = await attachStream({ source, task_ref: taskRef, stream });
-        if (attached) return { ...attached, created: false, stream_only: false };
+        // The stream is its owner's: it is only ever added to that person's report.
         if (!owner) throw new Error('the owner is missing');
-        const title = (task && task.title) || 'An agent session';
+        const raw = { ags_id: agsId, vod_id: vodId, started_at: startedAt, ended_at: endedAt, recording, parts };
+        // The same source and ref the stream-only report is written under, so a retry (or an older Live that sends no
+        // task ref) finds that report again instead of dropping what it brings.
+        const src = source || 'desk';
         const ref = taskRef || agsId;
+        const attached = await attachStream({ source: src, task_ref: ref, owner, stream: raw });
+        if (attached) return { ...attached, created: false, stream_only: false };
+        const title = (task && task.title) || 'An agent session';
         return write({
             owner,
-            source: source || 'desk',
+            source: src,
             task: { title, ref },
             started_at: startedAt,
             ended_at: endedAt,
             worked_seconds: workedSeconds,
             outcome: 'done',
-            summary: 'The agent streamed this session; there is no tool to finish it, so this is the stream itself.',
+            summary: STREAM_ONLY_SUMMARY,
             timeline: [],
-            outputs: vodId ? [{ kind: 'vod', title: 'The recording', url: null }] : [],
+            // The recording is the stream part itself, which only the owner is shown; no placeholder output for it.
+            outputs: [],
             proof: { tests: null, screenshots: [], review: null },
             cost_usd: null,
             models: [],
             highlights: [],
-            stream,
+            stream: raw,
             visibility,
             stream_only: true,
         });
@@ -370,15 +530,16 @@ function createSessionReports({ store, config, log = console, sharing = null, on
 
     /**
      * Live's stream part: the agent stream a session streamed on, matched by the same source and task ref the tool
-     * used. The tool's report keeps its id; the stream is added to it.
+     * used, and only on the same owner's report. The tool's report keeps its id; the stream is added to it, merged
+     * with what an earlier delivery of the same stream already stored.
      */
-    async function attachStream({ source, task_ref: taskRef, stream }) {
-        if (!db || !stream || !stream.ags_id) return null;
-        const out = await db.prepare(
-            'UPDATE report_sessions SET stream = ?::jsonb, updated_at = now() WHERE source = ? AND task_ref = ? RETURNING id')
-            .run(JSON.stringify(cleanStream(stream)), source, taskRef);
-        const id = out && out.rows && out.rows[0] && out.rows[0].id;
-        return id ? { id, url: urlFor(id) } : null;
+    async function attachStream({ source, task_ref: taskRef, owner, stream }) {
+        if (!db || !stream || !stream.ags_id || !owner || !source || !taskRef) return null;
+        const row = await db.prepare('SELECT id, stream FROM report_sessions WHERE source = ? AND task_ref = ? AND owner = ?')
+            .get(String(source), String(taskRef), String(owner));
+        if (!row) return null;
+        await saveStream(row.id, mergeStream(rowToReport(row).stream, stream));
+        return { id: row.id, url: urlFor(row.id) };
     }
 
     return {
@@ -392,4 +553,7 @@ function normalizeTopic(value) {
     return String(value || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-module.exports = { createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE };
+module.exports = {
+    createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE,
+    cleanStream, mergeStream, cleanParts, recordingSecond, forViewer, moment, STREAM_ONLY_SUMMARY,
+};

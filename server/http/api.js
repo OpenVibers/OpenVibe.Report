@@ -35,6 +35,7 @@ const { PERFORMANCE_GROUPS, PUBLIC_GROUPS, FILTERS: PERFORMANCE_FILTERS, PUBLIC_
 const GROUPS = Object.keys(AI_USAGE_GROUPS);
 const designHealth = require('../data/design-health');
 const sharing = require('../sharing');
+const { forViewer } = require('../session-reports');
 const viewsNumbers = require('../views-numbers');
 const viewsDocs = require('../views-docs');
 const { createViewsTop, siteIdOf, clampLimit } = require('../data/views-top');
@@ -559,8 +560,11 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         const viewer = sharing.viewerOf(req.user);
         if (!(await sharing.canView(viewer, rep))) return notFound(req, res, 'report.session_not_found', 'No such report.');
         const audience = await sharing.audienceOf(rep);
-        if (audience !== 'public') res.set('Cache-Control', 'private, no-store');
-        return res.json({ ...rep, audience });
+        // The attached stream and its recording are the owner's, here as on the page: anyone else's copy has neither.
+        // The owner's answer is theirs alone, so it is never stored in a shared cache.
+        const isOwner = Boolean(viewer && viewer.subject.id === rep.owner);
+        if (audience !== 'public' || isOwner) res.set('Cache-Control', 'private, no-store');
+        return res.json({ ...forViewer(rep, isOwner), audience });
     });
 
     // The reports a reader may see: Everyone's, plus the caller's own (a list never shows a hidden item, not even as a
@@ -571,8 +575,9 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         const publicOnes = await sessionReports.listPublic({ limit: 50 });
         const mine = viewer ? (await sessionReports.listForOwner(viewer.subject.id, { limit: 50 })).filter((r) => !publicOnes.some((p) => p.id === r.id)) : [];
         if (viewer) res.set('Cache-Control', 'private, no-store');
+        const own = (r) => Boolean(viewer && viewer.subject.id === r.owner);
         return res.json({
-            reports: [...publicOnes.map((r) => ({ ...r, audience: 'public' })), ...mine],
+            reports: [...publicOnes.map((r) => ({ ...forViewer(r, own(r)), audience: 'public' })), ...mine],
         });
     });
 
