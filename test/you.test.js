@@ -113,7 +113,7 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
             assert.strictEqual(before.status, 200);
             assert.strictEqual(aiAsked[aiAsked.length - 1].subject, 'usr_01JTESTGOOSELY0000000000000', 'a subject in the address changes nothing');
             const pagesSrc = fs.readFileSync(path.join(__dirname, '..', 'server/http/pages.js'), 'utf8');
-            assert.match(pagesSrc, /ctx\.aiUsage\.forPerson\(\{ subject, from, group: 'day' \}\)/, 'the page reads the ledger in-process, by the session\'s subject');
+            assert.match(pagesSrc, /ctx\.aiUsage\.forPerson\(\{ subject, from, to, now: fixedAt, group: 'day' \}\)/, 'the page reads the ledger in-process, by the session\'s subject');
         });
 
         await check('only the parts with something in them: no streams or money, just The Rundown', async () => {
@@ -127,7 +127,7 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
         await check('by model: a failed read says so, never an empty table; past twelve models, a counted More', async () => {
             const views = require('../server/views');
             const ai = { totals: { calls: 20, input_tokens: 100, output_tokens: 100 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' };
-            const failed = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai, aiModels: null });
+            const failed = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai, aiModels: { unavailable: true } });
             assert.ok(failed.includes('Your AI by model did not load this time. Nothing is shown as a zero.'));
             assert.ok(!failed.includes('By model</h3>'), 'no table when the read failed');
             const rows = Array.from({ length: 14 }, (_, i) => ({ key: `model-${String(i).padStart(2, '0')}`, calls: 100 - i, input_tokens: 1, output_tokens: 1, cost_usd: 0 }));
@@ -135,10 +135,101 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
             assert.ok(many.includes('>model-11<') && !many.includes('>model-12<'), 'twelve rows, most calls first');
             assert.ok(many.includes('2 more models with fewer calls: <a href="/api/v1/me/ai/usage?group=model">every model as JSON</a>.'));
             const windowed = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 7, ai, aiModels: { rows }, aiRead: { from: '2026-12-16', to: '2026-12-22', at: '2026-12-22T10:00:00Z' } });
-            assert.ok(windowed.includes('href="/api/v1/me/ai/usage?group=model&amp;from=2026-12-16"'), 'the JSON covers the days on the page');
+            assert.ok(windowed.includes('href="/api/v1/me/ai/usage?group=model&amp;from=2026-12-16&amp;to=2026-12-22"'), 'the JSON covers the days on the page');
             assert.ok(windowed.includes('From Report\u2019s AI meter, Dec 16, 2026 to Dec 22, 2026 (UTC): each call as the meter recorded it.'));
             const none = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai: null, aiModels: { rows: [] } });
             assert.ok(!none.includes('By model') && !none.includes('did not load'), 'no calls, no table and no warning');
+        });
+
+        await check('partial-failure: one meter read fails, the other is shown; a failed read is not an empty one', async () => {
+            const views = require('../server/views');
+            const user = { username: 'ai', display_name: 'Ai' };
+            const byModel = { source: 'raw', rows: [{ key: 'gpt-5', calls: 4, input_tokens: 400, output_tokens: 40, cost_usd: 0.02 }] };
+            // The page itself: the day read throws, the model read answers.
+            const real = aiUsage.forPerson;
+            aiUsage.forPerson = async (opts) => {
+                if (opts.group === 'day') throw new Error('meter down');
+                return byModel;
+            };
+            try {
+                const r = await t.get('/you?days=30', { headers: { cookie: `ov_token=${goosely}` } });
+                assert.strictEqual(r.status, 200);
+                assert.ok(!r.text.includes('No AI calls in the last'), 'a failed read never says there were no calls');
+                assert.ok(r.text.includes('Your AI totals, the calls a day and who paid did not load this time. Nothing is shown as a zero.'), 'the failed read is marked');
+                assert.ok(r.text.includes('>gpt-5<') && r.text.includes('<h3 class="rp-you-sub">By model</h3>'), 'the read that answered is shown');
+                // Both fail: said so, never 'no calls'.
+                aiUsage.forPerson = async () => { throw new Error('meter down'); };
+                const both = await t.get('/you?days=30', { headers: { cookie: `ov_token=${goosely}` } });
+                assert.ok(both.text.includes('Your AI did not load this time.') && !both.text.includes('No AI calls in the last'));
+            } finally { aiUsage.forPerson = real; }
+            // The model read fails, the day read answers: the totals are shown and the table is marked unavailable.
+            const ai = { totals: { calls: 4, input_tokens: 400, output_tokens: 40 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' };
+            const modelsDown = views.you({ user, days: 30, ai, aiModels: { unavailable: true } });
+            assert.ok(modelsDown.includes('>Calls<') && modelsDown.includes('Your AI by model did not load this time. Nothing is shown as a zero.'));
+            // Both answered, the model read had no rows: that is said, apart from a failure.
+            const emptyModels = views.you({ user, days: 30, ai, aiModels: { source: 'raw', rows: [] } });
+            assert.ok(emptyModels.includes('By model, the meter has no calls for these days.') && !emptyModels.includes('did not load'));
+            // The day read failed and the model read answered with no rows: a verified empty sibling, the failure marked.
+            const dayDownEmpty = views.you({ user, days: 30, ai: { unavailable: true }, aiModels: { source: 'raw', rows: [] } });
+            assert.ok(dayDownEmpty.includes('did not load this time') && dayDownEmpty.includes('By model, the meter has no calls for these days.'));
+            assert.ok(!dayDownEmpty.includes('No AI calls in the last'));
+        });
+
+        await check('window-provenance: 7/30/90 page and its JSON keep one fixed window across UTC midnight, read time from the meter', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            const DAY = 86400000;
+            const midnight = Math.ceil(Date.now() / DAY) * DAY;
+            let clock = midnight - 300;
+            const asked = [];
+            // The meter's own window rule (personRange) on its own clock; each read takes a moment and crosses midnight.
+            const meter = {
+                async forPerson(opts) {
+                    clock += 200;
+                    asked.push({ ...opts });
+                    const range = ledger.personRange({ from: opts.from, to: opts.to, now: opts.now != null ? opts.now : clock });
+                    return {
+                        group: opts.group, source: 'raw', range, read_at: new Date(clock).toISOString(),
+                        rows: opts.group === 'model'
+                            ? Array.from({ length: 13 }, (_, i) => ({ key: `m-${String(i).padStart(2, '0')}`, calls: 20 - i, input_tokens: 1, output_tokens: 1, cost_usd: 0.01 }))
+                            : [{ key: range.to, calls: 3 }],
+                        totals: { calls: 3, input_tokens: 10, output_tokens: 10, cost_usd: 0.01 }, by_paid_by: {}, insights: ['x'],
+                    };
+                },
+            };
+            const s2 = await boot({ sso, analytics, aiUsage: meter, now: () => clock });
+            const tok = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000', username: 'goosely', display_name: 'goosely', exp: Math.floor(midnight / 1000) + 3600 });
+            try {
+                for (const days of [7, 30, 90]) {
+                    clock = midnight - 300;
+                    asked.length = 0;
+                    const pageDay = new Date(clock).toISOString().slice(0, 10);
+                    const fromDay = new Date(clock - (days - 1) * DAY).toISOString().slice(0, 10);
+                    const r = await s2.get(`/you?days=${days}`, { headers: { cookie: `ov_token=${tok}` } });
+                    assert.strictEqual(r.status, 200, r.text.slice(0, 200));
+                    const reads = asked.filter((a) => a.group === 'day' || a.group === 'model');
+                    assert.strictEqual(reads.length, 2, 'two meter reads');
+                    for (const a of reads) {
+                        assert.strictEqual(a.from, fromDay, `${days}: the page's first day`);
+                        assert.strictEqual(a.to, pageDay, `${days}: the page's last day, even when the read lands after midnight`);
+                    }
+                    assert.ok(clock > midnight, 'the reads did cross UTC midnight');
+                    const q = `from=${fromDay}&amp;to=${pageDay}`;
+                    assert.ok(r.text.includes(`href="/api/v1/me/ai/usage?${q}"`), `${days}: As JSON carries the page's window`);
+                    assert.ok(r.text.includes(`href="/api/v1/me/ai/usage?group=model&amp;${q}"`), `${days}: every model as JSON carries it too`);
+                    const fmtDay = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+                    assert.ok(r.text.includes(`From Report\u2019s AI meter, ${fmtDay(fromDay)} to ${fmtDay(pageDay)} (UTC)`), `${days}: the window shown is the one read`);
+                    assert.ok(r.text.includes(`Read <time datetime="${new Date(clock).toISOString()}"`), `${days}: read time is when the meter answered, not when the page began`);
+                    // Following the link after midnight answers the same days.
+                    const href = `/api/v1/me/ai/usage?group=model&${q.replace('&amp;', '&')}`;
+                    asked.length = 0;
+                    const j = await s2.get(href, { headers: { cookie: `ov_token=${tok}` } });
+                    assert.strictEqual(j.status, 200, j.text.slice(0, 200));
+                    assert.strictEqual(asked[0].from, fromDay);
+                    assert.strictEqual(asked[0].to, pageDay, `${days}: the JSON answers the page's last day, not the new one`);
+                    const body = j.json();
+                    assert.ok(!('range' in body) && !('read_at' in body) && !('evidence' in body), 'the JSON body stays the published contract');
+                }
+            } finally { await s2.close(); }
         });
 
         await check('someone with nothing yet gets a plain sentence', async () => {

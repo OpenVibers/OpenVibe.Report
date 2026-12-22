@@ -30,7 +30,7 @@ const rateLimit = require('express-rate-limit');
 const contracts = require('openvibe-contracts');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
 const { createServiceAuth, CAPS } = require('../auth');
-const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS } = require('../analytics/ai-usage');
+const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS, contractBody } = require('../analytics/ai-usage');
 const { PERFORMANCE_GROUPS, PUBLIC_GROUPS, FILTERS: PERFORMANCE_FILTERS, PUBLIC_FILTERS, PUBLIC_CALL_FLOOR } = require('../analytics/ai-performance');
 const GROUPS = Object.keys(AI_USAGE_GROUPS);
 const designHealth = require('../data/design-health');
@@ -693,7 +693,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!PERSON_GROUPS.includes(group)) return problem(req, res, 422, 'ai.invalid', 'group must be one of ' + PERSON_GROUPS.join(', '));
         try {
             const body = await aiUsage.forPerson({ from: req.query.from || null, to: req.query.to || null, group, subject, now: now() });
-            return res.json(body);
+            // The published contract is closed: the window and the evidence stay out of the body (the insights say it).
+            return res.json(contractBody(body));
         } catch (err) {
             if (err instanceof RangeError) return problem(req, res, 422, 'ai.invalid', err.message);
             log.error('[OpenVibe.Report] the personal AI usage rows failed:', err && err.message ? String(err.message).slice(0, 200) : err);

@@ -999,58 +999,122 @@ const bigNum = (v) => { const x = n(v) || 0; return x >= 1e6 ? `${(x / 1e6).toFi
 // 'Not named', never dropped or guessed; a read that failed says so instead of showing an empty table.
 const AI_MODEL_ROWS = 12;
 const AI_SOURCE_TEXT = { raw: 'each call as the meter recorded it', rollups: 'the meter\u2019s daily totals', 'raw+rollups': 'each call for the last 90 days and the daily totals before' };
+// The payers OpenVibe charges: an unpriced call on one of them makes the charge unknown (own keys are never charged).
+const AI_PAYING = ['openvibe_key', 'network_allowance'];
+const AI_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** How many calls the meter says had no price (or no count) in one evidence entry; 0 when it did not say. */
+const aiMissing = (ev, field) => (ev && n(ev[field]) > 0 ? n(ev[field]) : 0);
+/** An amount over calls some of which had no price: never a verified $0, never a whole charge. Escaped. */
+function aiCostText(value, calls, unpriced) {
+    if (unpriced && unpriced >= (n(calls) || 0)) return 'No price';
+    if (unpriced) return `${aiUsd(value)} + ${unpriced} unpriced`;
+    return aiUsd(value);
+}
+/** A token count over calls some of which came without one: never a verified zero. */
+function aiTokensText(value, calls, untokened) {
+    if (untokened && untokened >= (n(calls) || 0)) return 'Not counted';
+    if (untokened) return `${bigNum(value)} + ${untokened} not counted`;
+    return bigNum(value);
+}
+/** The page's own days as a query, so a JSON link answers the same fixed window after UTC midnight too. */
+const aiWindowQuery = (read) => (read && AI_DAY.test(read.from || '') && AI_DAY.test(read.to || '') ? `from=${read.from}&amp;to=${read.to}` : '');
 
 function youAiModels(models, read = null) {
-    if (!models) return '<p class="rp-fine">Your AI by model did not load this time. Nothing is shown as a zero.</p>';
+    if (!models) return '';
+    if (models.unavailable) return '<p class="rp-fine">Your AI by model did not load this time. Nothing is shown as a zero.</p>';
     const list = (Array.isArray(models.rows) ? models.rows : []).filter((r) => r && n(r.calls) > 0)
         .sort((a, b) => (n(b.calls) || 0) - (n(a.calls) || 0) || (n(b.cost_usd) || 0) - (n(a.cost_usd) || 0) || String(a.key).localeCompare(String(b.key)));
-    if (!list.length) return '';
-    const rows = list.slice(0, AI_MODEL_ROWS).map((r) => ({
-        model: r.key && r.key !== 'unknown' ? String(r.key) : 'Not named by the site',
-        calls: n(r.calls),
-        tokens: (n(r.input_tokens) || 0) + (n(r.output_tokens) || 0),
-        cost: n(r.cost_usd),
-    }));
+    if (!list.length) return '<p class="rp-fine">By model, the meter has no calls for these days.</p>';
+    const evRows = (models.evidence && models.evidence.rows) || {};
+    const rows = list.slice(0, AI_MODEL_ROWS).map((r) => {
+        const ev = evRows[r.key];
+        return {
+            model: r.key && r.key !== 'unknown' ? String(r.key) : 'Not named by the site',
+            calls: n(r.calls),
+            tokens: esc(aiTokensText((n(r.input_tokens) || 0) + (n(r.output_tokens) || 0), r.calls, aiMissing(ev, 'untokened_calls'))),
+            cost: esc(aiCostText(r.cost_usd, r.calls, aiMissing(ev, 'unpriced_calls'))),
+        };
+    });
     const more = list.length - rows.length;
+    const q = aiWindowQuery(read);
     return `<h3 class="rp-you-sub">By model</h3>
 ${kit.table({
         caption: 'Your AI calls by model, most calls first',
         columns: [
             { key: 'model', label: 'Model', primary: true },
             { key: 'calls', label: 'Calls', num: true, fmt: 'int' },
-            { key: 'tokens', label: 'Tokens', num: true, fmt: bigNum },
-            { key: 'cost', label: 'Cost', num: true, fmt: aiUsd },
+            { key: 'tokens', label: 'Tokens', num: true, html: true },
+            { key: 'cost', label: 'Cost', num: true, html: true },
         ],
         rows,
-    })}${more > 0 ? `<p class="rp-fine">${esc(plural(more, 'more model', 'more models'))} with fewer calls: <a href="/api/v1/me/ai/usage?group=model${read && /^\d{4}-\d{2}-\d{2}$/.test(read.from || '') ? `&amp;from=${read.from}` : ''}">every model as JSON</a>.</p>` : ''}`;
+    })}${more > 0 ? `<p class="rp-fine">${esc(plural(more, 'more model', 'more models'))} with fewer calls: <a href="/api/v1/me/ai/usage?group=model${q ? `&amp;${q}` : ''}">every model as JSON</a>.</p>` : ''}`;
 }
 
-function youAiSource(ai, read) {
+function youAiSource(source, read) {
     if (!read || !read.from || !read.to) return '';
-    const how = AI_SOURCE_TEXT[ai && ai.source] || 'the meter\u2019s records';
-    return `<p class="rp-fine">From Report\u2019s AI meter, ${esc(day(read.from))} to ${esc(day(read.to))} (UTC): ${esc(how)}.${read.at ? ` Read ${whenTag(read.at)}.` : ''}</p>`;
+    const how = AI_SOURCE_TEXT[source] || 'the meter\u2019s records';
+    const rolled = read.rollupsAt && /rollups/.test(String(source || '')) ? ` The daily totals were rolled up ${whenTag(read.rollupsAt)}.` : '';
+    return `<p class="rp-fine">From Report\u2019s AI meter, ${esc(day(read.from))} to ${esc(day(read.to))} (UTC): ${esc(how)}.${read.at ? ` Read ${whenTag(read.at)}.` : ''}${rolled}</p>`;
 }
 
 function youAi(ai, days, chartNow, models = null, read = null) {
-    const T = ai && ai.totals;
-    if (!T || !n(T.calls)) {
+    // Each meter read stands on its own (plan 107): a failed one is marked unavailable, an answered one is shown, and an
+    // empty answer is said apart from a failed read. Only the day read answering 'no calls' is the empty sentence.
+    const aiFailed = Boolean(ai && ai.unavailable);
+    const modelsOk = Boolean(models && !models.unavailable);
+    const modelCalls = modelsOk && Array.isArray(models.rows) ? models.rows.some((r) => r && n(r.calls) > 0) : false;
+    const T = !aiFailed && ai ? ai.totals : null;
+    const hasCalls = Boolean(T && n(T.calls));
+    const q = aiWindowQuery(read);
+    const meta = `<p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a> \u00b7 <a href="/api/v1/me/ai/usage${q ? `?${q}` : ''}">As JSON</a></p>`;
+    if (aiFailed && !modelsOk) {
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">Your AI did not load this time. Nothing is shown as a zero: the meter was not read, which is not the same as no calls.</p>
+${meta}
+</section>`;
+    }
+    if (!aiFailed && !hasCalls && !modelCalls) {
         return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;
     }
+    const source = (!aiFailed && ai && ai.source) || (modelsOk && models.source) || null;
+    if (!hasCalls) {
+        const why = aiFailed
+            ? 'Your AI totals, the calls a day and who paid did not load this time. Nothing is shown as a zero.'
+            : 'The meter\u2019s daily read found no calls for these days, but its read by model, a moment apart, did.';
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2>
+<p class="rp-fine">${esc(why)}</p>
+${youAiModels(models, read)}
+${youAiSource(source, read)}
+${meta}
+</section>`;
+    }
+    const ev = (ai.evidence && ai.evidence.totals) || null;
+    const evPaid = (ai.evidence && ai.evidence.by_paid_by) || {};
+    const unpriced = aiMissing(ev, 'unpriced_calls');
+    const untokened = aiMissing(ev, 'untokened_calls');
+    const paidCalls = AI_PAYING.reduce((s, k) => s + ((ai.by_paid_by && ai.by_paid_by[k] && n(ai.by_paid_by[k].calls)) || 0), 0);
+    const unpricedPaid = AI_PAYING.reduce((s, k) => s + aiMissing(evPaid[k], 'unpriced_calls'), 0);
     const tokens = (n(T.input_tokens) || 0) + (n(T.output_tokens) || 0);
     const cacheShare = (n(T.cached_tokens) || 0) / Math.max(1, (n(T.input_tokens) || 0) + (n(T.cached_tokens) || 0));
     const daily = (ai.rows || []).map((r) => ({ day: r.key, n: n(r.calls) || 0 }));
     const paid = Object.entries(ai.by_paid_by || {}).filter(([, v]) => v && n(v.calls)).sort((a, b) => (n(b[1].calls) || 0) - (n(a[1].calls) || 0));
-    const chips = paid.map(([k, v]) => `<li><b>${esc(PAID_BY[k] || k)}</b> ${esc(plural(v.calls, 'call', 'calls'))} \u00b7 ${n(v.charged_usd) ? esc(aiUsd(v.charged_usd)) + (n(v.fee_usd) ? ` incl. ${esc(aiUsd(v.fee_usd))} fee` : '') : 'no charge'}</li>`).join('');
-    const lines = (ai.insights || []).slice(0, 3);
+    const charge = (k, v) => {
+        const miss = AI_PAYING.includes(k) ? aiMissing(evPaid[k], 'unpriced_calls') : 0;
+        if (miss) return esc(miss >= (n(v.calls) || 0) ? 'no price, so the charge is not known' : `${aiUsd(v.charged_usd)} + ${miss} unpriced`);
+        return n(v.charged_usd) ? esc(aiUsd(v.charged_usd)) + (n(v.fee_usd) ? ` incl. ${esc(aiUsd(v.fee_usd))} fee` : '') : 'no charge';
+    };
+    const chips = paid.map(([k, v]) => `<li><b>${esc(PAID_BY[k] || k)}</b> ${esc(plural(v.calls, 'call', 'calls'))} \u00b7 ${charge(k, v)}</li>`).join('');
+    const lines = (ai.insights || []).slice(0, 4);
+    const saved = n(T.saved_usd) ? `cache saved ${unpriced ? 'at least ' : ''}${esc(aiUsd(T.saved_usd))}` : '';
     return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2>
 ${lines.length ? `<p class="rp-lede">${esc(lines[0])}</p>` : ''}
-<div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(T.calls))}${tile('Tokens', esc(bigNum(tokens)))}${tile('From cache', `${Math.round(cacheShare * 100)}%`)}${tile('Cost', esc(aiUsd(T.cost_usd)), n(T.saved_usd) ? `cache saved ${esc(aiUsd(T.saved_usd))}` : '')}${tile('Fees', esc(aiUsd(T.fee_usd)))}</div>
+<div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(T.calls))}${tile('Tokens', esc(aiTokensText(tokens, T.calls, untokened)))}${tile('From cache', `${Math.round(cacheShare * 100)}%`)}${tile('Cost', esc(aiCostText(T.cost_usd, T.calls, unpriced)), saved)}${tile('Fees', esc(unpricedPaid ? aiCostText(T.fee_usd, paidCalls, unpricedPaid) : aiUsd(T.fee_usd)))}</div>
 ${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100, pace: { chartNow } }) : ''}
 ${chips ? `<h3 class="rp-you-sub">Who paid</h3><ul class="rp-chips rp-paid">${chips}</ul>` : ''}
 ${youAiModels(models, read)}
 ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
-${youAiSource(ai, read)}
-<p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a> \u00b7 <a href="/api/v1/me/ai/usage">As JSON</a></p>
+${youAiSource(source, read)}
+${meta}
 </section>`;
 }
 

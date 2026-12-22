@@ -145,6 +145,60 @@ function delivery(event) {
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 0);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 0);
         });
+
+        await check('unknown-vs-zero: a call without a price or a count is unpriced, never a verified $0 or a whole charge', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            const views = require('../server/views');
+            const store = t.ctx.store;
+            const WHO = 'usr_01J0000000000000000000000E';
+            const base = { system: 'ai', subject: WHO, attribution: 'site:design', surface: 'ai.generate', provider: 'openai', outcome: 'succeeded', at: '2026-10-31T10:00:00.000Z' };
+            // Priced and charged on the OpenVibe key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_ev_1', model: 'gpt-5', paid_by: 'openvibe_key', input: 100, output: 10, list_cost_usd: 0.05, charged_usd: 0.06, fee_usd: 0.01, price_source: 'models' }));
+            // OpenVibe.AI had no rate card ('unknown'): zeros it never knew, on the OpenVibe key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_ev_2', model: 'gpt-5', paid_by: 'openvibe_key', input: 200, output: 20, list_cost_usd: 0, charged_usd: 0, fee_usd: 0, price_source: 'unknown' }));
+            // No price and no count at all, on the person's own key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_ev_3', model: 'mystery', paid_by: 'own_key' }));
+            const aiUsage = t.ctx.aiUsage;
+            const byDay = await aiUsage.forPerson({ subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'day' });
+            assert.deepStrictEqual(byDay.evidence.totals, { unpriced_calls: 2, untokened_calls: 1 }, 'two calls had no price, one had no count');
+            assert.strictEqual(byDay.evidence.by_paid_by.openvibe_key.unpriced_calls, 1, 'one paid call had no price');
+            assert.ok(!byDay.insights.includes('OpenVibe charged you nothing for these calls.'), 'a charge over an unpriced paid call is not a verified $0');
+            assert.ok(!byDay.insights.includes('Your calls cost $0.06, including $0.01 in fees.'), 'nor a whole charge');
+            assert.ok(byDay.insights.includes('Your priced calls cost $0.06, including $0.01 in fees; 1 call OpenVibe pays for had no price, so the whole charge is not known.'));
+            assert.ok(byDay.insights.includes('No cache savings on the priced calls; for 2 calls without a price they are not known.'));
+            assert.ok(byDay.insights.includes('1 call came without a token count; the tokens shown leave it out.'));
+            assert.deepStrictEqual(byDay.range, { from: '2026-10-25', to: '2026-10-31', days: 7 }, 'the window the meter answered for');
+            assert.strictEqual(byDay.read_at, new Date(NOW).toISOString(), 'when the meter answered');
+            // The JSON answer stays the published contract; its insights carry what the evidence means.
+            const body = ledger.contractBody(byDay);
+            assert.ok(!('evidence' in body) && !('range' in body) && !('read_at' in body));
+            const { validate } = require('openvibe-contracts');
+            const v = validate('report.ai-usage-me-result@2', body);
+            assert.ok(v.valid, JSON.stringify(v.errors));
+            const byModel = await aiUsage.forPerson({ subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'model' });
+            assert.deepStrictEqual(byModel.evidence.rows['gpt-5'], { unpriced_calls: 1, untokened_calls: 0 });
+            assert.deepStrictEqual(byModel.evidence.rows.mystery, { unpriced_calls: 1, untokened_calls: 1 });
+            // The page: the meter's evidence is shown, not a $0 or a whole charge.
+            const html = views.you({ user: { username: 'e', display_name: 'E' }, days: 7, ai: byDay, aiModels: byModel, aiRead: { from: '2026-10-25', to: '2026-10-31', at: byDay.read_at } });
+            assert.ok(html.includes('<b class="rp-tile-v">$0.05 + 2 unpriced</b>'), 'the cost tile says what it leaves out');
+            assert.ok(html.includes('<b class="rp-tile-v">$0.01 + 1 unpriced</b>'), 'the fees tile too');
+            assert.ok(html.includes('<b>The OpenVibe key</b> 2 calls \u00b7 $0.06 + 1 unpriced'), 'the paid charge is partial');
+            assert.ok(html.includes('<b>Your own keys</b> 1 call \u00b7 no charge'), 'an own key is never charged: a verified no charge');
+            assert.ok(html.includes('data-label="Cost">No price<') && html.includes('data-label="Tokens">Not counted<'), 'the model with no evidence');
+            assert.ok(html.includes('data-label="Cost">$0.05 + 1 unpriced<'), 'the model with partial evidence');
+            assert.ok(!html.includes('data-label="Cost">$0<'), 'no unpriced row reads as a verified $0');
+            // The roll-ups keep the evidence; a row rolled up before they did counts its calls as unpriced.
+            await ledger.rollupDay(store, '2026-10-31');
+            const later = Date.parse('2027-03-01T12:00:00.000Z');
+            const rolled = await ledger.personUsage(store, { subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'day', now: later });
+            assert.strictEqual(rolled.source, 'rollups');
+            assert.deepStrictEqual(rolled.evidence.totals, { unpriced_calls: 2, untokened_calls: 1 }, 'the roll-ups say the same');
+            assert.ok(rolled.rollups_at, 'the roll-ups say when they were rolled up');
+            await db.prepare('UPDATE report_ai_usage_days SET unpriced_calls = NULL, untokened_calls = NULL WHERE subject = ?').run(WHO);
+            const legacy = await ledger.personUsage(store, { subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'day', now: later });
+            assert.strictEqual(legacy.evidence.totals.unpriced_calls, 3, 'no evidence kept: every call counts as unpriced, never as priced');
+            assert.strictEqual(legacy.evidence.totals.untokened_calls, 1, 'the row with no count at all');
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
