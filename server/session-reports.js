@@ -90,9 +90,7 @@ function cleanBody(body) {
         } : null,
     };
     if (proof.review && !proof.review.verdict) proof.review = null;
-    const stream = b.stream && typeof b.stream === 'object' && b.stream.ags_id
-        ? { ags_id: str(b.stream.ags_id, 64), vod_id: b.stream.vod_id ? str(b.stream.vod_id, 120) : null }
-        : null;
+    const stream = b.stream && typeof b.stream === 'object' && b.stream.ags_id ? cleanStream(b.stream) : null;
     return {
         owner,
         source,
@@ -114,6 +112,25 @@ function cleanBody(body) {
         stream,
         visibility: VISIBILITIES.has(b.visibility) ? b.visibility : 'private',
         stream_only: Boolean(b.stream_only),
+    };
+}
+
+/** A moment as ISO text, or null when it is not a real time. */
+function when(value) {
+    const t = value ? Date.parse(String(value)) : NaN;
+    return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/**
+ * The stream part as stored: its id, the recording it left and when it ran. The start and end let the page place a
+ * step inside the recording (DESK-04 chapters); a stream without them still links its recording, just not its steps.
+ */
+function cleanStream(st) {
+    return {
+        ags_id: str(st.ags_id, 64),
+        vod_id: st.vod_id ? str(st.vod_id, 120) : null,
+        started_at: when(st.started_at),
+        ended_at: when(st.ended_at),
     };
 }
 
@@ -245,7 +262,8 @@ function createSessionReports({ store, config, log = console, sharing = null, on
     async function writeStream({ source, task_ref: taskRef, ags_id: agsId, vod_id: vodId = null, owner = null, task = null, started_at: startedAt = null, ended_at: endedAt = null, worked_seconds: workedSeconds = 0, visibility = 'private' } = {}) {
         if (!db) throw new Error('no database');
         if (!agsId) throw new Error('the agent stream id is missing');
-        const attached = await attachStream({ source, task_ref: taskRef, stream: { ags_id: agsId, vod_id: vodId } });
+        const stream = cleanStream({ ags_id: agsId, vod_id: vodId, started_at: startedAt, ended_at: endedAt });
+        const attached = await attachStream({ source, task_ref: taskRef, stream });
         if (attached) return { ...attached, created: false, stream_only: false };
         if (!owner) throw new Error('the owner is missing');
         const title = (task && task.title) || 'An agent session';
@@ -265,7 +283,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             cost_usd: null,
             models: [],
             highlights: [],
-            stream: { ags_id: agsId, vod_id: vodId || null },
+            stream,
             visibility,
             stream_only: true,
         });
@@ -358,7 +376,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         if (!db || !stream || !stream.ags_id) return null;
         const out = await db.prepare(
             'UPDATE report_sessions SET stream = ?::jsonb, updated_at = now() WHERE source = ? AND task_ref = ? RETURNING id')
-            .run(JSON.stringify({ ags_id: stream.ags_id, vod_id: stream.vod_id || null }), source, taskRef);
+            .run(JSON.stringify(cleanStream(stream)), source, taskRef);
         const id = out && out.rows && out.rows[0] && out.rows[0].id;
         return id ? { id, url: urlFor(id) } : null;
     }

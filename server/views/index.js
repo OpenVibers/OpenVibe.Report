@@ -726,15 +726,41 @@ function reportsSection(reports) {
         + '</section>';
 }
 
+/** Seconds as a clock: 3:07, or 1:02:07 past the hour. */
+function clock(sec) {
+    const t = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = String(t % 60).padStart(2, '0');
+    return h ? h + ':' + String(m).padStart(2, '0') + ':' + x : m + ':' + x;
+}
+
+/**
+ * DESK-04: where a step sits in the session's recording, as seconds from the stream's start, or null. A step before the
+ * stream began, after it ended, or a stream that never said when it ran has no place in it, so it gets no link.
+ */
+function stepSecond(step, stream) {
+    const at = Date.parse(step && step.at), start = Date.parse(stream && stream.started_at);
+    if (!Number.isFinite(at) || !Number.isFinite(start) || at < start) return null;
+    const end = Date.parse(stream.ended_at);
+    if (Number.isFinite(end) && at > end) return null;
+    return Math.floor((at - start) / 1000);
+}
+
 function sessionReport({ report: rep, signedIn = false, isOwner = false, audience = 'private', members = [] } = {}) {
     if (!rep) return notFound();
+    // The recording Live attached is the owner's to open from here: the stream may have been private even when the
+    // report is shared, so nobody else is shown that it exists or where it is.
+    const stream = rep.stream && rep.stream.ags_id ? rep.stream : null;
+    const recording = isOwner && stream ? videoHref(stream.vod_id, null) : null;
     const out = reportOutcome(rep);
     const proof = rep.proof || {};
     const total = proof.tests ? (Number(proof.tests.passed) || 0) + (Number(proof.tests.failed) || 0) : 0;
     const tests = proof.tests ? (Number(proof.tests.passed) || 0) + ' of ' + total + ' tests passing' : '';
     const testsOk = proof.tests ? !(Number(proof.tests.failed) > 0) : false;
     const shots = proof.screenshots || [];
-    const watch = (rep.outputs || []).filter((o) => o.kind === 'vod' || o.kind === 'clip');
+    // A recording or clip the writer gave no address for opens the attached recording, or is left out: never a dead link.
+    const watch = (rep.outputs || []).filter((o) => o.kind === 'vod' || o.kind === 'clip')
+        .map((o) => (o.url ? o : { ...o, url: recording })).filter((o) => o.url);
+    if (recording && !watch.some((o) => o.url === recording)) watch.unshift({ kind: 'vod', title: 'The recording', url: recording });
     const made = (rep.outputs || []).filter((o) => o.kind !== 'vod' && o.kind !== 'clip');
     const steps = rep.timeline || [];
     let body = '<header class="rp-page-h"><p class="rp-kicker">Session report · ' + esc(rep.source) + '</p><h1>'
@@ -770,14 +796,21 @@ function sessionReport({ report: rep, signedIn = false, isOwner = false, audienc
                 return '<li class="is-' + st + '"><span class="rp-step-dot" aria-hidden="true"></span><div><p><b>' + esc(s.title) + '</b> <span class="rp-step-st">'
                     + esc(st === 'started' ? 'running' : st)
                     + (s.tests ? ' · ' + (Number(s.tests.passed) || 0) + ' of ' + ((Number(s.tests.passed) || 0) + (Number(s.tests.failed) || 0)) + ' passing' : '') + '</span></p>'
-                    + (s.detail ? '<p class="rp-step-detail">' + esc(s.detail) + '</p>' : '') + '</div></li>';
+                    + (s.detail ? '<p class="rp-step-detail">' + esc(s.detail) + '</p>' : '')
+                    + (recording && stepSecond(s, stream) != null ? '<a class="rp-step-at" href="'
+                        + esc(videoHref(stream.vod_id, stepSecond(s, stream))) + '">Watch from ' + clock(stepSecond(s, stream)) + '</a>' : '')
+                    + '</div></li>';
             }).join('')
             + '</ol></section>';
     }
     if (watch.length) {
         body += '<section aria-labelledby="rp-wa-h"><h2 id="rp-wa-h">Watch</h2><ul class="rp-chips">'
-            + watch.map((o) => '<li><a href="' + (o.url ? esc(o.url) : '#') + '">' + esc(o.title) + '</a></li>').join('')
+            + watch.map((o) => '<li><a href="' + esc(o.url) + '">' + esc(o.title) + '</a></li>').join('')
             + '</ul></section>';
+    } else if (!stream) {
+        // Nothing was streamed or recorded: the report says so, rather than leaving the person to look for a video.
+        body += '<section aria-labelledby="rp-wa-h"><h2 id="rp-wa-h">Watch</h2>'
+            + '<p class="rp-meta">No recording. This report is the whole record of the session.</p></section>';
     }
     // The one sheet (openvibe-shared/ov-share.js, loaded on the first press). For the owner, "Who can open it" is the
     // access part, which calls the SDK's router at /api/v1/session-report/<id>/share; everyone else just sends the link.

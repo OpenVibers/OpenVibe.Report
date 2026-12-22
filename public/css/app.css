@@ -379,6 +379,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .rp-steps li.is-failed .rp-step-dot { background: #ef4444; }
 .rp-steps li.is-skipped .rp-step-dot { background: #6b7280; }
 .rp-step-st { color: var(--text-secondary, #9aa4b2); font-size: .82rem; font-weight: 500; }
+.rp-step-at { display: inline-flex; align-items: center; min-height: 44px; font-size: .88rem; }
 .rp-steps li.is-failed .rp-step-st { color: #f87171; }
 .rp-step-detail { color: var(--text-secondary, #9aa4b2); font-size: .9rem; }
 
