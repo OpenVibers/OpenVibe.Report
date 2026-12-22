@@ -6,6 +6,7 @@
  * shares and changes); real numbers are read as a first-party service and only ever for the item's creator or an admin.
  */
 const viewsNumbers = require('./views-numbers');
+const datasets = require('./datasets');
 
 const REF_SERVICE = /^[a-z][a-z0-9-]{1,39}$/;
 // Media #641 filters the pinned SDK 0.216.0 does not forward yet: views by hour, by kind and new vs returning people.
@@ -194,4 +195,25 @@ function curveOf(buckets) {
     return { people: total, points, half_at_pct: half ? half.at_pct : null, finished_pct: Math.round(((Number(buckets[19]) || 0) / total) * 1000) / 10 };
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
+/** The CSV's columns, each with the Media count it reads: the public side first, then the real side. */
+const CSV_COLUMNS = [
+    ['day', null], ['public_views', 'views'], ['crawler_views', 'bot_views'], ['seen_in_feeds', 'impressions'],
+    ['previews', 'previews'], ['opens', 'opens'], ['plays', 'plays'], ['watched', 'watched'],
+    ['new_viewers_by_item', 'people'], ['engaged', 'engaged'], ['finished', 'completed'],
+    ['watch_seconds', 'watch_seconds'], ['peak_concurrent', 'peak_concurrent'],
+];
+const CSV_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * A creator's own views document as a download (plan card 56: "authorized private CSV"): one row a day, Media's own
+ * counts only. A count Media did not send is an empty cell, never a guessed zero; a row without a plain date is left
+ * out. No item, site, crawler or viewer id is written: only the day and the counts.
+ */
+function meCsv(doc) {
+    const rows = (doc && Array.isArray(doc.by_day) ? doc.by_day : [])
+        .filter((r) => r && CSV_DAY.test(String(r.day || '')))
+        .map((r) => Object.fromEntries(CSV_COLUMNS.map(([name, key]) => [name, key ? countOf(r[key]) : String(r.day)])));
+    return datasets.toCsv({ columns: CSV_COLUMNS.map(([name]) => name), rows });
+}
+
+module.exports = { isViewsAdmin, viewDays, meDoc, meCsv, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
