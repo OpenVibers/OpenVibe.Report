@@ -414,13 +414,16 @@ function createPageRoutes(ctx) {
         const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
         if (!subject) return send(req, res, creatorViews.viewsSignedOut('/views'), 200, 'private, no-store');
         const days = viewsDocs.viewDays(req.query.days) || 30;
-        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days).catch(() => null) : null;
+        // Real counts are read fresh on every request (never cached), so the moment they came back is their age: the
+        // document stamps it as each count read returns, before any slower read beside them finishes.
+        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days, { clock: chartNow }).catch(() => null) : null;
+        const readAt = doc ? doc.read_at : null;
         const showReal = ctx.viewVisibility ? await ctx.viewVisibility.settingForOwner(user).catch(() => false) : false;
         const error = typeof req.query.error === 'string' ? req.query.error.slice(0, 200) : '';
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
         const csv = Boolean(ctx.config.viewsCsv);
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
     });
 
     // The same numbers as a download (REPORT_VIEWS_CSV, off by default): only the signed-in creator's own days, private
@@ -466,12 +469,13 @@ function createPageRoutes(ctx) {
         if (!subject) return send(req, res, creatorViews.viewsSignedOut(ref ? `/views/i?service=${encodeURIComponent(ref.service)}&kind=${encodeURIComponent(ref.kind)}&id=${encodeURIComponent(ref.id)}` : '/views'), 200, 'private, no-store');
         if (!ref) return send(req, res, creatorViews.viewsProblem({ title: 'Not an item', text: 'An item is named by its service, kind and id.' }), 404, 'private, no-store');
         const days = viewsDocs.viewDays(req.query.days) || 30;
-        const out = viewsData ? await viewsDocs.itemDoc(viewsData, { user, subject, ref, days }).catch(() => ({ status: 'down' })) : { status: 'down' };
+        const out = viewsData ? await viewsDocs.itemDoc(viewsData, { user, subject, ref, days, clock: chartNow }).catch(() => ({ status: 'down' })) : { status: 'down' };
         // A stranger learns nothing more from this page than from an item that was never counted.
         if (out.status === 'not_found' || out.status === 'denied') return send(req, res, creatorViews.viewsProblem({ title: 'Nothing to show', text: 'Nothing of yours was counted under this item in this window.' }), 404, 'private, no-store');
         if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
+        const readAt = out.doc.read_at;
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
-        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
     });
 
     r.get('/people/:subject', async (req, res) => {
