@@ -427,12 +427,14 @@ function roughHours(seconds) {
  * the page until the creator presses Share; the link it sends is the signed-out /views, never this private page. */
 function shareCard(doc, { name, days }) {
     const t = (doc && doc.totals) || {};
+    // Only the counts the card shares decide whether it shows: impressions or people alone make /views non-empty, but a
+    // card of three zeros ("Under 10", "Under 1") would share nothing. No card until one of them is above zero.
+    if (!['views', 'watched', 'watch_seconds'].some((key) => num(t[key]) > 0)) return '';
     const figures = [
         ['Public views', roughCount(t.views), 'public views'],
         ['Watched', roughCount(t.watched), 'watched'],
         ['Hours watched', roughHours(t.watch_seconds), 'hours watched'],
     ].filter(([, v]) => v);
-    if (!figures.length) return '';
     const period = `Last ${Number(days)} days on OpenVibe`;
     const said = ([, v, words]) => `${v.replace(/^Under/, 'under')} ${v === 'Under 1' ? 'hour watched' : words}`;
     const line = `${name}, last ${Number(days)} days on OpenVibe: ${figures.map(said).join(', ')}.`;

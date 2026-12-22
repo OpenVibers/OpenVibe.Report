@@ -55,6 +55,7 @@ const textOf = (card) => {
     const on = await boot({ sso, viewsData: fakeViews(), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
     const down = await boot({ sso, viewsData: fakeViews({ down: true }), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
     const empty = await boot({ sso, viewsData: fakeViews({ totals: { views: 0, watched: 0 } }), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
+    const seenOnly = await boot({ sso, viewsData: fakeViews({ totals: { views: 0, bot_views: 0, impressions: 500, watched: 0, people: 0, watch_seconds: 0 } }), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
     try {
         await check('rounding: always down, never exact, a floor under 10, absent stays absent', async () => {
             const said = [0, 1, 9, 10, 47, 347, 999, 1000, 1234, 9999, 12345, 123456, 1500000, 2345678901].map(roughCount);
@@ -106,13 +107,25 @@ const textOf = (card) => {
             assert.ok(!e.text.includes('rp-vw-card'));
         });
 
+        await check('impressions-only-no-share-card: no card until a shareable count is above zero', async () => {
+            // Impressions (or people) alone make the page non-empty, but the card shares only views, watched and hours:
+            // three zeros would read as "Under 10" and "Under 1", a card about nothing.
+            const page = await seenOnly.get('/views', as(creator));
+            assert.strictEqual(page.status, 200);
+            assert.ok(!page.text.includes('rp-vw-card'), 'no card when every shareable count is zero');
+            assert.strictEqual(shareCard({ totals: { views: 0, watched: 0, watch_seconds: 0, impressions: 500, people: 3 } }, { name: 'Maker', days: 30 }), '');
+            assert.strictEqual(shareCard({ totals: { views: 0, watched: null } }, { name: 'Maker', days: 30 }), '');
+            assert.strictEqual(shareCard({ totals: { views: '0', watched: -1, watch_seconds: 0 } }, { name: 'Maker', days: 30 }), '');
+            assert.ok(shareCard({ totals: { views: 1, watched: 0 } }, { name: 'Maker', days: 30 }).includes('rp-vw-card'), 'one positive count is enough');
+        });
+
         await check('signed out: no card', async () => {
             const r = await on.get('/views');
             assert.strictEqual(r.status, 200);
             assert.ok(!r.text.includes('rp-vw-card'));
         });
     } finally {
-        await off.close(); await on.close(); await down.close(); await empty.close();
+        await off.close(); await on.close(); await down.close(); await empty.close(); await seenOnly.close();
         done();
     }
 })();
