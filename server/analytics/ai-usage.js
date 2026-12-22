@@ -85,62 +85,89 @@ async function recordUsage(t, payload, { occurredAt = null, source = 'events' } 
     return 'usage:recorded';
 }
 
-/** The rows of one day, recomputed from the raw records (delete-then-insert, so a second pass counts nothing twice). */
+// Use the exact storage key for reconciliation; an older slice for another model, payer, or person is independent.
+const DAY_KEY = ['day', 'subject', 'attribution', 'system', 'surface', 'provider', 'model', 'effort', 'paid_by'];
+const LEGACY_KEY = DAY_KEY.filter((k) => k !== 'effort');
+const COUNT_FIELDS = ['calls', 'tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read',
+    'tokens_cache_write', 'images', 'latency_ms', 'attempts'];
+const TIME_FIELDS = ['audio_seconds', 'video_seconds'];
+const COST_FIELDS = ['list_cost_usd', 'charged_usd', 'fee_usd', 'cache_saved_usd'];
+const DAY_FIELDS = [...COUNT_FIELDS, ...TIME_FIELDS, ...COST_FIELDS];
+const LEGACY_WHERE = LEGACY_KEY.map((k) => k === 'day' ? 'day = ?::date' : `${k} = ?`).join(' AND ') + " AND effort = ''";
+
+const SELECT_CLAIMED = `WITH claimed AS (
+    UPDATE report_ai_usage SET rollup_state = 2 WHERE day = ?::date AND rollup_state = ? RETURNING *
+) SELECT day::text AS day, coalesce(subject, '') AS subject, attribution, system, surface,
+    coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
+    COUNT(*)::bigint AS calls,
+    ${COUNT_FIELDS.slice(1).map((f) => `SUM(coalesce(${f}, 0))::bigint AS ${f}`).join(', ')},
+    ${[...TIME_FIELDS, ...COST_FIELDS].map((f) => `SUM(${f}) AS ${f}`).join(', ')}
+  FROM claimed GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9 ORDER BY 1, 2, 3, 4, 5, 6, 7, 8, 9`;
+
+const ADD_DAY = `INSERT INTO report_ai_usage_days (${DAY_KEY.concat(DAY_FIELDS).join(', ')})
+    VALUES (?::date, ${DAY_KEY.concat(DAY_FIELDS).slice(1).map(() => '?').join(', ')})
+    ON CONFLICT (${DAY_KEY.join(', ')}) DO UPDATE SET
+    ${DAY_FIELDS.map((f) => `${f} = report_ai_usage_days.${f} + excluded.${f}`).join(', ')}, updated_at = now()`;
+const addDay = (t, r) => t.prepare(ADD_DAY).run(...DAY_KEY.map((k) => r[k]),
+    ...DAY_FIELDS.map((f) => COST_FIELDS.includes(f) ? money(r[f]) : r[f]));
+
+/** Only change historical attribution when the surviving inputs account for the whole old bucket. */
+function completeLegacy(saved, rows) {
+    return COUNT_FIELDS.every((f) => BigInt(saved[f]) === rows.reduce((n, r) => n + BigInt(r[f]), 0n))
+        && TIME_FIELDS.every((f) => {
+            const sum = rows.reduce((n, r) => n + Number(r[f]), 0);
+            return Math.abs(Number(saved[f]) - sum) <= Number.EPSILON * Math.max(1, Math.abs(sum)) * 32;
+        })
+        && COST_FIELDS.every((f) => money(saved[f]) === money(rows.reduce((n, r) => n + Number(r[f]), 0)));
+}
+
+/** Claim, reclassify known legacy history, and add new calls in one transaction, including on concurrent passes. */
 async function rollupDay(store, day) {
-    const sql = 'SELECT day, COALESCE(subject, ' + SQL_EMPTY + ') AS subject, attribution, system, surface, COALESCE(provider, ' + SQL_EMPTY + ') AS provider,'
-        + ' COALESCE(model, ' + SQL_EMPTY + ') AS model, COALESCE(effort, ' + SQL_EMPTY + ') AS effort, paid_by, COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS tokens_input,'
-        + ' SUM(tokens_output)::bigint AS tokens_output, SUM(tokens_reasoning)::bigint AS tokens_reasoning,'
-        + ' SUM(tokens_cache_read)::bigint AS tokens_cache_read, SUM(tokens_cache_write)::bigint AS tokens_cache_write,'
-        + ' SUM(images)::bigint AS images, SUM(audio_seconds) AS audio_seconds, SUM(video_seconds) AS video_seconds,'
-        + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd,'
-        + ' SUM(COALESCE(latency_ms, 0))::bigint AS latency_ms, SUM(attempts)::bigint AS attempts'
-        + ' FROM report_ai_usage WHERE day = ?::date GROUP BY day, subject, attribution, system, surface, provider, model, effort, paid_by';
-    const rows = await store.db.prepare(sql).all(day);
-    await store.db.prepare('DELETE FROM report_ai_usage_days WHERE day = ?::date').run(day);
-    const insert = 'INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, tokens_input, tokens_output,'
-        + ' tokens_reasoning, tokens_cache_read, tokens_cache_write, images, audio_seconds, video_seconds, list_cost_usd, charged_usd, fee_usd, cache_saved_usd,'
-        + ' latency_ms, attempts, updated_at)'
-        + ' VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())';
-    for (const r of rows) {
-        await store.db.prepare(insert)
-            .run(r.day, r.subject, r.attribution, r.system, r.surface, r.provider, r.model, r.effort, r.paid_by, r.calls, r.tokens_input, r.tokens_output,
-                r.tokens_reasoning, r.tokens_cache_read, r.tokens_cache_write, r.images, r.audio_seconds, r.video_seconds,
-                money(r.list_cost_usd), money(r.charged_usd), money(r.fee_usd), money(r.cache_saved_usd), r.latency_ms, r.attempts);
-    }
-    return rows.length;
+    return store.tx(async (t) => {
+        const legacy = await t.prepare(SELECT_CLAIMED).all(day, 1);
+        const groups = new Map();
+        for (const r of legacy) {
+            const key = JSON.stringify(LEGACY_KEY.map((k) => r[k]));
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(r);
+        }
+        let n = 0;
+        for (const rows of groups.values()) {
+            if (!rows.some((r) => r.effort !== EMPTY)) continue;
+            const keys = LEGACY_KEY.map((k) => rows[0][k]);
+            const saved = await t.prepare(`SELECT * FROM report_ai_usage_days WHERE ${LEGACY_WHERE} FOR UPDATE`).get(...keys);
+            if (!saved || !completeLegacy(saved, rows)) continue; // leave already-counted, incomplete history alone
+            await t.prepare(`DELETE FROM report_ai_usage_days WHERE ${LEGACY_WHERE}`).run(...keys);
+            for (const r of rows) {
+                await addDay(t, r);
+                n += 1;
+            }
+        }
+        // Claim again for fresh deltas. A row arriving after this statement stays pending for the next pass.
+        const pending = await t.prepare(SELECT_CLAIMED).all(day, 0);
+        for (const r of pending) {
+            await addDay(t, r);
+            n += 1;
+        }
+        return n;
+    });
 }
 
-/**
- * The days that still have raw records, rolled up again (the job calls this every hour). The recent window
- * (14 days from the job) is re-rolled every pass; beyond it, a day is also re-rolled while its effort breakdown
- * is still recoverable from raw records — its roll-up predates the effort column (effort = '') or is missing —
- * so the breakdown is not lost when the raw records are pruned at 90 days. A day whose raw records are already
- * gone keeps its '' rung: nothing is invented for it.
- */
+/** Every unaccounted day is due, regardless of its age or whether it was already backfilled. */
 async function rollup(store, { days = 14 } = {}) {
-    const recent = await store.db.prepare('SELECT DISTINCT day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days));
-    const recoverable = await store.db.prepare(
-        'SELECT DISTINCT r.day AS day FROM report_ai_usage r WHERE COALESCE(r.effort, ' + SQL_EMPTY + ') <> ' + SQL_EMPTY
-        + ' AND (NOT EXISTS (SELECT 1 FROM report_ai_usage_days d WHERE d.day = r.day)'
-        + ' OR EXISTS (SELECT 1 FROM report_ai_usage_days d WHERE d.day = r.day AND d.effort = ' + SQL_EMPTY + ')) ORDER BY r.day').all();
-    const byDay = new Map();
-    for (const r of recent) byDay.set(String(r.day).slice(0, 10), r.day);
-    let backfilled = 0;
-    for (const r of recoverable) {
-        const key = String(r.day).slice(0, 10);
-        if (!byDay.has(key)) backfilled += 1;
-        byDay.set(key, r.day);
-    }
-    const list = [...byDay.values()];
+    const recent = new Set((await store.db.prepare(
+        'SELECT DISTINCT day::text AS day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days))).map((r) => r.day));
+    const due = await store.db.prepare(
+        'SELECT DISTINCT day::text AS day FROM report_ai_usage WHERE rollup_state < 2 ORDER BY day').all();
     let n = 0;
-    for (const day of list) n += await rollupDay(store, day);
-    return { days: list.length, rows: n, backfilled_days: backfilled };
+    for (const { day } of due) n += await rollupDay(store, day);
+    return { days: due.length, rows: n, backfilled_days: due.filter((r) => !recent.has(r.day)).length };
 }
 
-/** The raw records go after 90 days; the roll-ups stay. */
+/** Don't remove uncovered raw rows, even if they arrived between the roll-up and the prune. */
 async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}) {
-    const floor = new Date(now - days * 86400000).toISOString().slice(0, 10);
-    const r = await store.db.prepare('DELETE FROM report_ai_usage WHERE day < ?::date').run(floor);
+    const floor = new Date(now - days * DAY_MS).toISOString().slice(0, 10);
+    const r = await store.db.prepare('DELETE FROM report_ai_usage WHERE day < ?::date AND rollup_state = 2').run(floor);
     return { raw: Number(r && r.changes) || 0 };
 }
 
@@ -280,7 +307,7 @@ async function exportFor(store, subject) {
     return {
         subject,
         exported_at: new Date().toISOString(),
-        records,
+        records: records.map(({ rollup_state, ...record }) => record),
         days,
     };
 }
