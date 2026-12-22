@@ -206,6 +206,12 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
   .rp-more::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
   .rp-lead a::after { content: ''; position: absolute; left: 0; right: 0; top: -11px; bottom: -11px; }
 }
+/* What it costs (plan 336): the tier buttons are 44 px tall and the account link gains a vertical hit area. */
+@media (pointer: coarse) {
+  #costs .sc-tier-act .sc-btn { min-height: 44px; }
+  .rp-costs-note a { position: relative; }
+  .rp-costs-note a::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
+}
 
 /* The front page's lists (the owner, 2026-10-31: never hide content to shorten a page): on a phone a list is a rail
    you swipe, every item in it, the next one peeking in; a wider screen shows it as before. The topics used to be one
