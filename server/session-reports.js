@@ -258,17 +258,21 @@ function createSessionReports({ store, config, log = console, sharing = null, on
     /**
      * The owner's unread reports: how many, and the newest one as the single item to show. Only the owner ever asks,
      * so the item carries the title and the way back to the session, never anything the report page would hide.
+     *
+     * The count and the item come from one statement (the window count is taken before the LIMIT), so they are one
+     * snapshot: a mark that clears or appears while the badge is read can never give a count without its item.
      */
     async function unreadFor(owner) {
         if (!db || !owner) return { unread: 0, report: null };
-        const count = await db.prepare('SELECT count(*) AS n FROM report_sessions WHERE owner = ? AND owner_unread').get(String(owner));
-        const unread = Number(count && count.n) || 0;
-        if (!unread) return { unread: 0, report: null };
-        const rep = rowToReport(await db.prepare(
-            'SELECT * FROM report_sessions WHERE owner = ? AND owner_unread ORDER BY created_at DESC, id DESC LIMIT 1').get(String(owner)));
+        const row = await db.prepare(
+            `SELECT *, count(*) OVER () AS unread_total FROM report_sessions WHERE owner = ? AND owner_unread
+             ORDER BY created_at DESC, id DESC LIMIT 1`).get(String(owner));
+        const unread = Number(row && row.unread_total) || 0;
+        const rep = unread ? rowToReport(row) : null;
+        if (!rep) return { unread: 0, report: null };
         return {
             unread,
-            report: rep && {
+            report: {
                 id: rep.id, url: urlFor(rep.id), title: rep.task.title, source: rep.source, task_ref: rep.task.ref,
                 outcome: rep.outcome, ended_at: rep.ended_at, created_at: rep.created_at,
             },

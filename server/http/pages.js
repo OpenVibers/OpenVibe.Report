@@ -218,6 +218,14 @@ function createPageRoutes(ctx) {
         }
         res.status(status).set('Cache-Control', cacheControl).type('html').send(html);
     }
+    // A request whose page a person is shown: a GET, not a HEAD (headers only) and not a speculative fetch, which a
+    // browser sends as Sec-Purpose: prefetch / prefetch;prerender (Chrome's older Purpose, Firefox's X-Moz).
+    function isShownView(req) {
+        if (req.method !== 'GET') return false;
+        const purpose = [req.get('sec-purpose'), req.get('purpose'), req.get('x-purpose'), req.get('x-moz')]
+            .filter(Boolean).join(' ').toLowerCase();
+        return !/\b(prefetch|prerender|preview)\b/.test(purpose);
+    }
     function notFound(req, res) {
         return send(req, res, views.notFound(), 404, res.get('Cache-Control') || CACHE);
     }
@@ -335,15 +343,18 @@ function createPageRoutes(ctx) {
         if (!(await sharing.canView(viewer, rep))) return notFound(req, res);
         const audience = await sharing.audienceOf(rep);
         const isOwner = Boolean(viewer && viewer.subject.id === rep.owner);
-        // The owner opened it (here, or through the Dock's link): its one unread mark clears. A failure never costs the page.
-        if (isOwner) await sessionReports.markRead(rep.id, rep.owner).catch(() => false);
         const members = isOwner ? await sharing.memberSubjects(rep.id) : [];
         // Only a signed-out visitor's copy of a public report may be stored by a shared cache. A signed-in reader's
         // page carries their own parts — above all the owner's, which names the Share sheet's kind and id and the
         // people the report is shared with — and Cloudflare on our zones does not honour Vary or Authorization, so a
         // public header there could hand the owner's page to the next visitor. Signed in is always private, no-store.
         const cacheControl = audience === 'public' && !viewer ? CACHE : 'private, no-store';
-        return send(req, res, views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members }), 200, cacheControl);
+        const html = views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members });
+        // The owner opened it (here, or through the Dock's link): its one unread mark clears, once the page is
+        // rendered and only for a real view. A HEAD or a browser's prefetch/prerender shows nothing, so it leaves the
+        // mark for the visit that does. A failure never costs the page.
+        if (isOwner && isShownView(req)) await sessionReports.markRead(rep.id, rep.owner).catch(() => false);
+        return send(req, res, html, 200, cacheControl);
     });
 
     // The same report by the session it is about (DESK-04): /s/<source>/<task id>, the id the Dock's row already has,
