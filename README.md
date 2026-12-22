@@ -55,8 +55,8 @@ never invents a zero and never throws a source error at the reader.
 - **The AI meter** in `migrations/0002_ai_usage.sql` and `0003_ai_usage_surface.sql`: `report_ai_usage` (raw calls)
   and `report_ai_usage_days`; the consumer is `server/analytics/ai-usage.js`. Accounted raw calls normally age
   out after 90 days. On upgrade, the old roll-up is the confirmed baseline: a receipt timestamp alone does not
-  show what it read. Complete matching legacy totals can be reclassified by effort. Calls proven outside the
-  snapshot are added once; inputs with uncertain membership are retained rather than counted or attributed twice.
+  show what it read. Even an exact match across all saved measures does not identify the original calls. Calls
+  proven outside the snapshot are added once; uncertain receipts and the original aggregate are kept unchanged.
   The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
   before migration 0022 and restart those jobs only on the new version; the old jobs do not know this accounting state.
 - **The AI Exchange aggregates** in `migrations/0005_ai_exchange.sql`: `report_ai_exchange_days` (day, model,
@@ -281,7 +281,7 @@ project, money) is never stored. `/internal/` is loopback-only, and `POST /inter
 HMAC. See [SECURITY.md](SECURITY.md).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.485.0
+- openvibe-contracts: v0.486.0
 - openvibe-sdk: v0.236.0
 - openvibe-shared: v4.487.0
 - openvibe-publishing: v1.12.3

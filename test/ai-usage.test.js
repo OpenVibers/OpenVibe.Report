@@ -206,10 +206,10 @@ function delivery(event) {
             await assert.rejects(() => aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'bogus', now: NOW }), RangeError);
         });
 
-        await check('S10 backfill: recoverable old days split by effort, pruned days stay unknown, fresh days roll normally', async () => {
+        await check('S10: matching surviving calls do not reattribute pre-effort history', async () => {
             const aiUsage = require('../server/analytics/ai-usage');
             const store = t.ctx.store;
-            // Migrated-but-recoverable: raw on 2026-08-15, roll-up still the pre-effort single '' row.
+            // The pre-effort aggregate matches these raw values but carries no receipt membership.
             await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLLOW000000001', subject: SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'low', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.002, charged_usd: 0.002, at: '2026-08-15T10:00:00.000Z' }));
             await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLHIGH00000001', subject: SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.006, charged_usd: 0.006, at: '2026-08-15T11:00:00.000Z' }));
             await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, tokens_input, tokens_output, attempts, charged_usd, list_cost_usd) VALUES ('2026-08-15', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 2, 20, 2, 2, 0.008, 0.008)").run(SUBJECT);
@@ -217,9 +217,11 @@ function delivery(event) {
             // Already-pruned: a '' roll-up on 2026-07-01 with no raw left.
             await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, charged_usd, list_cost_usd) VALUES ('2026-07-01', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 1, 0, 0)").run(SUBJECT);
             const out = await aiUsage.rollup(store, { days: 1 });
-            assert.ok(out.backfilled_days >= 1, 'the recoverable day is re-rolled outside the 1-day window: ' + JSON.stringify(out));
+            assert.ok(out.backfilled_days >= 1, 'the legacy candidates are examined outside the 1-day window: ' + JSON.stringify(out));
             const rec = await db.prepare("SELECT effort, calls FROM report_ai_usage_days WHERE day = '2026-08-15' ORDER BY effort").all();
-            assert.deepStrictEqual(rec.map((r) => [r.effort, Number(r.calls)]), [['high', 1], ['low', 1]], 'recoverable breakdown is restored, not lost at prune');
+            assert.deepStrictEqual(rec.map((r) => [r.effort, Number(r.calls)]), [['', 2]], 'matching totals do not reassign old effort');
+            const retained = await db.prepare("SELECT rollup_state FROM report_ai_usage WHERE day = '2026-08-15'").all();
+            assert.deepStrictEqual(retained.map((r) => Number(r.rollup_state)), [3, 3], 'both uncertain receipts are retained');
             const pruned = await db.prepare("SELECT effort, calls FROM report_ai_usage_days WHERE day = '2026-07-01'").all();
             assert.deepStrictEqual(pruned.map((r) => [r.effort, Number(r.calls)]), [['', 1]], 'already-pruned history stays the empty rung: nothing invented');
             const mine = await aiUsage.personUsage(store, { subject: SUBJECT, from: '2026-07-01', to: '2026-07-01', group: 'effort', now: NOW });

@@ -122,16 +122,6 @@ const ADD_DAY = `INSERT INTO report_ai_usage_days (${DAY_KEY.concat(DAY_FIELDS).
 const addDay = (t, r) => t.prepare(ADD_DAY).run(...DAY_KEY.map((k) => r[k]),
     ...DAY_FIELDS.map((f) => COST_FIELDS.includes(f) ? money(r[f]) : r[f]));
 
-/** Only change historical attribution when the surviving inputs account for the whole old bucket. */
-function completeLegacy(saved, rows) {
-    return COUNT_FIELDS.every((f) => BigInt(saved[f]) === rows.reduce((n, r) => n + BigInt(r[f]), 0n))
-        && TIME_FIELDS.every((f) => {
-            const sum = rows.reduce((n, r) => n + Number(r[f]), 0);
-            return Math.abs(Number(saved[f]) - sum) <= timeTolerance(sum);
-        })
-        && COST_FIELDS.every((f) => money(saved[f]) === money(rows.reduce((n, r) => n + Number(r[f]), 0)));
-}
-
 const timeTolerance = (v) => Number.EPSILON * Math.max(1, Math.abs(v)) * 32;
 
 // The contract's measures are non-negative. A candidate that alone exceeds an entire saved bucket cannot
@@ -142,19 +132,6 @@ function couldBeInLegacy(saved, raw) {
         && COST_FIELDS.every((f) => money(raw[f]) <= money(saved[f]));
 }
 
-function totalsByEffort(rows) {
-    const groups = new Map();
-    for (const r of rows) {
-        if (!groups.has(r.effort)) groups.set(r.effort, []);
-        groups.get(r.effort).push(r);
-    }
-    return [...groups.values()].map((group) => ({
-        ...group[0],
-        ...Object.fromEntries(COUNT_FIELDS.map((f) => [f, group.reduce((n, r) => n + BigInt(r[f]), 0n).toString()])),
-        ...Object.fromEntries([...TIME_FIELDS, ...COST_FIELDS].map((f) => [f, group.reduce((n, r) => n + Number(r[f]), 0)])),
-    }));
-}
-
 async function reconcileLegacy(t, day) {
     const groups = new Map();
     for (const raw of await t.prepare(CLAIM_LEGACY).all(day)) {
@@ -162,47 +139,31 @@ async function reconcileLegacy(t, day) {
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(raw);
     }
-    let n = 0;
     for (const inputs of groups.values()) {
         const keys = LEGACY_KEY.map((k) => inputs[0][k]);
         const saved = await t.prepare(`SELECT *, (extract(epoch FROM updated_at) * 1000000)::bigint::text AS written_us FROM report_ai_usage_days WHERE ${LEGACY_WHERE} ORDER BY effort FOR UPDATE`).all(...keys);
         // Do not infer anything from corrupt/non-contract historical measurements.
         if ([...inputs, ...saved].some((r) => DAY_FIELDS.some((f) => !Number.isFinite(Number(r[f])) || Number(r[f]) < 0))) continue;
-        const target = new Map(saved.map((b) => [b.effort, { bucket: b, rows: [], ambiguous: false }]));
         const definitelyNew = [];
         for (const raw of inputs) {
-            // Compare database timestamps at microsecond precision, and only to exclude
-            // snapshots written before this receipt. Earlier is still not proof of inclusion.
+            // A receipt cannot be in a snapshot written before it. An earlier receipt is
+            // only a candidate: the old job did not record which rows it read.
             const possible = saved.filter((b) => (b.effort === '' || b.effort === raw.effort)
                 && BigInt(raw.received_us) <= BigInt(b.written_us));
-            if (!possible.length) continue; // absent snapshot, not evidence that it wasn't previously counted
-            const fits = possible.filter((b) => couldBeInLegacy(b, raw));
-            if (!fits.length) definitelyNew.push(raw);
-            else if (fits.length === 1) target.get(fits[0].effort).rows.push(raw);
-            else for (const b of fits) target.get(b.effort).ambiguous = true;
+            if (!possible.length) continue; // without a snapshot, there is no evidence it was never counted
+            if (possible.every((b) => !couldBeInLegacy(b, raw))) definitelyNew.push(raw);
+            // Even a survivor matching every saved measure may be a different call. Leave
+            // ambiguous receipts at state 3 and keep all legacy aggregate keys untouched.
         }
         await markLegacy(t, definitelyNew, 0);
-        for (const { bucket, rows, ambiguous } of target.values()) {
-            if (ambiguous || !rows.length || !completeLegacy(bucket, rows)) continue;
-            // No subset guess: either the entire remaining set reconciles on every measure or we leave the
-            // old total intact and keep its uncertain raw evidence. Known effort already has the right key.
-            if (bucket.effort === '' && rows.some((r) => r.effort !== '')) {
-                await t.prepare(`DELETE FROM report_ai_usage_days WHERE ${LEGACY_WHERE} AND effort = ''`).run(...keys);
-                for (const r of totalsByEffort(rows)) {
-                    await addDay(t, r);
-                    n++;
-                }
-            }
-            await markLegacy(t, rows, 2);
-        }
     }
-    return n;
 }
 
 /** Claim, reconcile legacy candidates, and add new calls in one transaction, even on concurrent passes. */
 async function rollupDay(store, day) {
     return store.tx(async (t) => {
-        let n = await reconcileLegacy(t, day);
+        await reconcileLegacy(t, day);
+        let n = 0;
         // Claim again for fresh deltas. A row arriving after this statement stays pending for the next pass.
         const pending = await t.prepare(CLAIM_PENDING).all(day);
         for (const r of pending) {

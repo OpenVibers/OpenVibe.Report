@@ -27,6 +27,7 @@ const OVERLAP = '2026-03-05';
 const UNCERTAIN = '2026-03-06';
 const BOUNDED = '2026-03-07';
 const MIXED = '2026-03-08';
+const EQUAL = '2026-03-09';
 const NEW = '2026-06-30';
 const allMeasures = [
     'calls', 'tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write',
@@ -74,8 +75,8 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
         const rawStates = (day) => db.prepare(
             'SELECT run_id, rollup_state FROM report_ai_usage WHERE day = ?::date ORDER BY run_id',
         ).all(day);
-        // Simulate a deployed old meter: wholly pruned history, a partially retained bucket, a recoverable
-        // legacy bucket, and a typed bucket already backfilled. Some pending arrivals predate this migration.
+        // Simulate a deployed old meter: wholly pruned history, a partially retained bucket, an aggregate matching every surviving measure,
+        // and an already typed legacy bucket. Some pending arrivals predate this migration.
         await dayRow({ day: GONE, n: 3, charged: 0.096 });
         await dayRow({ day: PARTIAL, n: 2, charged: 0.048 });
         await dayRow({ day: PARTIAL, n: 1, charged: 0.8, who: B, paidBy: 'org_key' });
@@ -107,8 +108,8 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
         await raw({ day: UNCERTAIN, id: 'same-cost-first', effort: 'low', charged: 0.016, receipt: OLD_RECEIPT });
         await raw({ day: UNCERTAIN, id: 'same-cost-second', effort: 'high', charged: 0.016, receipt: '2026-04-01T01:30:00Z' });
         await raw({ day: UNCERTAIN, id: 'certain-after', effort: 'high', charged: 0.008, receipt: LATE_RECEIPT });
-        // A no-prune, provable old covered aggregate may consist of several rows; an excluded late receipt
-        // can cost less than the whole aggregate but have a field one of its member rows could not hold.
+        // Exact typed aggregates still do not prove membership; an independently excluded receipt
+        // can cost less than the bucket but exceed its entire input count.
         await dayRow({ day: BOUNDED, n: 2, charged: 0.04, effort: 'high' });
         await raw({ day: BOUNDED, id: 'typed-keep-a', effort: 'high', charged: 0.016, receipt: OLD_RECEIPT });
         await raw({ day: BOUNDED, id: 'typed-keep-b', effort: 'high', charged: 0.024, receipt: OLD_RECEIPT });
@@ -118,6 +119,12 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
         await dayRow({ day: MIXED, n: 1, charged: 0.048 });
         await dayRow({ day: MIXED, n: 1, charged: 0.016, effort: 'high', written: '2026-04-01T02:00:00.000002Z' });
         await raw({ day: MIXED, id: 'between-mixed-writes', effort: 'high', charged: 0.032, receipt: '2026-04-01T02:00:00.000001Z' });
+
+        // The old snapshot contains a different call already pruned from raw. The surviving receipt was
+        // accepted before that snapshot was written, after its read, and happens to match every measure.
+        await dayRow({ day: EQUAL, n: 1, charged: 0.016 });
+        await raw({ day: EQUAL, id: 'equal-independent-survivor', effort: 'high', charged: 0.016, receipt: '2026-04-01T01:30:00Z' });
+        await raw({ day: EQUAL, id: 'equal-definitely-new', effort: 'low', charged: 0.008, receipt: LATE_RECEIPT });
 
         const owner = t.directUrl ? createDb({ url: t.directUrl, service: 'report-upgrade-test', max: 1 }) : db;
         const quiet = { info() {}, warn() {}, error() {}, log() {} };
@@ -135,7 +142,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.deepEqual(await rawStates(GONE), []);
         });
 
-        await check('legacy bucket replacement is atomic: refusal preserves last good totals and both inputs for retry', async () => {
+        await check('a refused independent delta preserves the baseline and both receipts for retry', async () => {
             await raw({ day: REFUSED, id: 'refused-late', effort: 'high', charged: 0.032 });
             assert.deepEqual(await read(REFUSED), [[A, 'own_key', '', 1, 0.016]]);
             // Constrain only this date so the real job can finish other days before the failure.
@@ -150,14 +157,17 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
                 assert.equal((await rawStates(REFUSED)).length, 2, 'prune cannot delete either uncovered input');
                 await admin.exec('ALTER TABLE report_ai_usage_days DROP CONSTRAINT fixture_refuses_typed');
                 assert.ok(!(await job.runOnce()).error);
-                assert.deepEqual(await read(REFUSED), [[A, 'own_key', 'high', 2, 0.048]]);
-                assert.deepEqual(await rawStates(REFUSED), []);
+                assert.deepEqual(await read(REFUSED), [[A, 'own_key', '', 1, 0.016], [A, 'own_key', 'high', 1, 0.032]]);
+                assert.deepEqual(await rawStates(REFUSED), [{ run_id: 'refused-old', rollup_state: 3 }]);
             });
         });
 
-        await check('partial and typed histories retain old totals, but a complete legacy bucket upgrades its effort', async () => {
+        await check('partial, typed and equal-measure histories all preserve the original totals', async () => {
             assert.deepEqual(await read(PARTIAL), [[A, 'own_key', '', 2, 0.048], [A, 'own_key', 'low', 1, 0.008], [B, 'org_key', '', 1, 0.8]]);
-            assert.deepEqual(await read(COMPLETE), [[A, 'own_key', 'high', 2, 0.048], [A, 'own_key', 'low', 1, 0.008]]);
+            assert.deepEqual(await read(COMPLETE), [[A, 'own_key', '', 2, 0.04], [A, 'own_key', 'high', 1, 0.016]]);
+            assert.deepEqual(await rawStates(COMPLETE), [
+                { run_id: 'complete-high', rollup_state: 3 }, { run_id: 'complete-low', rollup_state: 3 },
+            ], 'aggregate equality is not membership proof even for several survivors');
             assert.deepEqual(await read(TYPED), [[A, 'own_key', 'high', 3, 0.072]]);
             assert.deepEqual(await read(MISMATCH), [[A, 'own_key', '', 1, 0.048], [A, 'own_key', 'low', 1, 0.016]],
                 'the same call count is not coverage when the money differs');
@@ -166,8 +176,9 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
         });
 
         await check('roll-up write timestamp cannot swallow an intervening receipt; indistinguishable inputs are retained', async () => {
-            assert.deepEqual(await read(OVERLAP), [[A, 'own_key', 'high', 2, 0.04], [A, 'own_key', 'low', 1, 0.016]]);
-            assert.deepEqual(await rawStates(OVERLAP), [], 'proved covered and separately added receipts may age out');
+            assert.deepEqual(await read(OVERLAP), [[A, 'own_key', '', 1, 0.016], [A, 'own_key', 'high', 2, 0.04]]);
+            assert.deepEqual(await rawStates(OVERLAP), [{ run_id: 'overlap-read', rollup_state: 3 }],
+                'only independently excluded receipts may age out');
             assert.deepEqual(await read(UNCERTAIN), [[A, 'own_key', '', 1, 0.016], [A, 'own_key', 'high', 1, 0.008]]);
             assert.deepEqual(await rawStates(UNCERTAIN), [
                 { run_id: 'same-cost-first', rollup_state: 3 },
@@ -175,9 +186,21 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             ], 'neither guess, double count, nor prune unresolved membership');
             assert.deepEqual(await read(BOUNDED), [[A, 'own_key', 'high', 3, 0.048]]);
             assert.equal(Number((await rows(BOUNDED))[0].tokens_input), 41);
-            assert.deepEqual(await rawStates(BOUNDED), []);
+            assert.deepEqual(await rawStates(BOUNDED), [
+                { run_id: 'typed-keep-a', rollup_state: 3 }, { run_id: 'typed-keep-b', rollup_state: 3 },
+            ], 'matching receipts stay unresolved even when the bucket is already typed');
             assert.deepEqual(await read(MIXED), [[A, 'own_key', '', 1, 0.048], [A, 'own_key', 'high', 2, 0.048]]);
             assert.deepEqual(await rawStates(MIXED), [], 'a different bucket written one microsecond earlier cannot include this receipt');
+        });
+
+        await check('an equal-metric survivor cannot replace a different pruned call', async () => {
+            const expected = [[A, 'own_key', '', 1, 0.016], [A, 'own_key', 'low', 1, 0.008]];
+            const retained = [{ run_id: 'equal-independent-survivor', rollup_state: 3 }];
+            assert.deepEqual(await read(EQUAL), expected, 'baseline retains its original key and proven-new delta is separate');
+            assert.deepEqual(await rawStates(EQUAL), retained, 'the independent call that matches the old totals remains available');
+            assert.ok(!(await job.runOnce()).error);
+            assert.deepEqual(await read(EQUAL), expected, 'repeating roll-up does not re-add or reattribute a receipt');
+            assert.deepEqual(await rawStates(EQUAL), retained, 'repeating prune still retains the unresolved evidence');
         });
 
         await check('pruned history survives a new late call and exposes honest unknown vs known effort to the person', async () => {
