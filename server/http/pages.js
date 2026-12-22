@@ -335,6 +335,8 @@ function createPageRoutes(ctx) {
         if (!(await sharing.canView(viewer, rep))) return notFound(req, res);
         const audience = await sharing.audienceOf(rep);
         const isOwner = Boolean(viewer && viewer.subject.id === rep.owner);
+        // The owner opened it (here, or through the Dock's link): its one unread mark clears. A failure never costs the page.
+        if (isOwner) await sessionReports.markRead(rep.id, rep.owner).catch(() => false);
         const members = isOwner ? await sharing.memberSubjects(rep.id) : [];
         // Only a signed-out visitor's copy of a public report may be stored by a shared cache. A signed-in reader's
         // page carries their own parts — above all the owner's, which names the Share sheet's kind and id and the
@@ -342,6 +344,17 @@ function createPageRoutes(ctx) {
         // public header there could hand the owner's page to the next visitor. Signed in is always private, no-store.
         const cacheControl = audience === 'public' && !viewer ? CACHE : 'private, no-store';
         return send(req, res, views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members }), 200, cacheControl);
+    });
+
+    // The same report by the session it is about (DESK-04): /s/<source>/<task id>, the id the Dock's row already has,
+    // so a finished Codes task links to /s/codes/<its id>. The share row decides exactly as above, and anyone it does
+    // not let in gets the same 404 a missing report gets, so the link never says whether a session has a report.
+    r.get('/s/:source/:ref', async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const rep = sessionReports ? await sessionReports.getByTask(String(req.params.source || ''), String(req.params.ref || '')) : null;
+        if (!rep) return notFound(req, res);
+        if (!(await sharing.canView(sharing.viewerOf(req.user), rep))) return notFound(req, res);
+        return res.redirect(302, '/s/' + encodeURIComponent(rep.id));
     });
 
     r.get('/rundown/t/:slug', async (req, res) => {
