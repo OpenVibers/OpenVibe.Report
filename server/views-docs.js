@@ -209,11 +209,20 @@ const CSV_DAY = /^\d{4}-\d{2}-\d{2}$/;
  * counts only. A count Media did not send is an empty cell, never a guessed zero; a row without a plain date is left
  * out. No item, site, crawler or viewer id is written: only the day and the counts.
  */
-function meCsv(doc) {
-    const rows = (doc && Array.isArray(doc.by_day) ? doc.by_day : [])
+function dailyCsv(byDay) {
+    const rows = (Array.isArray(byDay) ? byDay : [])
         .filter((r) => r && CSV_DAY.test(String(r.day || '')))
         .map((r) => Object.fromEntries(CSV_COLUMNS.map(([name, key]) => [name, key ? countOf(r[key]) : String(r.day)])));
     return datasets.toCsv({ columns: CSV_COLUMNS.map(([name]) => name), rows });
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, meCsv, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
+function meCsv(doc) {
+    return dailyCsv(doc && doc.by_day);
+}
+
+/** One item's views document as a download: the same day/count columns, no item, site, crawler or viewer id. */
+function itemCsv(doc) {
+    return dailyCsv(doc && doc.by_day);
+}
+
+module.exports = { isViewsAdmin, viewDays, meDoc, meCsv, itemCsv, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
