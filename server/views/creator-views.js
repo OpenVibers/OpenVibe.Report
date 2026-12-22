@@ -210,16 +210,21 @@ function daily(doc, chartNow) {
 <figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure></section>`;
 }
 
+// A row's share of all public views; with no total from Media there is no share to draw, and it is not 0 %.
+const shareBar = (share) => `<span class="rp-vw-sbar">${share == null ? '' : `<span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span>`}</span>`;
+const shareText = (share) => `<span class="rp-vw-sp">${share == null ? '' : `${esc(share)}%`}</span>`;
+
 /** What kinds of things the views came from: each service+kind's share, its views and real watchers. */
 function byKind(doc) {
     const rows = (doc.by_kind || []).filter((r) => r && r.kind && num(r.views) > 0);
     if (!rows.length) return '';
-    // Media caps by_kind at 50 rows, so shares use the creator's full view total, not just the returned rows.
-    const total = num(doc.totals && doc.totals.views) || 0;
+    // Media caps by_kind at 50 rows, so shares use the creator's full view total, not just the returned rows. Without
+    // that total a row has no share, never 0 %.
+    const total = num(doc.totals && doc.totals.views);
     const list = rows.slice(0, 12).map((r) => {
-        const share = total > 0 ? Math.round(((num(r.views) || 0) / total) * 1000) / 10 : 0;
+        const share = total > 0 ? Math.round(((num(r.views) || 0) / total) * 1000) / 10 : null;
         const detail = [num(r.people) != null ? `${fmt(r.people)} people` : null, num(r.watched) != null ? `${fmt(r.watched)} watched` : null].filter(Boolean).join(' · ');
-        return `<li><span class="rp-vw-site">${esc(kindWord(r.kind))} <small>${esc(serviceWord(r.service))}</small></span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${detail ? ` · ${detail}` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
+        return `<li><span class="rp-vw-site">${esc(kindWord(r.kind))} <small>${esc(serviceWord(r.service))}</small></span>${shareBar(share)}<span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${detail ? ` · ${detail}` : ''}</span>${shareText(share)}</li>`;
     }).join('');
     return `<section class="rp-vw-sec rp-vw-kinds" aria-labelledby="rp-vw-kind-h"><h2 id="rp-vw-kind-h">By kind</h2><p class="rp-fine">Your public views and real watchers, split by what kind of thing they came from.</p><ul class="rp-vw-sites">${list}</ul></section>`;
 }
@@ -230,8 +235,8 @@ function bySite(doc) {
     if (!rows.length) return '';
     const list = rows.slice(0, 12).map((r) => {
         const site = String(r.site || r.id);
-        const share = num(r.share_pct) || 0;
-        return `<li><span class="rp-vw-site">${esc(site)}</span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${num(r.people) != null ? ` · ${fmt(r.people)} new viewers by item` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
+        const share = num(r.share_pct);
+        return `<li><span class="rp-vw-site">${esc(site)}</span>${shareBar(share)}<span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${num(r.people) != null ? ` · ${fmt(r.people)} new viewers by item` : ''}</span>${shareText(share)}</li>`;
     }).join('');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-site-h"><h2 id="rp-vw-site-h">Where people saw it</h2><p class="rp-fine">The same thing can show on many sites: a clip on Live, in the feed and on Video. Each site's share of your public views.</p><ul class="rp-vw-sites">${list}</ul></section>`;
 }
@@ -417,20 +422,21 @@ function viewsPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30,
     const name = String((user && (user.display_name || user.username)) || 'you');
     const username = String((user && user.username) || '');
     // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
-    const unavailable = !doc || !doc.totals;
+    const unavailable = !doc;
     const t = (doc && doc.totals) || {};
     const keys = [...COUNTS.map(([key]) => key), 'people', 'watch_seconds'];
-    // Nothing counted needs at least one real 0; an answer with no counts at all is not a zero.
+    // No totals is not a zero: the rows Media did measure still show, and the totals read Not reported.
     const silent = !unavailable && !keys.some((key) => num(t[key]) != null);
-    const empty = !unavailable && !silent && !keys.some((key) => num(t[key]) > 0);
+    // Nothing counted only when every count came back a real 0; a 0 beside a count Media did not send shows both.
+    const empty = !unavailable && keys.every((key) => num(t[key]) === 0);
     const windowText = doc && doc.from ? ` · ${esc(doc.from || '')} to ${esc(doc.to || '')}` : '';
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views${windowText}</p><h1>Who really watched, ${esc(name)}</h1>
 <p class="rp-lede">Compare public views with qualifying watches across your posts. Viewer counts are per item, not unique across your account.</p>${unavailable ? '' : freshness(doc, readAt)}${tabs('/views', days)}</div></header>
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
-${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : silent ? `${activeWatchers(doc, { scope: 'creator' })}
-${kit.notice({ kind: 'info', text: 'OpenVibe.Media answered but sent no counts for this window. That is not the same as zero; try again in a few minutes.' })}` : empty ? `${activeWatchers(doc, { scope: 'creator' })}
-${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}` : `${headline(doc)}
+${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? `${activeWatchers(doc, { scope: 'creator' })}
+${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}` : `${silent ? kit.notice({ kind: 'info', text: 'OpenVibe.Media answered but sent no totals for this window. That is not the same as zero: the totals read Not reported, and anything it did measure is below.' }) : ''}
+${headline(doc)}
 ${activeWatchers(doc, { scope: 'creator' })}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
