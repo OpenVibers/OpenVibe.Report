@@ -48,7 +48,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
         );
     });
 
-    // The public agent reports as RSS and Atom through openvibe-shared/seo.feedXml: public only (the sharing system's
+    // The public agent reports as RSS, Atom and JSON Feed through openvibe-shared/seo.feedXml: public only (the sharing system's
     // answer), dated, with a stable updated time when there are no reports yet.
     async function sendFeed(req, res, format) {
         const reps = sessionReports && typeof sessionReports.listPublicNewest === 'function'
@@ -74,19 +74,20 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
             language: 'en',
             publisher: { name: 'OpenVibe.Report', url: abs('/') },
             updated,
-            selfUrl: abs(`/feed.${format === 'rss' ? 'xml' : 'atom'}`),
+            selfUrl: abs(format === 'rss' ? '/feed.xml' : format === 'atom' ? '/feed.atom' : '/feed.json'),
             items,
         }, { format });
         const etag = `"${crypto.createHash('sha256').update(xml).digest('hex').slice(0, 32)}"`;
         // Titles and summaries can leave public access when an owner revokes a report: make every fetch revalidate
         // the ETag so a cached feed never keeps serving a now-private report.
-        res.type(format === 'rss' ? 'application/rss+xml; charset=utf-8' : 'application/atom+xml; charset=utf-8')
+        res.type(format === 'rss' ? 'application/rss+xml; charset=utf-8' : format === 'atom' ? 'application/atom+xml; charset=utf-8' : 'application/feed+json; charset=utf-8')
             .set('Cache-Control', 'public, max-age=0, must-revalidate').set('ETag', etag);
         if (String(req.headers['if-none-match'] || '').split(',').some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) return res.status(304).end();
         return res.send(xml);
     }
     r.get('/feed.xml', (req, res, next) => Promise.resolve(sendFeed(req, res, 'rss')).catch(next));
     r.get('/feed.atom', (req, res, next) => Promise.resolve(sendFeed(req, res, 'atom')).catch(next));
+    r.get('/feed.json', (req, res, next) => Promise.resolve(sendFeed(req, res, 'json')).catch(next));
 
     r.get('/sitemap.xml', async (_req, res) => {
         // The /ai pages moved to OpenVibe.Compare on 2026-11-13; its sitemap lists them.
@@ -149,7 +150,7 @@ function createDiscoveryRoutes({ config, live, bench, sessionReports = null, meS
                 ] },
             ],
             optional: [
-                { title: 'Feeds', url: abs('/feed.xml'), note: `RSS for new public agent reports; Atom at ${abs('/feed.atom')}` },
+                { title: 'Feeds', url: abs('/feed.xml'), note: `RSS for new public agent reports; Atom at ${abs('/feed.atom')} and JSON Feed at ${abs('/feed.json')}` },
                 { title: 'Sitemap', url: abs('/sitemap.xml') },
                 { title: 'Full text for language models', url: abs('/llms-full.txt') },
                 { title: 'Release metadata (JSON)', url: abs('/release.json') },
