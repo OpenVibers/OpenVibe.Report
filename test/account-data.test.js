@@ -66,6 +66,8 @@ async function startNetworkStub() {
     try {
         await t.ctx.sessionReports.write(report(A, 'A builds a page'));
         await t.ctx.sessionReports.write(report(B, 'B fixes a bug'));
+        // A writing service that names the owner in the user: form: the report carries that form.
+        await t.ctx.sessionReports.write(report(`user:${A}`, 'A writes in the user form'));
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(A, 'alice_vis', 'Alice');
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(B, 'bob_vis', 'Bob');
         // A shares their report with Specific people (B) and starts new reports at that audience: the sharing scope the
@@ -86,6 +88,13 @@ async function startNetworkStub() {
         }
         // A's call from past the retention, which the prune has not reached yet.
         await usage(A, 'run_alice_expired', EXPIRED);
+        const ALL_A = [A, `user:${A}`, A2, `user:${A2}`];
+        const sharesNaming = (who) => db.value("SELECT COUNT(*)::int AS n FROM shares WHERE owner_subject->>'id' = ANY($1::text[])", [who]);
+        // Today's SDK refuses that form in a share, so its share row is one an earlier write left: seeded here as stored.
+        const prefixed = await db.prepare('SELECT id FROM report_sessions WHERE owner = ?').get(`user:${A}`);
+        await db.prepare(`INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('report', 'session-report', ?, ?::jsonb, 'private') ON CONFLICT DO NOTHING`)
+            .run(prefixed.id, JSON.stringify({ type: 'user', id: `user:${A}` }));
+        assert.strictEqual(await sharesNaming([`user:${A}`]), 1, 'the user: form report has its share row before the deletion');
         const send = (ev, secret = SECRET) => t.get('/internal/account-events', { method: 'POST', body: bodyOf(ev), headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(bodyOf(ev), secret) } });
 
         await check('a bad signature is refused', async () => {
@@ -142,6 +151,7 @@ async function startNetworkStub() {
             const shares = await db.prepare("SELECT COUNT(*)::int AS n FROM shares WHERE service = 'report' AND owner_subject->>'id' = ?").get(A);
             const members = await db.prepare("SELECT COUNT(*)::int AS n FROM share_members WHERE service = 'report'").get();
             assert.deepStrictEqual([shares.n, members.n], [0, 0], "A's share row and its member list are erased, as the note says");
+            assert.strictEqual(await sharesNaming(ALL_A), 0, "no share row names A or its alias in either form");
             assert.ok(stub.calls.some((c) => c.url === `/internal/account-deletions/${DEL}/confirmations`), 'the deletion is confirmed to Network');
         });
 
@@ -176,10 +186,61 @@ async function startNetworkStub() {
             assert.ok(!stored.includes(A) && !stored.includes(A2), 'the tombstone keeps no id');
         });
 
+        await check('both completion orders: the share half of a report write never lands after the deletion; B still writes', async () => {
+            const sharing = require('../server/sharing');
+            // Order 1, the whole write after the deletion, is above (erased: true, no share row). Order 2: the report
+            // row was in before the deletion and its share registration finishes after it.
+            for (const who of ALL_A) await sharing.register(`rps_${ids.ulid()}`, who, 'public');
+            assert.strictEqual(await sharesNaming(ALL_A), 0, 'a share registration that finishes after the deletion is refused, in every form');
+            // And write() leaves no gap for that order: the share row is registered inside the report's own transaction.
+            const probes = [];
+            const probing = { ...sharing, register: async (id, owner, visibility) => {
+                probes.push(await db.value('SELECT (xmin::text = (pg_current_xact_id()::xid)::text) AS same FROM report_sessions WHERE id = $1', [id]));
+                return sharing.register(id, owner, visibility);
+            } };
+            const { createSessionReports } = require('../server/session-reports');
+            const reports = createSessionReports({ store: t.ctx.store, config: t.config, sharing: probing });
+            const out = await reports.write(report(B, 'B writes after A is gone'));
+            assert.strictEqual(out.created, true, JSON.stringify(out));
+            assert.deepStrictEqual(probes, [true], "the share row is registered in the transaction that wrote the report");
+            const row = await db.maybe("SELECT owner_subject->>'id' AS owner FROM shares WHERE resource_id = $1", [out.id]);
+            assert.strictEqual(row && row.owner, B, "B's report and its share row are written as ever");
+            const late = await reports.write(report(`user:${A2}`, 'the alias writes late'));
+            assert.strictEqual(late.erased, true, JSON.stringify(late));
+        });
+
+        await check('mixed versions: an older release writing straight to the tables cannot bring A back either', async () => {
+            // The release before this one still kept a raw ai.call.recorded copy in report_events, and registered a
+            // report's share row on its own after the report.
+            const copy = (who, n) => db.exec("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ($1, 'ai', 'ai.call.recorded', $2, $3::jsonb) ON CONFLICT (event_id) DO NOTHING",
+                [`evt_n1_${n}`, RECENT, JSON.stringify({ subject: who, system: 'ai', run_id: `run_n1_${n}` })]);
+            for (const [n, who] of [...ALL_A, B].entries()) await copy(who, n);
+            const copies = await db.many("SELECT DISTINCT payload->>'subject' AS who FROM report_events WHERE topic = 'ai.call.recorded' ORDER BY 1");
+            assert.deepStrictEqual(copies.map((r) => r.who), [B], "an older release's raw copy of A's late call is refused, B's is kept");
+            for (const who of ALL_A) {
+                await db.exec("INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('report', 'session-report', $1, $2::jsonb, 'public') ON CONFLICT DO NOTHING",
+                    [`rps_${ids.ulid()}`, JSON.stringify({ type: 'user', id: who })]);
+            }
+            assert.strictEqual(await sharesNaming(ALL_A), 0, "an older release's share registration for A is refused");
+            // B's own share: adding A as a member or moving it onto A is skipped; adding someone else still works.
+            const bShare = await db.maybe("SELECT kind, resource_id FROM shares WHERE owner_subject->>'id' = $1 LIMIT 1", [B]);
+            assert.ok(bShare, "B has a share row");
+            const C = ids.newId('user');
+            for (const who of [A, `user:${A2}`, C]) {
+                await db.exec(`INSERT INTO share_members (service, kind, resource_id, subject, role, added_by, added_at) VALUES ('report', $1, $2, $3::jsonb, 'viewer', $4::jsonb, now())`,
+                    [bShare.kind, bShare.resource_id, JSON.stringify({ type: 'user', id: who }), JSON.stringify({ type: 'user', id: B })]);
+            }
+            const members = await db.many("SELECT subject->>'id' AS who FROM share_members WHERE resource_id = $1", [bShare.resource_id]);
+            assert.deepStrictEqual(members.map((r) => r.who), [C], "A is not added to B's report; the person B added is");
+            await db.exec("UPDATE shares SET owner_subject = $1::jsonb WHERE resource_id = $2", [JSON.stringify({ type: 'user', id: A }), bShare.resource_id]);
+            assert.strictEqual(await db.value("SELECT owner_subject->>'id' FROM shares WHERE resource_id = $1", [bShare.resource_id]), B, 'a share is not moved onto A');
+        });
+
         await check('every table of the account map refuses an erased subject, and the deletion holds the erase lock first', async () => {
             const guarded = await db.prepare("SELECT c.relname AS name FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.tgname = 'report_refuse_erased' AND NOT g.tgisinternal").all();
             const names = new Set(guarded.map((r) => r.name));
             for (const entry of TABLES) assert.ok(names.has(entry.table), `${entry.table} has the report_refuse_erased trigger`);
+            for (const table of ['shares', 'share_members', 'report_events']) assert.ok(names.has(table), `${table} has the report_refuse_erased trigger`);
             const seen = [];
             const fake = { tx: (fn) => fn({ exec: async (sql, params) => { seen.push([sql, params]); return 0; } }) };
             await lockingDb(fake).tx(async (tx) => { await tx.exec('DELETE FROM report_me_stats WHERE false'); });

@@ -18,7 +18,7 @@
  */
 
 const { recordPerformance, recordTask, performance } = require('./ai-performance');
-const { subjectForms, isErased } = require('../identity/erased');
+const { ERASE_LOCK, subjectForms, isErased, markErased } = require('../identity/erased');
 
 const GROUPS = { day: 'day', site: 'attribution', model: 'model', system: 'system', paid_by: 'paid_by' };
 /** The groups a person may ask for their own rows. */
@@ -276,13 +276,15 @@ async function openTotals(store, { from = null, to = null } = {}) {
 }
 
 /**
- * ADR-033: a person's own records and roll-ups, for the export of their account. The rows leave with the account.
+ * ADR-033: a person's own records and roll-ups, for the export of their account, in both forms a subject may be
+ * stored in (usr_… and user:usr_…), the same as the account export. The rows leave with the account.
  */
 async function exportFor(store, subject, { now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('exportFor needs a subject');
+    const forms = subjectForms(subject);
     // Only the records inside the retention: an expired one the prune has not reached yet is not exported.
-    const records = await store.db.prepare('SELECT * FROM report_ai_usage WHERE subject = ? AND day >= ?::date ORDER BY at').all(subject, rawFloor(now, retentionDays));
-    const days = await store.db.prepare('SELECT * FROM report_ai_usage_days WHERE subject = ? ORDER BY day').all(subject);
+    const records = await store.db.prepare('SELECT * FROM report_ai_usage WHERE subject = ANY(?::text[]) AND day >= ?::date ORDER BY at').all(forms, rawFloor(now, retentionDays));
+    const days = await store.db.prepare('SELECT * FROM report_ai_usage_days WHERE subject = ANY(?::text[]) ORDER BY day').all(forms);
     return {
         subject,
         exported_at: new Date().toISOString(),
@@ -292,16 +294,23 @@ async function exportFor(store, subject, { now = Date.now(), retentionDays = RAW
 }
 
 /**
- * ADR-033: the same rows are erased with the account, with any raw event copy of their calls. The roll-ups of other
+ * ADR-033: the same rows are erased with the account, with any raw event copy of their calls, and the erasure stays:
+ * in one transaction under the erase lock, the subject is recorded erased (server/identity/erased.js) so a call
+ * delivered later, the roll-up after it or an older release's raw copy cannot write them again. The roll-ups of other
  * people are not touched. The account deletion itself goes through server/identity/account-data.js.
  */
 async function eraseFor(store, subject) {
     if (!subject) throw new TypeError('eraseFor needs a subject');
     const forms = subjectForms(subject);
-    const records = await store.db.prepare('DELETE FROM report_ai_usage WHERE subject = ANY(?::text[])').run(forms);
-    const days = await store.db.prepare('DELETE FROM report_ai_usage_days WHERE subject = ANY(?::text[])').run(forms);
-    const events = await store.db.prepare("DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY(?::text[])").run(forms);
-    return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0, events: Number(events && events.changes) || 0 };
+    const run = typeof store.tx === 'function' ? (fn) => store.tx(fn) : (fn) => fn(store.db);
+    return await run(async (t) => {
+        await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
+        await markErased(t, [subject]);
+        const records = await t.prepare('DELETE FROM report_ai_usage WHERE subject = ANY(?::text[])').run(forms);
+        const days = await t.prepare('DELETE FROM report_ai_usage_days WHERE subject = ANY(?::text[])').run(forms);
+        const events = await t.prepare("DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY(?::text[])").run(forms);
+        return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0, events: Number(events && events.changes) || 0 };
+    });
 }
 
 // ── One person's own rows (plan L41 R1) ────────────────────────────────────────────────────────────────────────

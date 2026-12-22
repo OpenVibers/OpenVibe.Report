@@ -18,8 +18,11 @@
  * A confirmed erasure stays erased (server/identity/erased.js): the deletion records the account and its aliases in
  * report_erased_subjects (hashed), and every table below refuses a later row naming them, so an AI call delivered
  * late, the roll-up, an in-flight snapshot or a late session report cannot bring the person back. Each table is
- * erased in both forms a subject may be stored in (usr_… and user:usr_…). The deletion's transaction holds the erase
- * lock from its first statement, so a write racing it either lands first and is erased, or waits and is refused.
+ * erased in both forms a subject may be stored in (usr_… and user:usr_…), the share rows too. The deletion's
+ * transaction holds the erase lock from its first statement, so a write racing it either lands first and is erased,
+ * or waits and is refused. The same trigger fences a report's share row and members and the raw AI call copy an older
+ * release still writes, so neither the share half of a report write that finishes late nor an N-1 ingest brings the
+ * person back; a session report's row and its share row commit in one transaction (server/session-reports.js).
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 const aiUsage = require('../analytics/ai-usage');
@@ -95,13 +98,14 @@ function create({ db, log = console, now = () => Date.now(), retentionDays = aiU
             // The tombstones first: every later write naming the account or an alias is refused from here on.
             await markErased(t, subjects);
             for (const subject of subjects) {
-                const id = String(subject).replace(/^user:/, '');
-                const copies = await t.exec(`DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY($1::text[])`, [subjectForms(id)]);
+                // A share names its person as { type, id }; the id is whatever the writing service sent, so both forms.
+                const forms = subjectForms(subject);
+                const copies = await t.exec(`DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY($1::text[])`, [forms]);
                 if (counts && typeof counts.add === 'function') counts.add(counts.erased, 'report_events', Number(copies) || 0);
-                await t.exec(`DELETE FROM share_members WHERE service='${SERVICE}' AND subject->>'id' = $1`, [id]);
-                await t.exec(`DELETE FROM share_transfers WHERE service='${SERVICE}' AND (from_subject->>'id' = $1 OR to_subject->>'id' = $1)`, [id]);
-                await t.exec(`DELETE FROM share_access_requests WHERE service='${SERVICE}' AND subject->>'id' = $1`, [id]);
-                const owned = await t.many(`SELECT kind, resource_id FROM shares WHERE service='${SERVICE}' AND owner_subject->>'id' = $1`, [id]);
+                await t.exec(`DELETE FROM share_members WHERE service='${SERVICE}' AND subject->>'id' = ANY($1::text[])`, [forms]);
+                await t.exec(`DELETE FROM share_transfers WHERE service='${SERVICE}' AND (from_subject->>'id' = ANY($1::text[]) OR to_subject->>'id' = ANY($1::text[]))`, [forms]);
+                await t.exec(`DELETE FROM share_access_requests WHERE service='${SERVICE}' AND subject->>'id' = ANY($1::text[])`, [forms]);
+                const owned = await t.many(`SELECT kind, resource_id FROM shares WHERE service='${SERVICE}' AND owner_subject->>'id' = ANY($1::text[])`, [forms]);
                 for (const row of owned) {
                     for (const table of ['share_members', 'share_transfers', 'share_access_requests']) {
                         await t.exec(`DELETE FROM ${table} WHERE service='${SERVICE}' AND kind=$1 AND resource_id=$2`, [row.kind, row.resource_id]);

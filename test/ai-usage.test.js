@@ -183,6 +183,50 @@ function delivery(event) {
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 0);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 0);
         });
+
+        await check('a 30-day retention in a zone far from UTC: one cutoff, both subject forms before cleanup, and the erasure stays', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const { recordEvent } = require('../server/analytics/ingest');
+            const store = t.ctx.store;
+            const S = 'usr_01J0000000000000000000000B';
+            const RET = 30;
+            const runs = (list) => list.map((r) => r.run_id).sort();
+            const prevTz = process.env.TZ;
+            process.env.TZ = 'Pacific/Kiritimati';
+            await db.exec("SET TIME ZONE 'Pacific/Kiritimati'");
+            try {
+                assert.strictEqual(aiUsage.rawFloor(NOW, RET), '2026-10-01', 'the cutoff is a UTC day, whatever the zone');
+                const rec = (who, run, at) => store.tx((tx) => aiUsage.recordUsage(tx, { subject: who, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 1, output: 1, at }));
+                await rec(S, 'run_b_cutoff_day', '2026-10-01T00:00:30.000Z');
+                await rec(`user:${S}`, 'run_b_user_form', '2026-10-20T10:00:00.000Z');
+                await rec(S, 'run_b_expired', '2026-09-30T23:59:30.000Z');
+                // Before any cleanup: the export reads both forms and nothing before the cutoff.
+                const before = await aiUsage.exportFor(store, S, { now: NOW, retentionDays: RET });
+                assert.deepStrictEqual(runs(before.records), ['run_b_cutoff_day', 'run_b_user_form'], 'both forms inside the retention, the expired one out');
+                const jobs = createAiUsageJobs({ config: { ...t.config, jobs: { ...t.config.jobs, aiUsageRetentionDays: RET } }, store, now: () => NOW });
+                const out = await jobs.runOnce();
+                assert.ok(!out.error, JSON.stringify(out));
+                const left = await db.many("SELECT run_id FROM report_ai_usage WHERE run_id LIKE 'run_b_%' ORDER BY run_id");
+                assert.deepStrictEqual(runs(left), ['run_b_cutoff_day', 'run_b_user_form'], 'the prune keeps the same days the export answered for');
+                const after = await aiUsage.exportFor(store, S, { now: NOW, retentionDays: RET });
+                assert.deepStrictEqual(runs(after.records), runs(before.records), 'the export is the same before and after the cleanup');
+
+                const erased = await aiUsage.eraseFor(store, S);
+                assert.strictEqual(erased.records, 2, JSON.stringify(erased));
+                const late = await recordEvent(store, { event_id: 'evt_b_late', event_type: 'ai.call.recorded', source: 'ai', occurred_at: '2026-10-31T11:00:00.000Z',
+                    payload: { subject: `user:${S}`, system: 'ai', run_id: 'run_b_late', provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 1, output: 1, at: '2026-10-31T11:00:00.000Z' } });
+                assert.strictEqual(late.outcome, 'usage:erased', 'a call delivered after the erasure is refused, in either form');
+                await db.exec("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ('evt_b_n1', 'ai', 'ai.call.recorded', now(), $1::jsonb)",
+                    [JSON.stringify({ subject: S, system: 'ai', run_id: 'run_b_n1' })]);
+                await jobs.runOnce();
+                assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_ai_usage WHERE subject = ANY($1::text[])", [[S, `user:${S}`]]), 0, 'no record');
+                assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_ai_usage_days WHERE subject = ANY($1::text[])", [[S, `user:${S}`]]), 0, 'the roll-up after it names nobody erased');
+                assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_events WHERE payload->>'subject' = ANY($1::text[])", [[S, `user:${S}`]]), 0, "an older release's raw copy is refused");
+            } finally {
+                await db.exec('RESET TIME ZONE');
+                if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+            }
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
