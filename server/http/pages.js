@@ -218,6 +218,14 @@ function createPageRoutes(ctx) {
         }
         res.status(status).set('Cache-Control', cacheControl).type('html').send(html);
     }
+    // A request whose page a person is shown: a GET, not a HEAD (headers only) and not a speculative fetch, which a
+    // browser sends as Sec-Purpose: prefetch / prefetch;prerender (Chrome's older Purpose, Firefox's X-Moz).
+    function isShownView(req) {
+        if (req.method !== 'GET') return false;
+        const purpose = [req.get('sec-purpose'), req.get('purpose'), req.get('x-purpose'), req.get('x-moz')]
+            .filter(Boolean).join(' ').toLowerCase();
+        return !/\b(prefetch|prerender|preview)\b/.test(purpose);
+    }
     function notFound(req, res) {
         return send(req, res, views.notFound(), 404, res.get('Cache-Control') || CACHE);
     }
@@ -341,7 +349,23 @@ function createPageRoutes(ctx) {
         // people the report is shared with — and Cloudflare on our zones does not honour Vary or Authorization, so a
         // public header there could hand the owner's page to the next visitor. Signed in is always private, no-store.
         const cacheControl = audience === 'public' && !viewer ? CACHE : 'private, no-store';
-        return send(req, res, views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members }), 200, cacheControl);
+        const html = views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members });
+        // The owner opened it (here, or through the Dock's link): its one unread mark clears, once the page is
+        // rendered and only for a real view. A HEAD or a browser's prefetch/prerender shows nothing, so it leaves the
+        // mark for the visit that does. A failure never costs the page.
+        if (isOwner && isShownView(req)) await sessionReports.markRead(rep.id, rep.owner).catch(() => false);
+        return send(req, res, html, 200, cacheControl);
+    });
+
+    // The same report by the session it is about (DESK-04): /s/<source>/<task id>, the id the Dock's row already has,
+    // so a finished Codes task links to /s/codes/<its id>. The share row decides exactly as above, and anyone it does
+    // not let in gets the same 404 a missing report gets, so the link never says whether a session has a report.
+    r.get('/s/:source/:ref', async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const rep = sessionReports ? await sessionReports.getByTask(String(req.params.source || ''), String(req.params.ref || '')) : null;
+        if (!rep) return notFound(req, res);
+        if (!(await sharing.canView(sharing.viewerOf(req.user), rep))) return notFound(req, res);
+        return res.redirect(302, '/s/' + encodeURIComponent(rep.id));
     });
 
     r.get('/rundown/t/:slug', async (req, res) => {
