@@ -8,11 +8,7 @@
 
 const round1 = (x) => Math.round(x * 10) / 10;
 // Missing or withheld values are never coerced to 0: only an actual finite number is a count, while true 0 stays 0.
-const finiteCount = (v) => {
-    if (v == null || v === '' || typeof v === 'boolean') return null;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : null;
-};
+const finiteCount = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
 /** part / whole as a percentage (one decimal), or null when either is unknown or the whole is zero. */
 function pctOf(part, whole) {

@@ -28,7 +28,7 @@ const TOTALS = { views: 500, impressions: 1000, previews: 80, opens: 20, plays: 
 const PREV = { views: 400, impressions: 900, previews: 60, opens: 10, plays: 200, bot_views: 20, watched: 50, people: 40, engaged: 20, completed: 5, watch_seconds: 3600, avg_watch_seconds: 72 };
 const DAILY = [{ day: '2026-12-13', views: 200, watched: 40, bot_views: 9 }, { day: '2026-12-14', views: 300, watched: 60, bot_views: 16 }];
 
-function fakeViews({ down = false } = {}) {
+function fakeViews({ down = false, mutate = null } = {}) {
     const asked = [];
     const window = { from: '2026-12-08', to: '2026-12-14' };
     return {
@@ -36,16 +36,18 @@ function fakeViews({ down = false } = {}) {
         async aggregate(q, opts) {
             asked.push({ ...q, real: !!(opts && opts.real) });
             if (down) return null;
-            if (q.offset_days) return { ...window, from: '2026-12-01', to: '2026-12-07', rows: [{ id: 'x', creator: CREATOR }], totals: PREV };
-            if (q.scope === 'site') return {
+            let out = null;
+            if (q.offset_days) out = { ...window, from: '2026-12-01', to: '2026-12-07', rows: [{ id: 'x', creator: CREATOR }], totals: PREV };
+            else if (q.scope === 'site') out = {
                 ...window, totals: TOTALS, daily: DAILY,
                 rows: [{ id: 'live', site: 'openvibe.live', views: 300, people: 50, watched: 60 }, { id: 'video', site: 'openvibe.video', views: 200, people: 30, watched: 40 }],
             };
-            if (q.scope === 'creator') return {
+            else if (q.scope === 'creator') out = {
                 ...window, totals: TOTALS,
                 rows: [{ id: CREATOR, creator: CREATOR, views: 320, people: 60, watched: 80 }, { id: OTHER, creator: OTHER, views: 180, people: 20, watched: 20 }],
             };
-            return null;
+            if (!out) return null;
+            return mutate ? (mutate(out, q) || out) : out;
         },
         async retention() { return null; },
         async top() { return null; }, async creator() { return null; }, async site() { return null; }, async counts() { return {}; },
@@ -108,6 +110,74 @@ function fakeViews({ down = false } = {}) {
             const latest = viewsData.asked.slice(before);
             assert.ok(latest.some((q) => q.scope === 'site' && q.days === 30 && q.real), 'owner role is allowed and the invalid days uses 30');
             assert.ok(r.text.includes('/api/v1/views/admin?days=30'));
+        });
+
+        await check('null-zero-invalid-aggregates: unknown stays unknown, true zero stays 0%, invalid aggregates 503 page and API', async () => {
+            const nullApp = await boot({
+                sso, now,
+                viewsData: fakeViews({ mutate: (out, q) => {
+                    if (q.scope === 'site' && !q.offset_days) {
+                        out.totals = { ...TOTALS, watched: null };
+                        out.rows = [{ id: 'live', site: 'openvibe.live', views: 0, people: 0, watched: 0 }];
+                        out.daily = [{ day: '2026-12-14', views: 0, watched: 0, bot_views: 0 }];
+                    } else if (q.scope === 'site') {
+                        out.totals = { ...PREV, watched: null };
+                    } else if (q.scope === 'creator') {
+                        out.totals = { ...TOTALS, watched: null };
+                        out.rows = [{ id: CREATOR, creator: CREATOR, views: 0, people: 0, watched: 0 }];
+                    }
+                } }),
+            });
+            try {
+                const page = await nullApp.get('/views/admin?days=7', as(admin));
+                assert.strictEqual(page.status, 200);
+                assert.ok(page.text.includes('<span class="rp-tile-l">Watched</span><b class="rp-tile-v">—</b>'), 'a null watched count renders unknown, not 0%');
+                assert.ok(page.text.includes('<li><b>Watched</b> —</li>'), 'the null funnel stage stays unknown with no fabricated rate or change');
+                assert.ok(!page.text.includes('Public views vs real watchers'), 'the inflation ratio is omitted when watched is unknown');
+                assert.ok(page.text.includes('0% · 0 public views · 0 people · 0 watched'), 'a true zero row keeps its 0% share and zero counts');
+                assert.ok(!/NaN|undefined/.test(page.text), 'no NaN or undefined numbers leak into the page');
+
+                const api = await nullApp.get('/api/v1/views/admin?days=7', as(admin));
+                assert.strictEqual(api.status, 200);
+                const body = api.json();
+                assert.strictEqual(body.totals.watched, null, 'the API keeps a null total null');
+                const watched = body.funnel.find((step) => step.stage === 'watched');
+                assert.strictEqual(watched.value, null);
+                assert.strictEqual(watched.rate_pct, null, 'a null funnel value has a null rate');
+                assert.strictEqual(watched.change_pct, null, 'a null funnel value has a null change');
+                assert.strictEqual(body.by_site[0].share_pct, 0, 'a true zero row has a 0% share');
+            } finally { await nullApp.close(); }
+
+            const badCases = [
+                ['negative total', (out) => { out.totals = { ...out.totals, views: -1 }; }],
+                ['string total', (out) => { out.totals = { ...out.totals, views: '500' }; }],
+                ['negative row count', (out) => { out.rows = [{ id: 'bad', site: 'bad', views: -1 }]; }],
+                ['string row count', (out) => { out.rows = [{ id: 'bad', site: 'bad', views: '500' }]; }],
+            ];
+            for (const [label, corrupt] of badCases) {
+                const badApp = await boot({
+                    sso, now,
+                    viewsData: fakeViews({ mutate: (out, q) => { if (q.scope === 'site' && !q.offset_days) corrupt(out); } }),
+                });
+                try {
+                    const page = await badApp.get('/views/admin?days=7', as(admin));
+                    assert.strictEqual(page.status, 503, `${label} page is 503`);
+                    assert.ok(page.text.includes('did not answer just now'), `${label} page says unavailable`);
+                    assert.ok(!page.text.includes('rp-tile-v') && !page.text.includes('Public views vs real watchers'), `${label} page shows no numbers`);
+                    const api = await badApp.get('/api/v1/views/admin?days=7', as(admin));
+                    assert.strictEqual(api.status, 503, `${label} API is 503`);
+                    const problem = api.json();
+                    assert.strictEqual(problem.code, 'report.views_unavailable', `${label} API problem code`);
+                    assert.strictEqual(problem.totals, undefined, `${label} API carries no totals`);
+                } finally { await badApp.close(); }
+            }
+
+            const { pctOf } = require('../server/views-numbers');
+            assert.strictEqual(pctOf(null, 500), null);
+            assert.strictEqual(pctOf(0, 500), 0);
+            assert.strictEqual(pctOf([], 500), null, 'arrays are not coerced to zero');
+            assert.strictEqual(pctOf(-1, 500), null, 'negative parts are not percentages');
+            assert.strictEqual(pctOf(500, null), null);
         });
 
         await check('Media down: 503 with a plain message and no invented numbers', async () => {
