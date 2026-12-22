@@ -134,27 +134,51 @@ function delivery(event) {
             assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
         });
 
-        await check('raw copies of AI calls kept before 12-22 expire with the records', async () => {
-            const legacy = (id, at) => db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES (?, 'ai', 'ai.call.recorded', ?, ?::jsonb)")
-                .run(id, at, JSON.stringify({ subject: SUBJECT, run_id: id }));
-            await legacy('evt_LEGACY_OLD', '2026-07-01T10:00:00.000Z');
-            await legacy('evt_LEGACY_NEW', '2026-10-30T10:00:00.000Z');
-            const out = await createAiUsageJobs({ config: t.config, store: t.ctx.store, now: () => NOW }).runOnce();
-            assert.strictEqual(out.events_pruned, 1, JSON.stringify(out));
-            const left = await db.prepare("SELECT event_id FROM report_events WHERE topic = 'ai.call.recorded'").all();
-            assert.deepStrictEqual(left.map((r) => r.event_id), ['evt_LEGACY_NEW'], 'the copy inside the 90 days stays until its record goes');
+        await check('one cutoff: a call and its raw copy expire together, even when their timestamps straddle midnight UTC', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const store = t.ctx.store;
+            const floor = aiUsage.rawFloor(NOW);
+            assert.strictEqual(floor, '2026-08-02', 'the retention keeps 90 days back from the clock');
+            // Synthetic timestamps a second either side of the cutoff's midnight: the call's own time (payload.at)
+            // decides its record's day, the envelope's occurred_at was what dated the copy.
+            const pairs = [
+                { run: 'run_straddle_old', at: '2026-08-01T23:59:30.000Z', occurred: '2026-08-02T00:00:30.000Z' },
+                { run: 'run_straddle_new', at: '2026-08-02T00:00:30.000Z', occurred: '2026-08-01T23:59:30.000Z' },
+            ];
+            for (const p of pairs) {
+                await store.tx((tx) => aiUsage.recordUsage(tx, { subject: SUBJECT, system: 'ai', run_id: p.run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 1, output: 1, at: p.at }, { occurredAt: p.occurred }));
+                await db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES (?, 'ai', 'ai.call.recorded', ?, ?::jsonb)")
+                    .run(`evt_${p.run}`, p.occurred, JSON.stringify({ subject: SUBJECT, system: 'ai', run_id: p.run, at: p.at }));
+            }
+            // A copy whose record is already gone (or never matched one) never outlives it.
+            await db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ('evt_orphan_copy', 'ai', 'ai.call.recorded', '2026-10-30T10:00:00Z', ?::jsonb)")
+                .run(JSON.stringify({ subject: SUBJECT, system: 'ai', run_id: 'run_without_record' }));
+
+            // Before any prune: the expired record is already out of the export.
+            const before = await aiUsage.exportFor(store, SUBJECT, { now: NOW });
+            const runs = (list) => list.map((r) => r.run_id).sort();
+            assert.ok(!runs(before.records).includes('run_straddle_old'), 'an expired raw record is not exported before the prune removes it');
+            assert.ok(runs(before.records).includes('run_straddle_new'), 'a record on the cutoff day is exported');
+
+            const out = await createAiUsageJobs({ config: t.config, store, now: () => NOW }).runOnce();
+            assert.strictEqual(out.raw_pruned, 1, JSON.stringify(out));
+            assert.strictEqual(out.events_pruned, 2, JSON.stringify(out));
+            const records = await db.prepare("SELECT run_id FROM report_ai_usage WHERE run_id LIKE 'run_straddle_%' ORDER BY run_id").all();
+            const copies = await db.prepare("SELECT payload->>'run_id' AS run_id FROM report_events WHERE topic = 'ai.call.recorded' ORDER BY 1").all();
+            assert.deepStrictEqual(records.map((r) => r.run_id), ['run_straddle_new'], 'the record before the cutoff went, the one on it stayed');
+            assert.deepStrictEqual(copies.map((r) => r.run_id), ['run_straddle_new'], 'each copy went or stayed with its own record');
         });
 
         await check('ADR-033: the records and the roll-ups leave with the account', async () => {
             const aiUsage = require('../server/analytics/ai-usage');
             const store = t.ctx.store;
-            const exported = await aiUsage.exportFor(store, SUBJECT);
-            assert.strictEqual(exported.records.length, 1, 'the record is exported');
-            assert.strictEqual(exported.days.length, 1, 'the roll-up is exported');
+            const exported = await aiUsage.exportFor(store, SUBJECT, { now: NOW });
+            assert.strictEqual(exported.records.length, 2, 'the records inside the retention are exported');
+            assert.strictEqual(exported.days.length, 3, 'the roll-ups are exported (the day kept for good too)');
             assert.ok(!JSON.stringify(exported).includes('anthropic ...a1b2') === false, 'the export keeps what the record says');
             const erased = await aiUsage.eraseFor(store, SUBJECT);
-            assert.strictEqual(erased.records, 1, 'the record is erased');
-            assert.strictEqual(erased.days, 1, 'the roll-up is erased');
+            assert.strictEqual(erased.records, 2, 'the records are erased');
+            assert.strictEqual(erased.days, 3, 'the roll-ups are erased');
             assert.strictEqual(erased.events, 1, 'the raw copy is erased');
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 0);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 0);

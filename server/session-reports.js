@@ -201,7 +201,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         clean.visibility = shares.visibilityFor(audience);
         const id = 'rps_' + contracts.ids.ulid();
         try {
-            await db.prepare(`INSERT INTO report_sessions
+            const inserted = await db.prepare(`INSERT INTO report_sessions
                 (id, owner, source, task_ref, task_title, task_url, started_at, ended_at, worked_seconds, outcome,
                  stopped_because, summary, timeline, outputs, proof, cost_usd, models, highlights, stream, visibility,
                  created_at, updated_at)
@@ -211,6 +211,8 @@ function createSessionReports({ store, config, log = console, sharing = null, on
                     clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs), JSON.stringify(clean.proof),
                     clean.cost_usd, JSON.stringify(clean.models), JSON.stringify(clean.highlights),
                     clean.stream ? JSON.stringify(clean.stream) : null, clean.visibility);
+            // The owner's account was erased (migrations/0021): the late report is not kept and gets no share row.
+            if (!Number(inserted && inserted.changes)) return { id: null, url: null, created: false, erased: true };
             // The sharing row is the access authority from now on; the column above is what an older release reads.
             // A failure here never loses the report: it is written, and the backfill registers it on the next pass.
             await shares.register(id, clean.owner, clean.visibility);

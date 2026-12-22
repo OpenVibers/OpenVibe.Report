@@ -105,7 +105,9 @@ async function createApp(opts = {}) {
     if (exchangeConfig) Object.defineProperty(config.aiExchange, 'enabled', { enumerable: true, configurable: true, get: () => exchangeConfig.get('enabled') });
     const analytics = opts.analytics || createAnalytics({ config, store, network, billing, now, log, aiExchange: () => Boolean(config.aiExchange && config.aiExchange.enabled) });
     // The AI ledger (plan L40/L41): the records of every AI call on the network and their roll-ups.
-    const aiUsage = opts.aiUsage || createAiUsage({ store, now, log });
+    // One retention cutoff for the prune, the export and a person's own rows (REPORT_AI_USAGE_RETENTION_DAYS).
+    const aiRetentionDays = (config.jobs && config.jobs.aiUsageRetentionDays) || undefined;
+    const aiUsage = opts.aiUsage || createAiUsage({ store, now, retentionDays: aiRetentionDays, log });
     // AI Exchange analytics (G-P9, flag off): Billing's settlements, aggregated. No database, no ledger.
     const aiExchange = opts.aiExchange !== undefined ? opts.aiExchange : (store ? createAiExchange({ store, now, log }) : null);
     const shadow = opts.shadow || (store ? createShadow({ store, network, now, log }) : null);
@@ -338,7 +340,7 @@ async function createApp(opts = {}) {
     // ── Account export and deletion (ADR-033; plan 7.10): OpenVibe.Events delivers network.account.export_requested and
     // network.account.deleted here (loopback only, its own path; the raw body is read by the consumer itself). ──
     if (store && (opts.accountData !== null)) {
-        const accountData = opts.accountData || require('./identity/account-data').create({ db: store.db, log });
+        const accountData = opts.accountData || require('./identity/account-data').create({ db: store.db, log, now, retentionDays: aiRetentionDays });
         const { createNetworkSender } = require('openvibe-sdk/account-data');
         const accountSend = opts.accountSend || (config.oauth && config.oauth.clientSecret
             ? createNetworkSender({ networkInternalUrl: config.networkInternalUrl, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, fetch: fetchImpl })

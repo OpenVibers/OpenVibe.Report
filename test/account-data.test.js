@@ -4,6 +4,10 @@
  * their AI meter rows and their private stats snapshot) and of a deletion, through /internal/account-events with a
  * stand-in Network. A deletion erases the person's rows, and any raw AI call copy naming them, and leaves other
  * people's alone; a bad signature is refused; every table with a person column is covered or exempted with a reason.
+ * One cutoff: a raw AI record past the retention is not exported even before the prune runs. A confirmed erasure
+ * stays erased: the account's aliases and its user: form go too, and a late AI call, the roll-up after it, a late
+ * snapshot, consent row, default or session report never brings the person back. Timestamps are relative to the
+ * clock, so the retention holds whenever the test runs.
  *   node test/account-data.test.js
  */
 const assert = require('assert');
@@ -12,17 +16,28 @@ const { ids } = require('openvibe-contracts');
 const { boot, check, done } = require('./helpers/boot');
 const { createNetworkSender, uncovered } = require('openvibe-sdk/account-data');
 const { TABLES, EXEMPT } = require('../server/identity/account-data');
-const { recordUsage } = require('../server/analytics/ai-usage');
+const aiUsage = require('../server/analytics/ai-usage');
+const { recordEvent } = require('../server/analytics/ingest');
+const { lockingDb } = require('../server/identity/account-data');
+const { ERASE_LOCK } = require('../server/identity/erased');
+
+const { recordUsage } = aiUsage;
 const { signDeliveryHeaders } = require('openvibe-sdk/events');
 
 const A = ids.newId('user');
 const B = ids.newId('user');
+const A2 = ids.newId('user');   // an account merged into A: Network names it among the deletion's aliases
+const DAY_MS = 86400000;
+const iso = (daysAgo) => new Date(Date.now() - daysAgo * DAY_MS).toISOString();
+const RECENT = iso(2);
+const RECENT_DAY = RECENT.slice(0, 10);
+const EXPIRED = iso(aiUsage.RAW_RETENTION_DAYS + 30);
 const EXP = `exp_${ids.ulid()}`;
 const DEL = `del_${ids.ulid()}`;
 const SECRET = `fixture_${'account'.repeat(6)}`;
 const WRONG = `fixture_${'mismatch'.repeat(6)}`;
 const exportEvent = { event_id: `evt_${ids.ulid()}`, event_type: 'network.account.export_requested', source: 'network', payload: { export_id: EXP, subject: A } };
-const deleteEvent = { event_id: `evt_${ids.ulid()}`, event_type: 'network.account.deleted', source: 'network', payload: { deletion_id: DEL, subject: A, aliases: [] } };
+const deleteEvent = { event_id: `evt_${ids.ulid()}`, event_type: 'network.account.deleted', source: 'network', payload: { deletion_id: DEL, subject: A, aliases: [A2] } };
 const bodyOf = (ev) => JSON.stringify({ event: ev, seq: 1 });
 const report = (owner, title) => ({
     owner, source: 'codes', task: { title, ref: `tsk_${ids.ulid()}` }, started_at: '2026-11-06T18:00:00.000Z', ended_at: '2026-11-06T18:42:00.000Z',
@@ -54,12 +69,15 @@ async function startNetworkStub() {
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(A, 'alice_vis', 'Alice');
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(B, 'bob_vis', 'Bob');
         const db = t.ctx.store.db;
-        for (const [who, run] of [[A, 'run_alice_call'], [B, 'run_bob_call']]) {
-            await t.ctx.store.tx((tx) => recordUsage(tx, { subject: who, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 10, output: 5, at: '2026-12-20T10:00:00.000Z' }));
-            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, paid_by, calls) VALUES ('2026-12-20', ?, '', 'ai', '', 'anthropic', 'claude-sonnet-4-5', 'own_key', 1)").run(who);
-            await db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES (?, 'ai', 'ai.call.recorded', '2026-12-20T10:00:00Z', ?::jsonb)").run(`evt_${run}`, JSON.stringify({ subject: who, run_id: run }));
+        const usage = (who, run, at = RECENT) => t.ctx.store.tx((tx) => recordUsage(tx, { subject: who, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 10, output: 5, at }));
+        for (const [who, run] of [[A, 'run_alice_call'], [B, 'run_bob_call'], [A2, 'run_alias_call'], [`user:${A}`, 'run_alice_prefixed']]) {
+            await usage(who, run);
+            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, paid_by, calls) VALUES (?::date, ?, '', 'ai', '', 'anthropic', 'claude-sonnet-4-5', 'own_key', 1)").run(RECENT_DAY, who);
+            await db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES (?, 'ai', 'ai.call.recorded', ?, ?::jsonb)").run(`evt_${run}`, RECENT, JSON.stringify({ subject: who, system: 'ai', run_id: run }));
             await db.prepare("INSERT INTO report_me_stats (subject, username, display_name, published, snapshot) VALUES (?, ?, ?, '{}'::jsonb, ?::jsonb)").run(who, `${run}_name`, 'Someone', JSON.stringify({ note: `${run}_snapshot` }));
         }
+        // A's call from past the retention, which the prune has not reached yet.
+        await usage(A, 'run_alice_expired', EXPIRED);
         const send = (ev, secret = SECRET) => t.get('/internal/account-events', { method: 'POST', body: bodyOf(ev), headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(bodyOf(ev), secret) } });
 
         await check('a bad signature is refused', async () => {
@@ -79,6 +97,10 @@ async function startNetworkStub() {
             for (const file of ['ai_usage.json', 'ai_usage_days.json', 'my_stats.json']) assert.ok(text.includes(file), `${file} is in the export`);
             assert.ok(text.includes('run_alice_call') && text.includes('run_alice_call_snapshot'), "A's AI calls and own stats are exported");
             assert.ok(!text.includes('run_bob_call'), "B's are not");
+            const aiFile = part.body.files.find((f) => f.name === 'ai_usage.json');
+            assert.deepStrictEqual(aiFile.content.map((r) => r.run_id).sort(), ['run_alice_call', 'run_alice_prefixed'],
+                'only the raw AI records inside the retention are exported: the expired one is out before the prune runs');
+            assert.ok(!text.includes('run_alice_expired'), 'the expired raw record is nowhere in the export');
         });
 
         await check("a deletion erases A's reports and keeps B's", async () => {
@@ -90,11 +112,52 @@ async function startNetworkStub() {
             assert.deepStrictEqual(consent.map((r) => r.subject), [B], "A's consent row is erased and B's remains");
             for (const table of ['report_ai_usage', 'report_ai_usage_days', 'report_me_stats']) {
                 const rows = await db.prepare(`SELECT subject FROM ${table}`).all();
-                assert.deepStrictEqual(rows.map((r) => r.subject), [B], `${table}: A's rows are erased and B's remain`);
+                assert.deepStrictEqual(rows.map((r) => r.subject), [B], `${table}: A's rows, its alias's and its user: form's are erased and B's remain`);
             }
             const raw = await db.prepare("SELECT payload->>'subject' AS subject FROM report_events WHERE topic = 'ai.call.recorded'").all();
-            assert.deepStrictEqual(raw.map((r) => r.subject), [B], "A's raw AI call copy is erased and B's remains");
+            assert.deepStrictEqual(raw.map((r) => r.subject), [B], "A's raw AI call copies (every form, the alias's too) are erased and B's remains");
             assert.ok(stub.calls.some((c) => c.url === `/internal/account-deletions/${DEL}/confirmations`), 'the deletion is confirmed to Network');
+        });
+
+        await check('a confirmed erasure stays erased: late AI calls, the roll-up and late writes never bring A back', async () => {
+            const late = (subject, n) => recordEvent(t.ctx.store, {
+                event_id: `evt_late_${n}`, event_type: 'ai.call.recorded', source: 'ai', occurred_at: RECENT,
+                payload: { subject, system: 'ai', run_id: `run_late_${n}`, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 3, output: 1, at: RECENT },
+            });
+            const outcomes = [];
+            for (const [n, who] of [A, A2, `user:${A}`, `user:${A2}`].entries()) outcomes.push((await late(who, n)).outcome);
+            assert.deepStrictEqual(outcomes, ['usage:erased', 'usage:erased', 'usage:erased', 'usage:erased'], 'a late call of A, its alias or either form is refused');
+            assert.strictEqual((await late(B, 9)).outcome, 'usage:recorded', "B's late call is recorded as ever");
+            await aiUsage.rollup(t.ctx.store, { days: 14 });
+            for (const table of ['report_ai_usage', 'report_ai_usage_days']) {
+                const rows = await db.prepare(`SELECT DISTINCT subject FROM ${table} ORDER BY subject`).all();
+                assert.deepStrictEqual(rows.map((r) => r.subject), [B], `${table}: the roll-up after the late calls names B only`);
+            }
+            // Writes that were in flight when the deletion ran, or that another service sends after it.
+            await db.prepare("INSERT INTO report_me_stats (subject, username, display_name, published, snapshot) VALUES (?, 'late_name', 'Late', '{}'::jsonb, '{}'::jsonb) ON CONFLICT (subject) DO NOTHING").run(A);
+            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, paid_by, calls) VALUES (?::date, ?, '', 'ai', '', 'x', 'y', 'own_key', 1)").run(RECENT_DAY, `user:${A2}`);
+            await db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(A2, 'alias_vis', 'Alias');
+            await db.prepare("INSERT INTO report_session_defaults (owner_subject, audience, updated_at) VALUES (?, 'public', now())").run(A);
+            const out = await t.ctx.sessionReports.write(report(A, 'A late report'));
+            assert.strictEqual(out.erased, true, JSON.stringify(out));
+            for (const [table, column] of [['report_me_stats', 'subject'], ['report_ai_usage_days', 'subject'], ['report_view_visibility', 'subject'], ['report_session_defaults', 'owner_subject'], ['report_sessions', 'owner']]) {
+                const rows = await db.prepare(`SELECT ${column} AS who FROM ${table}`).all();
+                assert.ok(rows.every((r) => ![A, A2, `user:${A}`, `user:${A2}`].includes(r.who)), `${table} names nobody erased`);
+            }
+            assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM shares WHERE owner_subject->>'id' = $1", [A]), 0, 'a late report gets no share row');
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_erased_subjects'), 2, 'the account and its alias, hashed');
+            const stored = JSON.stringify(await db.prepare('SELECT * FROM report_erased_subjects').all());
+            assert.ok(!stored.includes(A) && !stored.includes(A2), 'the tombstone keeps no id');
+        });
+
+        await check('every table of the account map refuses an erased subject, and the deletion holds the erase lock first', async () => {
+            const guarded = await db.prepare("SELECT c.relname AS name FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.tgname = 'report_refuse_erased' AND NOT g.tgisinternal").all();
+            const names = new Set(guarded.map((r) => r.name));
+            for (const entry of TABLES) assert.ok(names.has(entry.table), `${entry.table} has the report_refuse_erased trigger`);
+            const seen = [];
+            const fake = { tx: (fn) => fn({ exec: async (sql, params) => { seen.push([sql, params]); return 0; } }) };
+            await lockingDb(fake).tx(async (tx) => { await tx.exec('DELETE FROM report_me_stats WHERE false'); });
+            assert.ok(/pg_advisory_xact_lock\(/.test(seen[0][0]) && seen[0][1][0] === ERASE_LOCK, 'the erase lock is the first statement');
         });
 
         await check('every table with a person column is erased or exempted with a reason', async () => {

@@ -11,17 +11,32 @@
  * the person. A deletion removes those copies too, so the export, the 90-day expiry and the erase all answer for the
  * same collected calls. EXEMPT names every other table with a person-shaped column and why it is not a person's row;
  * test/account-data.test.js fails when a new one is neither covered nor exempted.
+ *
+ * One cutoff: the raw AI records are exported only from the retention's first day (ai-usage rawFloor, the day the
+ * prune keeps), so a record past the retention is never exported even when the prune has not run yet.
+ *
+ * A confirmed erasure stays erased (server/identity/erased.js): the deletion records the account and its aliases in
+ * report_erased_subjects (hashed), and every table below refuses a later row naming them, so an AI call delivered
+ * late, the roll-up, an in-flight snapshot or a late session report cannot bring the person back. Each table is
+ * erased in both forms a subject may be stored in (usr_… and user:usr_…). The deletion's transaction holds the erase
+ * lock from its first statement, so a write racing it either lands first and is erased, or waits and is refused.
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
+const aiUsage = require('../analytics/ai-usage');
+const { ERASE_LOCK, subjectForms, markErased } = require('./erased');
 
 const SERVICE = 'report';
+const ROW_LIMIT = 5000;
+/** The raw AI records' export file: written by extraExport below, with the retention's cutoff. */
+const AI_USAGE_FILE = 'ai_usage.json';
+// Every table here carries the report_refuse_erased trigger (migrations/0021); the account-data test checks it.
 const TABLES = [
-    { table: 'report_sessions', subject: 'owner', value: (usr) => usr, file: 'session_reports.json', erase: 'delete' },
-    { table: 'report_session_defaults', subject: 'owner_subject', value: (usr) => usr, file: 'session_report_defaults.json', erase: 'delete' },
-    { table: 'report_view_visibility', subject: 'subject', value: (usr) => usr, file: 'view_visibility.json', erase: 'delete' },
-    { table: 'report_ai_usage', subject: 'subject', value: (usr) => usr, file: 'ai_usage.json', order: 'at', erase: 'delete' },
-    { table: 'report_ai_usage_days', subject: 'subject', value: (usr) => usr, file: 'ai_usage_days.json', order: 'day', erase: 'delete' },
-    { table: 'report_me_stats', subject: 'subject', value: (usr) => usr, file: 'my_stats.json', order: 'updated_at', erase: 'delete' },
+    { table: 'report_sessions', subject: 'owner', value: subjectForms, file: 'session_reports.json', erase: 'delete' },
+    { table: 'report_session_defaults', subject: 'owner_subject', value: subjectForms, file: 'session_report_defaults.json', erase: 'delete' },
+    { table: 'report_view_visibility', subject: 'subject', value: subjectForms, file: 'view_visibility.json', erase: 'delete' },
+    { table: 'report_ai_usage', subject: 'subject', value: subjectForms, file: null, erase: 'delete' },
+    { table: 'report_ai_usage_days', subject: 'subject', value: subjectForms, file: 'ai_usage_days.json', order: 'day', erase: 'delete' },
+    { table: 'report_me_stats', subject: 'subject', value: subjectForms, file: 'my_stats.json', order: 'updated_at', erase: 'delete' },
 ];
 
 const EXEMPT = Object.freeze({
@@ -32,17 +47,43 @@ const EXEMPT = Object.freeze({
     share_access_requests: 'erased by extraErase below with the shares that name the person',
 });
 
-function create({ db, log = console } = {}) {
+/** The db handle the deletion runs on: its transaction takes the erase lock before anything else. */
+function lockingDb(db) {
+    const wrapped = Object.create(db);
+    wrapped.tx = (fn, opts) => db.tx(async (t) => {
+        await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
+        return fn(t);
+    }, opts);
+    return wrapped;
+}
+
+/** The person's raw AI records inside the retention, newest first, cut at the export's row limit. */
+async function exportAiUsage(db, subject, { now, retentionDays }) {
+    const floor = aiUsage.rawFloor(now(), retentionDays);
+    const rows = await db.many(`SELECT * FROM report_ai_usage WHERE subject = ANY($1::text[]) AND day >= $2::date ORDER BY at DESC LIMIT ${ROW_LIMIT + 1}`,
+        [subjectForms(subject), floor]);
+    if (!rows.length) return [];
+    const files = [{ name: AI_USAGE_FILE, content: rows.slice(0, ROW_LIMIT) }];
+    if (rows.length > ROW_LIMIT) files.push({ name: 'ai_usage_truncated.json', content: { file: AI_USAGE_FILE, rows: ROW_LIMIT, note: `Only the newest ${ROW_LIMIT} AI call records are in ${AI_USAGE_FILE}; the day totals in ai_usage_days.json cover every call.` } });
+    return files;
+}
+
+function create({ db, log = console, now = () => Date.now(), retentionDays = aiUsage.RAW_RETENTION_DAYS } = {}) {
     return createAccountData({
-        db,
+        db: lockingDb(db),
         service: SERVICE,
         tables: TABLES,
+        rowLimit: ROW_LIMIT,
+        extraExport: (q, subject) => exportAiUsage(q, subject, { now, retentionDays }),
         // A share row names its owner and members by canonical subject: the person's own reports' shares go, and so
         // does every place they are named on someone else's. Children first: members, transfers and requests.
-        extraErase: async (t, subjects) => {
+        extraErase: async (t, subjects, counts) => {
+            // The tombstones first: every later write naming the account or an alias is refused from here on.
+            await markErased(t, subjects);
             for (const subject of subjects) {
                 const id = String(subject).replace(/^user:/, '');
-                await t.exec(`DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = $1`, [id]);
+                const copies = await t.exec(`DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY($1::text[])`, [subjectForms(id)]);
+                if (counts && typeof counts.add === 'function') counts.add(counts.erased, 'report_events', Number(copies) || 0);
                 await t.exec(`DELETE FROM share_members WHERE service='${SERVICE}' AND subject->>'id' = $1`, [id]);
                 await t.exec(`DELETE FROM share_transfers WHERE service='${SERVICE}' AND (from_subject->>'id' = $1 OR to_subject->>'id' = $1)`, [id]);
                 await t.exec(`DELETE FROM share_access_requests WHERE service='${SERVICE}' AND subject->>'id' = $1`, [id]);
@@ -60,4 +101,4 @@ function create({ db, log = console } = {}) {
     });
 }
 
-module.exports = { create, TABLES, EXEMPT, TOPICS, SERVICE };
+module.exports = { create, TABLES, EXEMPT, TOPICS, SERVICE, lockingDb };
