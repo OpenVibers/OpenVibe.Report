@@ -6,10 +6,10 @@
 //   node test/views-day-calendar.test.js
 process.env.TZ = 'America/Los_Angeles';
 const assert = require('assert');
-const { publicViewsSection } = require('../server/views/creator-views');
+const { publicViewsSection, viewsPage, viewsItemPage } = require('../server/views/creator-views');
 
 const chart = (html) => html.match(/<figure class="rp-vw-days">[\s\S]*?<\/figure>/)?.[0] || '';
-const xOf = (fig, day) => Number(fig.match(new RegExp(`<g data-date="${day}">[\\s\\S]*?<rect class="rp-vw-d-all"[^>]* x="([\\d.]+)%"`))?.[1]);
+const xOf = (fig, day) => Number(fig.match(new RegExp(`<g data-date="${day}">[\\s\\S]*?<rect class="rp-vw-d-all[^"]*"[^>]* x="([\\d.]+)%"`))?.[1]);
 const caption = (fig) => [...fig.match(/<figcaption>([\s\S]*?)<\/figcaption>/)[1].matchAll(/<span>([^<]*)<\/span>/g)].map((m) => m[1]);
 const render = (doc, chartNow) => chart(publicViewsSection({ totals: { views: 60, watched: 6 }, ...doc }, { chartNow, username: 'maker' }));
 
@@ -48,4 +48,79 @@ const undated = render({ from: '2026-12-15', to: '2026-12-21', by_day: [{ day: '
 assert.deepStrictEqual([caption(undated)[0], caption(undated).at(-1)], ['first', 'second']);
 assert.doesNotMatch(undated, /Blank:/);
 
-console.log('views day calendar: gaps kept on the UTC calendar, blank never zero, DST-proof, undated untouched');
+const undatedOne = render({ from: '2026-12-15', to: '2026-12-21', by_day: [{ day: 'first', views: 1 }] }, Date.parse('2026-12-22T00:00:00Z'));
+assert.strictEqual(undatedOne, '', 'one undated row has no calendar to sit on, so no chart');
+
+// The three pages that draw Day by day: /u (opted in), /views and /views/i.
+const TOTALS = { views: 60, watched: 6, people: 3, watch_seconds: 60 };
+const pages = {
+    '/u': (doc, chartNow) => publicViewsSection({ totals: TOTALS, ...doc }, { chartNow, username: 'maker' }),
+    '/views': (doc, chartNow) => viewsPage({ chartNow, user: { username: 'maker' }, doc: { totals: TOTALS, ...doc } }),
+    '/views/i': (doc, chartNow) => viewsItemPage({ chartNow, user: { subject_id: 'usr_1' }, doc: { totals: TOTALS, service: 'live', kind: 'clip', id: '12', creator: 'usr_1', ...doc } }),
+};
+const dayAt = (t) => new Date(t).toISOString().slice(0, 10);
+const DAY = 86400000;
+const slotsOf = (fig) => {
+    const [first, last] = [caption(fig)[0], caption(fig).at(-1)].map((d) => Date.parse(`${d}T00:00:00Z`));
+    return (last - first) / DAY + 1;
+};
+
+for (const [page, draw] of Object.entries(pages)) {
+    // (1) One reported day with views is drawn in its real 30-day window, the other 29 days blank.
+    const one = chart(draw({ from: '2026-11-22', to: '2026-12-21', by_day: [{ day: '2026-12-01', views: 60, watched: 6 }] }, Date.parse('2026-12-22T06:00:00Z')));
+    assert.ok(one, `${page}: one reported day still draws Day by day`);
+    assert.deepStrictEqual([caption(one)[0], caption(one).at(-1)], ['2026-11-22', '2026-12-21'], `${page}: one day on the whole window`);
+    assert.ok(Math.abs(xOf(one, '2026-12-01') - (9 + 0.1) * slot) < 0.01, `${page}: the one day sits on its own date`);
+    assert.match(one, /Blank: 29 days with no count from Media\./, `${page}: the other days are counted as gaps`);
+    assert.match(one, /aria-label="2026-12-01: 60 views, 6 watched\. Blank: 29 days/);
+
+    // Empty: Media reported no day at all, so the chart is absent, never 30 drawn zeros.
+    assert.strictEqual(chart(draw({ from: '2026-11-22', to: '2026-12-21', by_day: [] }, Date.parse('2026-12-22T06:00:00Z'))), '', `${page}: no reported day, no chart`);
+
+    // (2) Zero versus unknown: Dec 1 reported 0/0 gets a dotted baseline and its own title; Dec 2 reported neither
+    // count and is blank like a missing day; no zero ever grows a bar.
+    const zu = chart(draw({
+        from: '2026-11-29', to: '2026-12-05',
+        by_day: [{ day: '2026-12-01', views: 0, watched: 0 }, { day: '2026-12-02', views: null, watched: null }, { day: '2026-12-03', views: 5, watched: 0 }],
+    }, Date.parse('2026-12-06T06:00:00Z')));
+    const zero = zu.match(/<g data-date="2026-12-01">([\s\S]*?)<\/g>/)?.[1];
+    assert.ok(zero, `${page}: a reported zero day is drawn, unlike a missing one`);
+    assert.match(zero, /<title>2026-12-01: 0 views, 0 watched<\/title>/);
+    assert.strictEqual((zero.match(/<line class="rp-vw-d-zero"/g) || []).length, 2, `${page}: both zero counts get a baseline mark`);
+    assert.doesNotMatch(zero, /<rect/, `${page}: a zero never becomes a bar`);
+    assert.doesNotMatch(zu, /data-date="2026-12-02"/, `${page}: an unknown day is not drawn`);
+    assert.doesNotMatch(zu, /data-date="2026-11-30"/, `${page}: a missing day is not drawn`);
+    const mixed = zu.match(/<g data-date="2026-12-03">([\s\S]*?)<\/g>/)?.[1];
+    assert.match(mixed, /<rect class="rp-vw-d-all"/);
+    assert.match(mixed, /<line class="rp-vw-d-zero"/, `${page}: a zero watched beside real views is marked too`);
+    assert.match(zu, /<p class="rp-pace-note rp-vw-gaps">Blank: 5 days with no count from Media\. Dotted baseline: a count Media reported as 0\.<\/p>/,
+        `${page}: the unknown day is a gap (5 = 4 missing + 1 unknown), the zero day is not`);
+
+    // Window edges: days on from and to land in the first and last slot.
+    const edges = chart(draw({ from: '2026-12-15', to: '2026-12-21', by_day: [{ day: '2026-12-15', views: 1 }, { day: '2026-12-21', views: 2 }] }, Date.parse('2026-12-22T00:00:00Z')));
+    assert.ok(Math.abs(xOf(edges, '2026-12-15') - 0.1 * (100 / 7)) < 0.01 && Math.abs(xOf(edges, '2026-12-21') - 6.1 * (100 / 7)) < 0.01, `${page}: edges`);
+    assert.match(edges, /Blank: 5 days with no count/);
+
+    // A window that ends after now (Media's clock ahead): the day not yet begun is not called a gap.
+    const ahead = chart(draw({ from: '2026-12-16', to: '2026-12-22', by_day: [{ day: '2026-12-20', views: 1 }] }, Date.parse('2026-12-21T12:00:00Z')));
+    assert.strictEqual(slotsOf(ahead), 7);
+    assert.match(ahead, /Blank: 5 days with no count/, `${page}: the 22nd has not begun, so 5 blanks, not 6`);
+
+    for (const days of [7, 30, 90]) {
+        const today = Date.parse('2026-12-21T00:00:00Z');
+        const win = { from: dayAt(today - (days - 1) * DAY), to: dayAt(today) };
+        // The current UTC day alone, at pace: its dashed bar is the window's last slot.
+        const pace = chart(draw({ ...win, by_day: [{ day: '2026-12-21', views: 10, watched: 1 }] }, Date.parse('2026-12-21T12:00:00Z')));
+        assert.strictEqual(slotsOf(pace), days, `${page} ${days}d: the whole window`);
+        assert.match(pace, /<g data-date="2026-12-21"><title>2026-12-21: 10 views, 1 watched so far; on pace for 20 views, 2 watched<\/title><rect class="rp-vw-d-all rp-chart-pace"/);
+        assert.ok(Math.abs(xOf(pace, '2026-12-21') - (days - 1 + 0.1) * (100 / days)) < 0.01, `${page} ${days}d: today is the last slot`);
+        assert.match(pace, new RegExp(`Blank: ${days - 1} ${days - 1 === 1 ? 'day' : 'days'} with no count`));
+        assert.match(pace, /Dashed: current UTC day at its pace/);
+        // Early today (before its first quarter) with only yesterday reported: today is waiting, not a gap.
+        const early = chart(draw({ ...win, by_day: [{ day: '2026-12-20', views: 4, watched: 1 }] }, Date.parse('2026-12-21T03:00:00Z')));
+        assert.strictEqual(slotsOf(early), days);
+        assert.match(early, new RegExp(`Blank: ${days - 2} days with no count`), `${page} ${days}d: today waiting is not a gap`);
+    }
+}
+
+console.log('views day calendar: gaps kept on the UTC calendar, one day drawn in its window, zero marked apart from unknown, blank never zero, DST-proof, undated untouched');

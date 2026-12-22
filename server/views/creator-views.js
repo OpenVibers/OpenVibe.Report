@@ -171,7 +171,8 @@ function activeWatchers(doc, { scope = 'creator', admin = false } = {}) {
 
 // Media answers only the days that have a row (GROUP BY day), so a quiet or pruned day is missing, not zero. Lay the
 // reported days on the real UTC calendar of the window: a gap stays a blank slot, never closed up by even spacing and
-// never drawn as a counted zero. Undated or repeated days keep the old order (nothing to place them by).
+// never drawn as a counted zero. Undated or repeated days give null (nothing to place them by): the caller keeps their
+// order.
 const DAY_MS = 86400000;
 function calendar(rows, doc) {
     const at = (key) => chartPace.bucketStart(key, 'day');
@@ -179,7 +180,7 @@ function calendar(rows, doc) {
     const from = at(doc.from), to = at(doc.to);
     const times = own.concat(Number.isFinite(from) && Number.isFinite(to) && from <= to ? [from, to] : []);
     const first = Math.min(...times), span = (Math.max(...times) - first) / DAY_MS + 1;
-    if (own.some((t) => !Number.isFinite(t)) || new Set(own).size !== own.length || span > 400) return rows.map((row) => ({ day: row.day, row }));
+    if (own.some((t) => !Number.isFinite(t)) || new Set(own).size !== own.length || span > 400) return null;
     const byTime = new Map(rows.map((row, i) => [own[i], row]));
     return Array.from({ length: span }, (_, i) => {
         const t = first + i * DAY_MS;
@@ -187,12 +188,17 @@ function calendar(rows, doc) {
     });
 }
 
-// Both independently reported counts share one scale, including their current UTC pace.
+// Both independently reported counts share one scale, including their current UTC pace. One reported day is drawn in
+// its window like any other; a count Media reported as 0 gets a dotted mark on the baseline (never a bar, never a view),
+// while a day with no row, or a row with neither count, stays blank and is counted in the note.
 function daily(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
-    if (rows.length < 2) return '';
-    const slots = calendar(rows, doc);
-    const blank = slots.filter((s) => !s.row).length;
+    const slots = calendar(rows, doc) || (rows.length > 1 ? rows.map((row) => ({ day: row.day, row })) : null);
+    if (!rows.length || !slots) return '';
+    const unknown = (r) => num(r.views) == null && num(r.watched) == null;
+    // A slot not yet begun (or today before its first quarter) is not a gap: Media could not have counted it yet.
+    const blank = slots.filter((s) => (s.row ? unknown(s.row) : chartPace.visible(chartPace.bucket(s.day, { chartNow })))).length;
+    const zeros = rows.some((r) => chartPace.visible(r.b) && r.b.state !== 'pace' && (num(r.views) === 0 || num(r.watched) === 0));
     const plottedRows = rows.filter((r) => chartPace.visible(r.b));
     const H = 150;
     const max = Math.max(1, ...plottedRows.map((r) => Math.max(
@@ -210,7 +216,8 @@ function daily(doc, chartNow) {
         const attrs = dashed ? ' stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
         const bar = (value, x, cls) => {
             const actual = num(value);
-            if (actual == null || actual < 0 || (!actual && !dashed)) return '';
+            if (actual == null || actual < 0) return '';
+            if (!actual && !dashed) return `<line class="rp-vw-d-zero" x1="${x.toFixed(2)}%" x2="${(x + w * 0.36).toFixed(2)}%" y1="${H - 1}" y2="${H - 1}" stroke-dasharray="1 2" vector-effect="non-scaling-stroke"/>`;
             const height = Math.max(1.5, (chartPace.plotted(actual, r.b) / max) * (H - 6));
             return `<rect class="${cls}${dashed}"${attrs} x="${x.toFixed(2)}%" y="${(H - height).toFixed(1)}" width="${(w * 0.36).toFixed(2)}%" height="${height.toFixed(1)}" rx="1.5"/>`;
         };
@@ -218,7 +225,9 @@ function daily(doc, chartNow) {
         return bars ? `<g data-date="${esc(r.day)}"><title>${esc(label(r))}</title>${bars}</g>` : '';
     }).join('');
     const legend = chartPace.todayNote(rows.map((r) => r.b));
-    const gaps = blank ? `Blank: ${blank} ${blank === 1 ? 'day' : 'days'} with no count from Media.` : '';
+    const days = (n) => `${n} ${n === 1 ? 'day' : 'days'}`;
+    const gaps = [blank ? `Blank: ${days(blank)} with no count from Media.` : '',
+        zeros ? 'Dotted baseline: a count Media reported as 0.' : ''].filter(Boolean).join(' ');
     const words = plottedRows.map(label).join('; ') + (gaps ? `. ${gaps}` : '');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-day-h"><h2 id="rp-vw-day-h">Day by day</h2>
 <figure class="rp-vw-days"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${words}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>
