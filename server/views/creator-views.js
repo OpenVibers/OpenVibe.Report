@@ -202,9 +202,10 @@ function daily(doc, chartNow) {
     const slots = calendar(rows, doc) || (rows.length > 1 ? rows.map((row) => ({ day: row.day, row })) : null);
     if (!rows.length || !slots) return '';
     const unknown = (r) => num(r.views) == null && num(r.watched) == null;
-    // A slot not yet begun (or today before its first quarter) is not a gap: Media could not have counted it yet.
-    const blank = slots.filter((s) => (s.row ? unknown(s.row) : chartPace.visible(chartPace.bucket(s.day, { chartNow })))).length;
-    const zeros = rows.some((r) => chartPace.visible(r.b) && r.b.state !== 'pace' && (num(r.views) === 0 || num(r.watched) === 0));
+    // A slot not yet begun (or today before its first quarter) is not a gap, with or without a row: Media could not have
+    // counted it yet.
+    const blank = slots.filter((s) => chartPace.visible(chartPace.bucket(s.day, { chartNow })) && (!s.row || unknown(s.row))).length;
+    const zeros = rows.some((r) => chartPace.visible(r.b) && (num(r.views) === 0 || num(r.watched) === 0));
     const plottedRows = rows.filter((r) => chartPace.visible(r.b));
     const H = 150;
     const max = Math.max(1, ...plottedRows.map((r) => Math.max(
@@ -223,7 +224,8 @@ function daily(doc, chartNow) {
         const bar = (value, x, cls) => {
             const actual = num(value);
             if (actual == null || actual < 0) return '';
-            if (!actual && !dashed) return `<line class="rp-vw-d-zero" x1="${x.toFixed(2)}%" x2="${(x + w * 0.36).toFixed(2)}%" y1="${H - 1}" y2="${H - 1}" stroke-dasharray="1 2" vector-effect="non-scaling-stroke"/>`;
+            // A zero stays on the baseline, today's pace included: 0 so far is on pace for 0, never a sliver of a bar.
+            if (!actual) return `<line class="rp-vw-d-zero" x1="${x.toFixed(2)}%" x2="${(x + w * 0.36).toFixed(2)}%" y1="${H - 1}" y2="${H - 1}" stroke-dasharray="1 2" vector-effect="non-scaling-stroke"/>`;
             const height = Math.max(1.5, (chartPace.plotted(actual, r.b) / max) * (H - 6));
             return `<rect class="${cls}${dashed}"${attrs} x="${x.toFixed(2)}%" y="${(H - height).toFixed(1)}" width="${(w * 0.36).toFixed(2)}%" height="${height.toFixed(1)}" rx="1.5"/>`;
         };
@@ -465,7 +467,8 @@ function viewsPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30,
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? `${activeWatchers(doc, { scope: 'creator' })}
-${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}` : `${silent ? kit.notice({ kind: 'info', text: 'OpenVibe.Media answered but sent no totals for this window. That is not the same as zero: the totals read Not reported, and anything it did measure is below.' }) : ''}
+${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}
+${daily(doc, chartNow)}` : `${silent ? kit.notice({ kind: 'info', text: 'OpenVibe.Media answered but sent no totals for this window. That is not the same as zero: the totals read Not reported, and anything it did measure is below.' }) : ''}
 ${headline(doc)}
 ${activeWatchers(doc, { scope: 'creator' })}
 ${last48(doc, chartNow)}
