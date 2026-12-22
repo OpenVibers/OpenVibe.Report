@@ -23,6 +23,10 @@ const COMPLETE = '2026-03-01';
 const TYPED = '2026-03-02';
 const REFUSED = '2026-03-03';
 const MISMATCH = '2026-03-04';
+const OVERLAP = '2026-03-05';
+const UNCERTAIN = '2026-03-06';
+const BOUNDED = '2026-03-07';
+const MIXED = '2026-03-08';
 const NEW = '2026-06-30';
 const allMeasures = [
     'calls', 'tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read', 'tokens_cache_write',
@@ -57,12 +61,12 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             if (receipt) await db.prepare('UPDATE report_ai_usage SET received_at = ?::timestamptz WHERE run_id = ?').run(receipt, id);
             return outcome;
         };
-        const dayRow = ({ day, n, charged, effort = '', who = A, paidBy = 'own_key' }) => db.prepare(
+        const dayRow = ({ day, n, charged, effort = '', who = A, paidBy = 'own_key', written = OLD_ROLL }) => db.prepare(
             `INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by,
                ${allMeasures.join(', ')}, updated_at)
             VALUES (?::date, ?, 'site:report', 'ai', 'ai.generate', 'fixture', 'fixture-model', ?, ?,
                 ${allMeasures.map(() => '?').join(', ')}, ?::timestamptz)`,
-        ).run(day, who, effort, paidBy, ...amount(charged, n), OLD_ROLL);
+        ).run(day, who, effort, paidBy, ...amount(charged, n), written);
         const rows = (day) => db.prepare(`SELECT subject, paid_by, effort, ${allMeasures.join(', ')}
              FROM report_ai_usage_days WHERE day = ?::date ORDER BY subject, paid_by, effort`).all(day);
         const compact = (r) => [r.subject, r.paid_by, r.effort, Number(r.calls), ledger.money(r.charged_usd)];
@@ -91,6 +95,30 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
         await raw({ day: MISMATCH, id: 'mismatch-old', effort: 'high', charged: 0.008, receipt: OLD_RECEIPT });
         await raw({ day: MISMATCH, id: 'mismatch-late', effort: 'low', charged: 0.016, receipt: LATE_RECEIPT });
 
+        // The old job selected the first row, then the second row arrived before its roll-up write.
+        // received_at is before that write for both, but only one can be in the saved total.
+        await raw({ day: OVERLAP, id: 'overlap-read', effort: 'low', charged: 0.016, receipt: OLD_RECEIPT });
+        const readBeforeWrite = await db.prepare('SELECT COUNT(*) AS n, SUM(charged_usd) AS charged FROM report_ai_usage WHERE day = ?::date').get(OVERLAP);
+        assert.deepEqual([Number(readBeforeWrite.n), Number(readBeforeWrite.charged)], [1, 0.016]);
+        await raw({ day: OVERLAP, id: 'overlap-held', effort: 'high', charged: 0.032, receipt: '2026-04-01T01:30:00Z' });
+        await dayRow({ day: OVERLAP, n: Number(readBeforeWrite.n), charged: Number(readBeforeWrite.charged) });
+        await raw({ day: OVERLAP, id: 'overlap-after', effort: 'high', charged: 0.008, receipt: LATE_RECEIPT });
+        await dayRow({ day: UNCERTAIN, n: 1, charged: 0.016 });
+        await raw({ day: UNCERTAIN, id: 'same-cost-first', effort: 'low', charged: 0.016, receipt: OLD_RECEIPT });
+        await raw({ day: UNCERTAIN, id: 'same-cost-second', effort: 'high', charged: 0.016, receipt: '2026-04-01T01:30:00Z' });
+        await raw({ day: UNCERTAIN, id: 'certain-after', effort: 'high', charged: 0.008, receipt: LATE_RECEIPT });
+        // A no-prune, provable old covered aggregate may consist of several rows; an excluded late receipt
+        // can cost less than the whole aggregate but have a field one of its member rows could not hold.
+        await dayRow({ day: BOUNDED, n: 2, charged: 0.04, effort: 'high' });
+        await raw({ day: BOUNDED, id: 'typed-keep-a', effort: 'high', charged: 0.016, receipt: OLD_RECEIPT });
+        await raw({ day: BOUNDED, id: 'typed-keep-b', effort: 'high', charged: 0.024, receipt: OLD_RECEIPT });
+        await raw({ day: BOUNDED, id: 'typed-late-large-input', effort: 'high', charged: 0.008, receipt: '2026-04-01T01:30:00Z' });
+        await db.prepare('UPDATE report_ai_usage SET tokens_input = 21 WHERE run_id = ?').run('typed-late-large-input');
+
+        await dayRow({ day: MIXED, n: 1, charged: 0.048 });
+        await dayRow({ day: MIXED, n: 1, charged: 0.016, effort: 'high', written: '2026-04-01T02:00:00.000002Z' });
+        await raw({ day: MIXED, id: 'between-mixed-writes', effort: 'high', charged: 0.032, receipt: '2026-04-01T02:00:00.000001Z' });
+
         const owner = t.directUrl ? createDb({ url: t.directUrl, service: 'report-upgrade-test', max: 1 }) : db;
         const quiet = { info() {}, warn() {}, error() {}, log() {} };
         const withAdmin = async (work) => {
@@ -103,7 +131,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
 
         await check('the upgrade distinguishes the snapshot inputs from late receipts, even for a typed bucket', async () => {
             assert.deepEqual(await rawStates(PARTIAL), [{ run_id: 'partial-late', rollup_state: 0 }, { run_id: 'partial-old', rollup_state: 1 }]);
-            assert.deepEqual(await rawStates(TYPED), [{ run_id: 'typed-late', rollup_state: 0 }, { run_id: 'typed-old', rollup_state: 2 }]);
+            assert.deepEqual(await rawStates(TYPED), [{ run_id: 'typed-late', rollup_state: 0 }, { run_id: 'typed-old', rollup_state: 1 }]);
             assert.deepEqual(await rawStates(GONE), []);
         });
 
@@ -137,6 +165,21 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.deepEqual(allMeasures.map((m) => ledger.money(r[m])), amount(0.072, 3).map(ledger.money), 'every retained and late measure was added');
         });
 
+        await check('roll-up write timestamp cannot swallow an intervening receipt; indistinguishable inputs are retained', async () => {
+            assert.deepEqual(await read(OVERLAP), [[A, 'own_key', 'high', 2, 0.04], [A, 'own_key', 'low', 1, 0.016]]);
+            assert.deepEqual(await rawStates(OVERLAP), [], 'proved covered and separately added receipts may age out');
+            assert.deepEqual(await read(UNCERTAIN), [[A, 'own_key', '', 1, 0.016], [A, 'own_key', 'high', 1, 0.008]]);
+            assert.deepEqual(await rawStates(UNCERTAIN), [
+                { run_id: 'same-cost-first', rollup_state: 3 },
+                { run_id: 'same-cost-second', rollup_state: 3 },
+            ], 'neither guess, double count, nor prune unresolved membership');
+            assert.deepEqual(await read(BOUNDED), [[A, 'own_key', 'high', 3, 0.048]]);
+            assert.equal(Number((await rows(BOUNDED))[0].tokens_input), 41);
+            assert.deepEqual(await rawStates(BOUNDED), []);
+            assert.deepEqual(await read(MIXED), [[A, 'own_key', '', 1, 0.048], [A, 'own_key', 'high', 2, 0.048]]);
+            assert.deepEqual(await rawStates(MIXED), [], 'a different bucket written one microsecond earlier cannot include this receipt');
+        });
+
         await check('pruned history survives a new late call and exposes honest unknown vs known effort to the person', async () => {
             assert.equal(await raw({ day: GONE, id: 'gone-new', effort: 'low' }), 'usage:recorded');
             assert.equal(await raw({ day: GONE, id: 'gone-new', effort: 'low' }), 'usage:duplicate');
@@ -157,13 +200,55 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             await ledger.rollup(store, { days: 1 });
             await raw({ day: TYPED, id: 'between-passes', effort: 'high', charged: 0.008 });
             await ledger.prune(store, { now: NOW });
-            assert.deepEqual(await rawStates(TYPED), [{ run_id: 'between-passes', rollup_state: 0 }]);
+            assert.deepEqual(await rawStates(TYPED), [
+                { run_id: 'between-passes', rollup_state: 0 },
+                { run_id: 'typed-old', rollup_state: 3 },
+            ]);
             const two = await Promise.all([ledger.rollupDay(store, TYPED), ledger.rollupDay(store, TYPED)]);
             assert.deepEqual(two.sort(), [0, 1]);
             assert.deepEqual(await read(TYPED), [[A, 'own_key', 'high', 4, 0.08]]);
             await ledger.prune(store, { now: NOW });
-            assert.deepEqual(await rawStates(TYPED), []);
+            assert.deepEqual(await rawStates(TYPED), [{ run_id: 'typed-old', rollup_state: 3 }]);
             assert.deepEqual(await ledger.rollup(store, { days: 1 }), { days: 0, rows: 0, backfilled_days: 0 });
+        });
+
+        await check('receipts after the pending read wait for the next pass, even if they arrive before this write', async () => {
+            const day = '2026-02-15';
+            const insert = (tx, id, charged) => ledger.recordUsage(tx, {
+                system: 'ai', run_id: id, subject: A, attribution: 'site:report', surface: 'ai.generate', provider: 'fixture',
+                model: 'fixture-model', effort: 'low', paid_by: 'own_key', at: day + 'T10:00:00.000Z', charged_usd: charged,
+            });
+            assert.equal(await store.tx((tx) => insert(tx, 'before-claim', 0.016)), 'usage:recorded');
+            let injected = false;
+            const interleaved = { tx: (fn) => store.tx((tx) => fn({
+                prepare(sql) {
+                    const stmt = tx.prepare(sql);
+                    if (!sql.startsWith('WITH claimed AS')) return stmt;
+                    return { all: async (...args) => {
+                        const selected = await stmt.all(...args);
+                        assert.equal(Number(selected[0].calls), 1);
+                        assert.equal(await insert(tx, 'after-claim-before-write', 0.032), 'usage:recorded');
+                        injected = true;
+                        return selected;
+                    } };
+                },
+            })) };
+            assert.equal(await ledger.rollupDay(interleaved, day), 1);
+            assert.equal(injected, true);
+            assert.deepEqual(await read(day), [[A, 'own_key', 'low', 1, 0.016]]);
+            assert.equal(await store.tx((tx) => insert(tx, 'after-write', 0.008)), 'usage:recorded');
+            await ledger.prune(store, { now: NOW });
+            assert.deepEqual(await rawStates(day), [
+                { run_id: 'after-claim-before-write', rollup_state: 0 }, { run_id: 'after-write', rollup_state: 0 },
+            ]);
+            assert.deepEqual((await Promise.all([ledger.rollupDay(store, day), ledger.rollupDay(store, day)])).sort(), [0, 1]);
+            assert.deepEqual(await read(day), [[A, 'own_key', 'low', 3, 0.056]]);
+            await ledger.prune(store, { now: NOW });
+            assert.deepEqual(await rawStates(day), []);
+            assert.equal(await ledger.rollupDay(store, day), 0);
+            assert.deepEqual(await rawStates(UNCERTAIN), [
+                { run_id: 'same-cost-first', rollup_state: 3 }, { run_id: 'same-cost-second', rollup_state: 3 },
+            ], 'repeated passes leave genuinely uncertain history intact');
         });
 
         await check('an unknown-effort late delta and a refused upsert do not replace either existing bucket', async () => {

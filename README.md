@@ -52,8 +52,13 @@ never invents a zero and never throws a source error at the reader.
 - **The analytics tables** in `migrations/0001_initial.sql`: `report_inbox` (event ids already handled),
   `report_events`, `report_streams`, `report_frame_days`, `report_metric_days`, `report_metric_windows`,
   `report_metric_json`, `report_dimensions`, `report_shadow_runs` and `report_shadow_diffs`.
-- **The AI meter** in `migrations/0002_ai_usage.sql` and `0003_ai_usage_surface.sql`: `report_ai_usage` (raw calls,
-  kept 90 days) and `report_ai_usage_days`; the consumer is `server/analytics/ai-usage.js`.
+- **The AI meter** in `migrations/0002_ai_usage.sql` and `0003_ai_usage_surface.sql`: `report_ai_usage` (raw calls)
+  and `report_ai_usage_days`; the consumer is `server/analytics/ai-usage.js`. Accounted raw calls normally age
+  out after 90 days. On upgrade, the old roll-up is the confirmed baseline: a receipt timestamp alone does not
+  show what it read. Complete matching legacy totals can be reclassified by effort. Calls proven outside the
+  snapshot are added once; inputs with uncertain membership are retained rather than counted or attributed twice.
+  The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
+  before migration 0022 and restart those jobs only on the new version; the old jobs do not know this accounting state.
 - **The AI Exchange aggregates** in `migrations/0005_ai_exchange.sql`: `report_ai_exchange_days` (day, model,
   provider access, requests, sandbox requests, the four token counts, exact nano-USD retail/shortfall/supply/margin),
   `report_ai_exchange_seen` (settlement ids already counted) and `report_ai_exchange_rejected` (invalid payloads).

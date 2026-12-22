@@ -93,10 +93,21 @@ const COUNT_FIELDS = ['calls', 'tokens_input', 'tokens_output', 'tokens_reasonin
 const TIME_FIELDS = ['audio_seconds', 'video_seconds'];
 const COST_FIELDS = ['list_cost_usd', 'charged_usd', 'fee_usd', 'cache_saved_usd'];
 const DAY_FIELDS = [...COUNT_FIELDS, ...TIME_FIELDS, ...COST_FIELDS];
-const LEGACY_WHERE = LEGACY_KEY.map((k) => k === 'day' ? 'day = ?::date' : `${k} = ?`).join(' AND ') + " AND effort = ''";
+const LEGACY_WHERE = LEGACY_KEY.map((k) => k === 'day' ? 'day = ?::date' : `${k} = ?`).join(' AND ');
 
-const SELECT_CLAIMED = `WITH claimed AS (
-    UPDATE report_ai_usage SET rollup_state = 2 WHERE day = ?::date AND rollup_state = ? RETURNING *
+// Lock legacy candidates before reading the old buckets or claiming new input. Competing job passes
+// wait on these rows; a rollback returns both classifications and deltas to their prior state.
+const CLAIM_LEGACY = `UPDATE report_ai_usage SET rollup_state = 3 WHERE day = ?::date AND rollup_state = 1
+    RETURNING id::text AS id, (extract(epoch FROM received_at) * 1000000)::bigint::text AS received_us,
+    day::text AS day, coalesce(subject, '') AS subject, attribution, system, surface,
+    coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
+    1 AS calls, ${DAY_FIELDS.filter((f) => f !== 'calls' && f !== 'latency_ms').join(', ')}, coalesce(latency_ms, 0) AS latency_ms`;
+const markLegacy = (t, rows, state) => rows.length
+    ? t.prepare('UPDATE report_ai_usage SET rollup_state = ? WHERE id = ANY(?::bigint[])').run(state, rows.map((r) => r.id))
+    : null;
+
+const CLAIM_PENDING = `WITH claimed AS (
+    UPDATE report_ai_usage SET rollup_state = 2 WHERE day = ?::date AND rollup_state = 0 RETURNING *
 ) SELECT day::text AS day, coalesce(subject, '') AS subject, attribution, system, surface,
     coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
     COUNT(*)::bigint AS calls,
@@ -116,35 +127,84 @@ function completeLegacy(saved, rows) {
     return COUNT_FIELDS.every((f) => BigInt(saved[f]) === rows.reduce((n, r) => n + BigInt(r[f]), 0n))
         && TIME_FIELDS.every((f) => {
             const sum = rows.reduce((n, r) => n + Number(r[f]), 0);
-            return Math.abs(Number(saved[f]) - sum) <= Number.EPSILON * Math.max(1, Math.abs(sum)) * 32;
+            return Math.abs(Number(saved[f]) - sum) <= timeTolerance(sum);
         })
         && COST_FIELDS.every((f) => money(saved[f]) === money(rows.reduce((n, r) => n + Number(r[f]), 0)));
 }
 
-/** Claim, reclassify known legacy history, and add new calls in one transaction, including on concurrent passes. */
+const timeTolerance = (v) => Number.EPSILON * Math.max(1, Math.abs(v)) * 32;
+
+// The contract's measures are non-negative. A candidate that alone exceeds an entire saved bucket cannot
+// be a member. The write timestamp is never used as proof of membership or to infer a guessed subset.
+function couldBeInLegacy(saved, raw) {
+    return COUNT_FIELDS.every((f) => BigInt(raw[f]) <= BigInt(saved[f]))
+        && TIME_FIELDS.every((f) => Number(raw[f]) - Number(saved[f]) <= timeTolerance(Number(saved[f])))
+        && COST_FIELDS.every((f) => money(raw[f]) <= money(saved[f]));
+}
+
+function totalsByEffort(rows) {
+    const groups = new Map();
+    for (const r of rows) {
+        if (!groups.has(r.effort)) groups.set(r.effort, []);
+        groups.get(r.effort).push(r);
+    }
+    return [...groups.values()].map((group) => ({
+        ...group[0],
+        ...Object.fromEntries(COUNT_FIELDS.map((f) => [f, group.reduce((n, r) => n + BigInt(r[f]), 0n).toString()])),
+        ...Object.fromEntries([...TIME_FIELDS, ...COST_FIELDS].map((f) => [f, group.reduce((n, r) => n + Number(r[f]), 0)])),
+    }));
+}
+
+async function reconcileLegacy(t, day) {
+    const groups = new Map();
+    for (const raw of await t.prepare(CLAIM_LEGACY).all(day)) {
+        const key = JSON.stringify(LEGACY_KEY.map((k) => raw[k]));
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(raw);
+    }
+    let n = 0;
+    for (const inputs of groups.values()) {
+        const keys = LEGACY_KEY.map((k) => inputs[0][k]);
+        const saved = await t.prepare(`SELECT *, (extract(epoch FROM updated_at) * 1000000)::bigint::text AS written_us FROM report_ai_usage_days WHERE ${LEGACY_WHERE} ORDER BY effort FOR UPDATE`).all(...keys);
+        // Do not infer anything from corrupt/non-contract historical measurements.
+        if ([...inputs, ...saved].some((r) => DAY_FIELDS.some((f) => !Number.isFinite(Number(r[f])) || Number(r[f]) < 0))) continue;
+        const target = new Map(saved.map((b) => [b.effort, { bucket: b, rows: [], ambiguous: false }]));
+        const definitelyNew = [];
+        for (const raw of inputs) {
+            // Compare database timestamps at microsecond precision, and only to exclude
+            // snapshots written before this receipt. Earlier is still not proof of inclusion.
+            const possible = saved.filter((b) => (b.effort === '' || b.effort === raw.effort)
+                && BigInt(raw.received_us) <= BigInt(b.written_us));
+            if (!possible.length) continue; // absent snapshot, not evidence that it wasn't previously counted
+            const fits = possible.filter((b) => couldBeInLegacy(b, raw));
+            if (!fits.length) definitelyNew.push(raw);
+            else if (fits.length === 1) target.get(fits[0].effort).rows.push(raw);
+            else for (const b of fits) target.get(b.effort).ambiguous = true;
+        }
+        await markLegacy(t, definitelyNew, 0);
+        for (const { bucket, rows, ambiguous } of target.values()) {
+            if (ambiguous || !rows.length || !completeLegacy(bucket, rows)) continue;
+            // No subset guess: either the entire remaining set reconciles on every measure or we leave the
+            // old total intact and keep its uncertain raw evidence. Known effort already has the right key.
+            if (bucket.effort === '' && rows.some((r) => r.effort !== '')) {
+                await t.prepare(`DELETE FROM report_ai_usage_days WHERE ${LEGACY_WHERE} AND effort = ''`).run(...keys);
+                for (const r of totalsByEffort(rows)) {
+                    await addDay(t, r);
+                    n++;
+                }
+            }
+            await markLegacy(t, rows, 2);
+        }
+    }
+    return n;
+}
+
+/** Claim, reconcile legacy candidates, and add new calls in one transaction, even on concurrent passes. */
 async function rollupDay(store, day) {
     return store.tx(async (t) => {
-        const legacy = await t.prepare(SELECT_CLAIMED).all(day, 1);
-        const groups = new Map();
-        for (const r of legacy) {
-            const key = JSON.stringify(LEGACY_KEY.map((k) => r[k]));
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push(r);
-        }
-        let n = 0;
-        for (const rows of groups.values()) {
-            if (!rows.some((r) => r.effort !== EMPTY)) continue;
-            const keys = LEGACY_KEY.map((k) => rows[0][k]);
-            const saved = await t.prepare(`SELECT * FROM report_ai_usage_days WHERE ${LEGACY_WHERE} FOR UPDATE`).get(...keys);
-            if (!saved || !completeLegacy(saved, rows)) continue; // leave already-counted, incomplete history alone
-            await t.prepare(`DELETE FROM report_ai_usage_days WHERE ${LEGACY_WHERE}`).run(...keys);
-            for (const r of rows) {
-                await addDay(t, r);
-                n += 1;
-            }
-        }
+        let n = await reconcileLegacy(t, day);
         // Claim again for fresh deltas. A row arriving after this statement stays pending for the next pass.
-        const pending = await t.prepare(SELECT_CLAIMED).all(day, 0);
+        const pending = await t.prepare(CLAIM_PENDING).all(day);
         for (const r of pending) {
             await addDay(t, r);
             n += 1;
@@ -153,7 +213,7 @@ async function rollupDay(store, day) {
     });
 }
 
-/** Every unaccounted day is due, regardless of its age or whether it was already backfilled. */
+/** Every pending day is due, regardless of age. Unresolved legacy rows wait for independent evidence. */
 async function rollup(store, { days = 14 } = {}) {
     const recent = new Set((await store.db.prepare(
         'SELECT DISTINCT day::text AS day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days))).map((r) => r.day));
