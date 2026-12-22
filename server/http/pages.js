@@ -336,12 +336,14 @@ function createPageRoutes(ctx) {
         const audience = await sharing.audienceOf(rep);
         const isOwner = Boolean(viewer && viewer.subject.id === rep.owner);
         const members = isOwner ? await sharing.memberSubjects(rep.id) : [];
+        // Its dated revisions (plan 106), for whoever may open it: what changed, never the old text.
+        const revisions = typeof sessionReports.revisions === 'function' ? await sessionReports.revisions(rep.id).catch(() => []) : [];
         // Only a signed-out visitor's copy of a public report may be stored by a shared cache. A signed-in reader's
         // page carries their own parts — above all the owner's, which names the Share sheet's kind and id and the
         // people the report is shared with — and Cloudflare on our zones does not honour Vary or Authorization, so a
         // public header there could hand the owner's page to the next visitor. Signed in is always private, no-store.
         const cacheControl = audience === 'public' && !viewer ? CACHE : 'private, no-store';
-        return send(req, res, views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members }), 200, cacheControl);
+        return send(req, res, views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members, revisions }), 200, cacheControl);
     });
 
     r.get('/rundown/t/:slug', async (req, res) => {
@@ -527,7 +529,9 @@ function createPageRoutes(ctx) {
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
+        // The refresh switch (plan 106) shows only with REPORT_SESSION_REVISIONS on; null keeps it off the page.
+        const refresh = subject && sessionReports && ctx.config.sessionRevisions ? await sessionReports.refreshOnSource(subject) : null;
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, reports: withAudience, defaultAudience, refresh, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {

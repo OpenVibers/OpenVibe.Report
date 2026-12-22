@@ -91,6 +91,11 @@ function load(env = process.env) {
             enabled: bool(env.REPORT_AI_EXCHANGE, false),
         },
 
+        // Session report refresh (plan 106, off). When on, an owner may opt in on /you to let the tool that wrote a
+        // report send a newer version of it: the report is updated in place, its audience is kept, and a dated
+        // revision says what changed. Off: a repeat write answers the report that is there and changes nothing.
+        sessionRevisions: bool(env.REPORT_SESSION_REVISIONS, false),
+
         // OpenVibe.Events → Report: live.stream.ended and the frame beacon. The secret signs a delivery (comma
         // separated for rotation, 32+ characters each); unset makes POST /internal/events answer 503.
         events: {

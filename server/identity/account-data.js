@@ -11,6 +11,7 @@ const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 const SERVICE = 'report';
 const TABLES = [
     { table: 'report_sessions', subject: 'owner', value: (usr) => usr, file: 'session_reports.json', erase: 'delete' },
+    { table: 'report_session_revisions', subject: 'owner', value: (usr) => usr, file: 'session_report_revisions.json', erase: 'delete' },
     { table: 'report_session_defaults', subject: 'owner_subject', value: (usr) => usr, file: 'session_report_defaults.json', erase: 'delete' },
     { table: 'report_view_visibility', subject: 'subject', value: (usr) => usr, file: 'view_visibility.json', erase: 'delete' },
 ];

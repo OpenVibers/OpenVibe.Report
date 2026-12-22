@@ -726,7 +726,7 @@ function reportsSection(reports) {
         + '</section>';
 }
 
-function sessionReport({ report: rep, signedIn = false, isOwner = false, audience = 'private', members = [] } = {}) {
+function sessionReport({ report: rep, signedIn = false, isOwner = false, audience = 'private', members = [], revisions = [] } = {}) {
     if (!rep) return notFound();
     const out = reportOutcome(rep);
     const proof = rep.proof || {};
@@ -779,6 +779,7 @@ function sessionReport({ report: rep, signedIn = false, isOwner = false, audienc
             + watch.map((o) => '<li><a href="' + (o.url ? esc(o.url) : '#') + '">' + esc(o.title) + '</a></li>').join('')
             + '</ul></section>';
     }
+    body += reportRevisions(revisions);
     // The one sheet (openvibe-shared/ov-share.js, loaded on the first press). For the owner, "Who can open it" is the
     // access part, which calls the SDK's router at /api/v1/session-report/<id>/share; everyone else just sends the link.
     const shareText = audience === 'public' ? (rep.summary || rep.task.title || '') : NEUTRAL_SESSION_SHARE;
@@ -802,6 +803,44 @@ function sessionReport({ report: rep, signedIn = false, isOwner = false, audienc
         // Only a report in Everyone is for search and crawlers; a link, a list of people and Only me are not.
         robots: audience === 'public' ? 'index, follow' : 'noindex, nofollow',
     });
+}
+
+/** One revision's change in plain words (plan 106). Old text is never kept; words and counts show from → to. */
+function revisionLine(c) {
+    const outcome = (v) => ({ done: 'Done', stopped: 'Stopped', failed: 'Failed' }[v] || 'Unknown');
+    const tests = (v) => (v ? `${Number(v.passed) || 0} passed, ${Number(v.failed) || 0} failed` : 'none');
+    const mins = (v) => `${Math.round((Number(v) || 0) / 60)} min`;
+    const usd = (v) => (v == null ? 'none' : '$' + String(v));
+    const fromTo = (name, f) => `${name}: ${f(c.from)} → ${f(c.to)}`;
+    switch (c && c.field) {
+        case 'title': return 'The title changed';
+        case 'task_link': return 'The task link changed';
+        case 'summary': return 'The summary was rewritten';
+        case 'outcome': return fromTo('Outcome', outcome);
+        case 'stopped_because': return 'Why it stopped changed';
+        case 'worked_seconds': return fromTo('Time worked', mins);
+        case 'times': return 'The start or end time changed';
+        case 'steps': return c.from === c.to ? 'The steps changed' : fromTo('Steps', Number);
+        case 'outputs': return c.from === c.to ? 'What came out changed' : fromTo('Outputs', Number);
+        case 'tests': return fromTo('Tests', tests);
+        case 'review': return fromTo('Review', (v) => v || 'none');
+        case 'screenshots': return fromTo('Screenshots', Number);
+        case 'cost_usd': return fromTo('Cost', usd);
+        case 'models': return 'The models changed';
+        case 'highlights': return 'The highlights changed';
+        default: return 'Something changed';
+    }
+}
+
+/** A report's dated revisions, newest first. No section when it was never updated. */
+function reportRevisions(revisions = []) {
+    const list = Array.isArray(revisions) ? revisions.filter((r) => r && Array.isArray(r.changes)) : [];
+    if (!list.length) return '';
+    return '<section aria-labelledby="rp-rev-h"><h2 id="rp-rev-h">Updates</h2>'
+        + '<p class="rp-fine">The tool that wrote this report sent a newer version. Who can open it did not change.</p><ol class="rp-steps">'
+        + list.map((r) => '<li><div><p><b>Update ' + esc(String(r.revision)) + '</b> <span class="rp-step-st">' + whenTag(r.revised_at) + '</span></p>'
+            + '<p class="rp-step-detail">' + r.changes.map((c) => esc(revisionLine(c))).join(' · ') + '</p></div></li>').join('')
+        + '</ol></section>';
 }
 
 /** The four audiences in the words the sheet uses ("Everyone", "Anyone with the link", "Specific people", "Only me"). */
@@ -968,7 +1007,7 @@ ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
 </section>`;
 }
 
-function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, reports = null, defaultAudience = 'private' } = {}) {
+function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, reports = null, defaultAudience = 'private', refresh = null } = {}) {
     const name = String(user.display_name || user.username || 'you');
     const username = String(user.username || '');
     const T = (stats && stats.totals) || {};
@@ -991,7 +1030,7 @@ ${(sp.episodes || []).length ? `<p class="rp-meta">${plural(sp.episodes.length, 
 </section>` : '';
     const body = `<header class="rp-page-h rp-person">${kit.mark({ name, src: user.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your numbers</p><h1${nameAttr(user)}>${esc(name)}</h1>
 <p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
-${streams}${money}${youAi(ai, days, chartNow)}${youReports(reports, defaultAudience)}${rundown}
+${streams}${money}${youAi(ai, days, chartNow)}${youReports(reports, defaultAudience, refresh)}${rundown}
 <section aria-labelledby="rp-you-next" class="rp-you-next"><h2 id="rp-you-next">Coming here</h2><p class="rp-fine">Your agents' work and what your computers ran. Only you see this page.</p></section>`;
     return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams, money and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
 }
@@ -1000,7 +1039,7 @@ ${streams}${money}${youAi(ai, days, chartNow)}${youReports(reports, defaultAudie
  * Your session reports, and the default for the ones you make from now on (design 2026-11-06, rule 1: "New reports:
  * Only me ▾" on the person's own page). Each report's Share sheet still changes just that one.
  */
-function youReports(reports = null, defaultAudience = 'private') {
+function youReports(reports = null, defaultAudience = 'private', refresh = null) {
     if (!reports) return '';
     const list = Array.isArray(reports) ? reports : [];
     const options = ['public', 'link', 'people', 'private'].map((a) => `<option value="${esc(a)}"${a === defaultAudience ? ' selected' : ''}>${esc(sharingChip(a, 0).replace('Only you', 'Only me'))}</option>`).join('');
@@ -1013,7 +1052,13 @@ function youReports(reports = null, defaultAudience = 'private') {
 <button type="submit" class="rp-btn is-quiet">Save</button>
 </form>
 <p class="rp-fine">Each report's Share button changes just that one. Changing this never changes a report you already made.</p>
-${rows ? `<ul class="rp-chips rp-you-reports">${rows}</ul>` : '<p class="rp-meta">No reports yet. When an agent finishes a session, its report lands here.</p>'}
+${refresh == null ? '' : `<form class="rp-share-default" method="post" action="/api/v1/me/session-reports/refresh">
+<input type="hidden" name="on" value="${refresh ? '0' : '1'}">
+<span>Updates from the tool: <b>${refresh ? 'On' : 'Off'}</b></span>
+<button type="submit" class="rp-btn is-quiet">${refresh ? 'Turn off' : 'Turn on'}</button>
+</form>
+<p class="rp-fine">On: when the tool that wrote a report sends a newer one, the report is updated and lists what changed and when. Who can open it stays the same.</p>
+`}${rows ? `<ul class="rp-chips rp-you-reports">${rows}</ul>` : '<p class="rp-meta">No reports yet. When an agent finishes a session, its report lands here.</p>'}
 </section>`;
 }
 
