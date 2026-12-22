@@ -59,8 +59,11 @@ function createSessionReportRoutes({ config, sessionReports, log = console, veri
 
     // The stream part: Live tells Report that an agent stream ended (and again when its recording is ready). The
     // owner's report the tool wrote gets the stream added to it; when there is no such report, a stream-only report
-    // is written. Besides Live's fields the body may carry `recording: 'unavailable'` and the recording's verified
-    // playback timeline, `parts: [{ stream_offset_sec, start_sec, duration_sec }]` (media-proxy/vod-time.js).
+    // is written. Besides Live's fields the body may carry the recording's state: `recording: 'ready'` together with
+    // its vod id and its verified playback timeline, `parts: [{ stream_offset_sec, start_sec, duration_sec }]`
+    // (media-proxy/vod-time.js), finalizes it, and only then are steps placed in it; `recording: 'unavailable'` says it
+    // is gone. A vod id without that finalization (Live's stream-end message today) is stored unverified: linked for
+    // the owner, no step placed (cleanStream in server/session-reports.js).
     r.post('/session-reports/stream', express.json({ limit: '64kb' }), async (req, res) => {
         const token = bearer(req);
         if (!token) return res.status(401).json({ error: 'token.required', detail: 'a service token is required' });

@@ -201,6 +201,29 @@ async function audienceOf(report) {
     return audienceFor(report.visibility);
 }
 
+/** How far each audience reaches: a lower number is narrower. */
+const REACH = { private: 0, people: 1, link: 2, public: 3 };
+
+/**
+ * Bring a report's audience down to `audience` when it reaches further now; never widen it. Used when content its
+ * owner did not share as widely joins a report that already exists (a tool's report taking a stream-only report's
+ * place). The share row is changed through the share store as its owner, so the audience log, the events and the
+ * Search copy (onAudienceChange) follow as for a save in the sheet. A report without a share row is decided by its
+ * column, which the caller writes from the answer. A failure throws: the content must not join a wider audience.
+ * Answers { audience, changed }.
+ */
+async function narrow(report, audience) {
+    const want = Object.prototype.hasOwnProperty.call(REACH, audience) ? audience : 'private';
+    const now = await audienceOf(report);
+    if (!(REACH[want] < (REACH[now] == null ? 0 : REACH[now]))) return { audience: now, changed: false };
+    const shares = sdk();
+    if (shares && await shareRow(report.id)) {
+        await shares.update({ subject: { type: 'user', id: String(report.owner) }, staff: false },
+            { service: SERVICE, kind: KIND, id: String(report.id) }, { audience: want });
+    }
+    return { audience: want, changed: true };
+}
+
 /** The raw share row (audience and revision), or null when the report has none. */
 async function shareRow(id) {
     if (!state.store || !state.store.db) return null;
@@ -252,7 +275,7 @@ async function flushDeliveries() {
 
 module.exports = {
     SERVICE, KIND, AUDIENCES, FROM_VISIBILITY, TO_VISIBILITY,
-    init, available, register, canView, audienceOf, shareRow, memberSubjects, describe, router, flushDeliveries, isPublicReport,
+    init, available, register, canView, audienceOf, narrow, shareRow, memberSubjects, describe, router, flushDeliveries, isPublicReport,
     visibilityFor, audienceFor, viewerOf,
     _reset() { state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null, onPublic: null }; _events = null; },
 };

@@ -139,8 +139,6 @@ function when(value) {
     return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }
 
-const RECORDING_STATES = new Set(['ready', 'pending', 'unavailable']);
-
 /**
  * The recording's verified playback timeline, in Live's shape (media-proxy/vod-time.js): each part is a half-open
  * range of stream time [stream_offset_sec, +duration_sec) that plays from start_sec in the recording. A stream that
@@ -164,48 +162,86 @@ function cleanParts(parts) {
 }
 
 /**
- * The stream part as stored: its id, the recording it left, when it ran, the recording's state (ready, pending while
- * it is being made, unavailable when it is gone) and its verified playback timeline. The bounds and the timeline let
- * the owner's page place a step inside the recording (DESK-04 chapters); without a timeline the recording is still
- * linked, its steps are not.
+ * The stream part as a writer sends it, as stored: its id, the recording it left, when it ran, the recording's state,
+ * whether its writer finalized it, and - only for a ready recording - its verified playback timeline.
+ *
+ * The states, and what makes each:
+ *   - pending: there is no recording yet (no vod id);
+ *   - unverified: there is a recording, but no verified timeline for it - Live's stream-end message as it is today
+ *     (a vod id, no `recording`, no `parts`), a timeline sent without finalizing, an incomplete one, or a finalized
+ *     recording without one. It is linked for the owner; no step is placed in it;
+ *   - ready: the writer finalized it - `recording: 'ready'` with a vod id - and sent its verified timeline (`parts`)
+ *     with it. Only then is a step placed in it;
+ *   - unavailable: the writer said it is gone.
+ * `finalized` says the writer sent `recording: 'ready'` for this recording. The timeline belongs to the recording it
+ * came with: it is stored only on a ready recording and never moves to another.
  */
 function cleanStream(st) {
     const s = st && typeof st === 'object' ? st : {};
     const vod = s.vod_id != null && String(s.vod_id).trim() ? str(String(s.vod_id).trim(), 120) : null;
+    return shapeStream(s, vod, s.recording === 'ready' && Boolean(vod));
+}
+
+function shapeStream(s, vod, finalized) {
+    const parts = cleanParts(s.parts);
+    let recording;
+    if (s.recording === 'unavailable') recording = 'unavailable';
+    else if (finalized && parts) recording = 'ready';
+    else recording = vod ? 'unverified' : 'pending';
     return {
         ags_id: str(s.ags_id, 64),
         vod_id: vod,
         started_at: when(s.started_at),
         ended_at: when(s.ended_at),
-        recording: s.recording === 'unavailable' ? 'unavailable' : vod ? 'ready' : 'pending',
-        parts: cleanParts(s.parts),
+        recording,
+        finalized: recording !== 'unavailable' && finalized,
+        parts: recording === 'ready' ? parts : null,
     };
 }
 
 /**
- * A stream part that arrives again for the same stream (Live retries, an older Live that sends no times, the
- * recording finished later) adds to what is stored and never takes away: a missing time, recording or timeline keeps
- * the stored one. A recording once marked unavailable stays so unless the writer says it is ready again. A different
- * stream replaces the old one.
+ * A stored stream part as the page and the merge read it. A part stored before the states existed (Report's older
+ * `{ ags_id, vod_id }`) was never finalized: unverified when it has a recording, pending when it has none.
+ */
+function storedStream(st) {
+    if (!st || typeof st !== 'object' || !st.ags_id) return null;
+    const vod = st.vod_id != null && String(st.vod_id).trim() ? String(st.vod_id).trim() : null;
+    return shapeStream(st, vod, Boolean(vod) && st.finalized === true);
+}
+
+/**
+ * A stream part that arrives again for the same stream - Live retries, the stream-end message and the recording's
+ * finalization overlap or come in either order, an older Live sends no times - merges with what is stored, and the
+ * answer does not depend on the order:
+ *   - a finalized recording is only replaced by another finalization (a replacement recording, with its own timeline
+ *     or none, never the old one's) or by the writer saying it is unavailable; a message that does not finalize never
+ *     takes it back;
+ *   - otherwise a recording replaces no recording or an older unfinalized one;
+ *   - a recording marked unavailable stays so until the writer finalizes one again;
+ *   - the bounds are those of the message whose recording is kept (the timeline was measured on them); a missing time
+ *     is filled from the other.
+ * A different stream replaces the old one.
  */
 function mergeStream(existing, incoming) {
     const next = cleanStream(incoming);
-    const old = existing && typeof existing === 'object' ? existing : null;
-    if (!old || !old.ags_id || old.ags_id !== next.ags_id) return next;
-    const vod = next.vod_id || (old.vod_id != null && String(old.vod_id).trim() ? String(old.vod_id) : null);
-    const named = incoming && RECORDING_STATES.has(incoming.recording) ? incoming.recording : null;
-    let recording;
-    if (named === 'unavailable') recording = 'unavailable';
-    else if (named === 'ready' && vod) recording = 'ready';
-    else if (old.recording === 'unavailable') recording = 'unavailable';
-    else recording = vod ? 'ready' : 'pending';
+    const old = storedStream(existing);
+    if (!old || old.ags_id !== next.ags_id) return next;
+    let rec;
+    if (next.recording === 'unavailable') rec = { ...next, vod_id: next.vod_id || old.vod_id };
+    else if (next.finalized) rec = next;
+    else if (old.finalized || old.recording === 'unavailable') rec = old;
+    else if (next.vod_id) rec = next;
+    else rec = old;
+    const lead = rec === old ? old : next;
+    const other = lead === old ? next : old;
     return {
         ags_id: next.ags_id,
-        vod_id: vod,
-        started_at: next.started_at || when(old.started_at),
-        ended_at: next.ended_at || when(old.ended_at),
-        recording,
-        parts: next.parts || cleanParts(old.parts),
+        vod_id: rec.vod_id,
+        started_at: lead.started_at || other.started_at,
+        ended_at: lead.ended_at || other.ended_at,
+        recording: rec.recording,
+        finalized: rec.finalized,
+        parts: rec.recording === 'ready' ? rec.parts : null,
     };
 }
 
@@ -371,35 +407,61 @@ function createSessionReports({ store, config, log = console, sharing = null, on
      *   - a stream-only write that finds the tool's report adds its stream to it (the race between Live's attach and
      *     its stream-only write);
      *   - the tool's report that finds a stream-only one takes its place: its summary, steps and proof replace the
-     *     placeholder, the stream (with its times and recording) stays, a time the tool did not send keeps the
-     *     stream's, and the audience stays what it is (a later write never widens it);
+     *     placeholder, the stream (with its times and recording) stays, and a time the tool did not send keeps the
+     *     stream's;
      *   - anything else is a retry and changes nothing.
+     *
+     * The tool's content is shared no wider than the tool's own write would have been: the report's audience becomes
+     * the narrower of what it has now and what this write starts with (startingAudience), before the content is
+     * there. A later write never widens it. The stream part is merged on its own (mergeStreamInto), so a stream
+     * message that lands at the same moment is never overwritten by what this write read before it.
      */
     async function reconcile(existing, clean, raw) {
         if (clean.stream_only) {
-            if (clean.stream) await saveStream(existing.id, mergeStream(existing.stream, raw && raw.stream));
+            if (clean.stream) await mergeStreamInto(existing.id, raw && raw.stream);
             return;
         }
         if (!isStreamOnly(existing)) return;
-        const stream = clean.stream ? mergeStream(existing.stream, raw && raw.stream) : existing.stream;
+        const allowed = await startingAudience(clean.owner, raw && raw.visibility);
+        const narrowed = await shares.narrow(existing, allowed);
+        if (narrowed.changed) {
+            await db.prepare('UPDATE report_sessions SET visibility = ?, updated_at = now() WHERE id = ?')
+                .run(shares.visibilityFor(narrowed.audience), existing.id);
+        }
         await db.prepare(`UPDATE report_sessions SET task_title = ?, task_url = COALESCE(?, task_url),
                 started_at = COALESCE(?, started_at), ended_at = COALESCE(?, ended_at),
                 worked_seconds = GREATEST(?, worked_seconds), outcome = ?, stopped_because = ?, summary = ?,
                 timeline = ?::jsonb, outputs = ?::jsonb, proof = ?::jsonb, cost_usd = ?, models = ?::jsonb,
-                highlights = ?::jsonb, stream = ?::jsonb, updated_at = now()
+                highlights = ?::jsonb, updated_at = now()
             WHERE id = ? AND summary = ?`)
             .run(clean.task_title, clean.task_url, clean.started_at, clean.ended_at, clean.worked_seconds, clean.outcome,
                 clean.stopped_because, clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs),
                 JSON.stringify(clean.proof), clean.cost_usd, JSON.stringify(clean.models), JSON.stringify(clean.highlights),
-                stream ? JSON.stringify(stream) : null, existing.id, STREAM_ONLY_SUMMARY);
+                existing.id, STREAM_ONLY_SUMMARY);
+        if (clean.stream) await mergeStreamInto(existing.id, raw && raw.stream);
     }
 
     function isStreamOnly(rep) {
         return Boolean(rep && rep.summary === STREAM_ONLY_SUMMARY && !(Array.isArray(rep.timeline) && rep.timeline.length));
     }
 
-    async function saveStream(id, stream) {
-        await db.prepare('UPDATE report_sessions SET stream = ?::jsonb, updated_at = now() WHERE id = ?').run(JSON.stringify(stream), id);
+    /**
+     * Merge a stream message into the stored stream part, atomically: the write only lands on the stream it was merged
+     * with (compare and set), and a message that lost the race merges again with what the winner stored. Two
+     * overlapping messages - the stream's end and its recording's finalization - both count, in either order.
+     */
+    async function mergeStreamInto(id, incoming) {
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+            const row = await db.prepare('SELECT stream FROM report_sessions WHERE id = ?').get(id);
+            if (!row) return null;
+            const current = rowToReport({ stream: row.stream }).stream;
+            const next = mergeStream(current, incoming);
+            const out = await db.prepare(`UPDATE report_sessions SET stream = ?::jsonb, updated_at = now()
+                WHERE id = ? AND stream IS NOT DISTINCT FROM ?::jsonb RETURNING id`)
+                .run(JSON.stringify(next), id, current == null ? null : JSON.stringify(current));
+            if (out && out.rows && out.rows.length) return next;
+        }
+        throw new Error('the stream part kept changing; try again');
     }
 
     /** One report, by id. */
@@ -579,10 +641,10 @@ function createSessionReports({ store, config, log = console, sharing = null, on
      */
     async function attachStream({ source, task_ref: taskRef, owner, stream }) {
         if (!db || !stream || !stream.ags_id || !owner || !source || !taskRef) return null;
-        const row = await db.prepare('SELECT id, stream FROM report_sessions WHERE source = ? AND task_ref = ? AND owner = ?')
+        const row = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ? AND owner = ?')
             .get(String(source), String(taskRef), String(owner));
         if (!row) return null;
-        await saveStream(row.id, mergeStream(rowToReport(row).stream, stream));
+        await mergeStreamInto(row.id, stream);
         return { id: row.id, url: urlFor(row.id) };
     }
 
@@ -599,5 +661,5 @@ function normalizeTopic(value) {
 
 module.exports = {
     createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE, SOURCES, TASK_REF_RE,
-    cleanStream, mergeStream, cleanParts, recordingSecond, forViewer, moment, STREAM_ONLY_SUMMARY,
+    cleanStream, storedStream, mergeStream, cleanParts, recordingSecond, forViewer, moment, STREAM_ONLY_SUMMARY,
 };

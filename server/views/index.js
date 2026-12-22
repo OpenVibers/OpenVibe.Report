@@ -21,7 +21,7 @@ const sc = require('openvibe-shared/showcase');
 const rooms = require('openvibe-shared/rooms');
 const { asset } = require('../assets');
 const datasetsLib = require('../datasets');
-const { forViewer, recordingSecond, cleanParts } = require('../session-reports');
+const { forViewer, recordingSecond, cleanParts, storedStream } = require('../session-reports');
 
 const NAME = 'OpenVibe.Report';
 
@@ -796,13 +796,15 @@ function sessionReport({ report: rep, signedIn = false, isOwner = false, audienc
     // report is shared, so nobody else is shown that it exists, where it is, or that there was none (forViewer, the
     // same copy the JSON and Search give).
     rep = forViewer(rep, isOwner);
-    const stream = isOwner && rep.stream && rep.stream.ags_id ? rep.stream : null;
-    const recording = stream && stream.recording !== 'unavailable' ? videoHref(stream.vod_id, null) : null;
-    // ready: linked; pending: Live has not sent the recording yet; unavailable: it is gone, or its id is not one.
-    const recordingState = !stream ? null : recording ? 'ready'
+    const stream = isOwner ? storedStream(rep.stream) : null;
+    // ready: finalized with a verified timeline, linked and its steps placed; unverified: linked, no step placed;
+    // pending: there is no recording yet; unavailable: it is gone, or its id is not one.
+    const recording = stream && (stream.recording === 'ready' || stream.recording === 'unverified')
+        ? videoHref(stream.vod_id, null) : null;
+    const recordingState = !stream ? null : recording ? stream.recording
         : (stream.recording === 'unavailable' || stream.vod_id) ? 'unavailable' : 'pending';
-    // DESK-04: each step's moment, only on the recording's verified playback timeline (recordingSecond).
-    const placed = recording && cleanParts(stream.parts) ? stream : null;
+    // DESK-04: each step's moment, only on a finalized recording's own verified timeline (recordingSecond).
+    const placed = recordingState === 'ready' && cleanParts(stream.parts) ? stream : null;
     const out = reportOutcome(rep);
     const proof = rep.proof || {};
     const total = proof.tests ? (Number(proof.tests.passed) || 0) + (Number(proof.tests.failed) || 0) : 0;
@@ -858,7 +860,7 @@ function sessionReport({ report: rep, signedIn = false, isOwner = false, audienc
     let note = '';
     if (isOwner && recordingState === 'pending') note = 'The recording is still being prepared. Its link and each step’s moment appear here when it is ready.';
     else if (isOwner && recordingState === 'unavailable') note = 'The recording is not available. This report is the whole record of the session.';
-    else if (isOwner && recordingState === 'ready' && !placed && steps.length) note = 'The steps are not marked in the recording: its timeline is not verified yet.';
+    else if (isOwner && recordingState === 'unverified' && steps.length) note = 'The steps are not marked in the recording: its timeline is not verified yet.';
     else if (isOwner && !stream && !watch.length) note = 'No recording. This report is the whole record of the session.';
     if (watch.length || note) {
         body += '<section aria-labelledby="rp-wa-h"><h2 id="rp-wa-h">Watch</h2>'

@@ -11,7 +11,13 @@
  *     recording, and the owner is told when the recording is still being made or is gone;
  *   - a step is placed in the recording only on its verified playback timeline: a joined recording plays the part
  *     after a gap from where the first part stopped, and a gap, a trimmed piece, the end, a missing timeline or a time
- *     that is not a time gets no link.
+ *     that is not a time gets no link;
+ *   - the recording is pending, unverified or ready, and only a finalized one (`recording: 'ready'` with its own
+ *     timeline) is ready: Live's stream-end message as it is today is unverified, and a replacement recording never
+ *     plays on the old one's timeline;
+ *   - the stream-end message and the finalization merge to the same answer in either order and when they overlap,
+ *     and a tool's report that joins a stream-only one keeps its steps and the finalized recording;
+ *   - the tool's content never reaches a wider audience than its own write would have had.
  */
 const assert = require('assert');
 const crypto = require('crypto');
@@ -19,7 +25,8 @@ const { createSsoClient } = require('openvibe-sdk/sso');
 const { boot, check, done } = require('./helpers/boot');
 const views = require('../server/views');
 const { describeSession } = require('../server/search-index');
-const { recordingSecond, cleanParts, STREAM_ONLY_SUMMARY } = require('../server/session-reports');
+const { createSessionReports, recordingSecond, cleanParts, STREAM_ONLY_SUMMARY } = require('../server/session-reports');
+const sharing = require('../server/sharing');
 
 const OWNER = 'usr_01JAN2C3D4E5F6G7H8J9K0MNPS';
 const OTHER = 'usr_N2FW9P3GXAQ4HYBR5JZCS6K0DT';
@@ -70,8 +77,11 @@ function body(over = {}) {
     };
 }
 
+// Live's stream part once its recording is finalized: `recording: 'ready'` with the recording's verified timeline.
 const STREAM = { source: 'actor', task_ref: 'tsk_desk04_a', ags_id: 'ags_desk04', vod_id: '4821', owner: OWNER,
-    started_at: '2026-12-21T10:05:00.000Z', ended_at: '2026-12-21T10:20:00.000Z', parts: JOINED };
+    started_at: '2026-12-21T10:05:00.000Z', ended_at: '2026-12-21T10:20:00.000Z', recording: 'ready', parts: JOINED };
+// The same message without the finalization, as Live's buildStreamReport sends it at the stream's end today.
+const { recording: _final, parts: _timeline, ...ENDED } = STREAM;
 
 (async () => {
     const verifyServiceToken = async (tok) => {
@@ -97,7 +107,7 @@ const STREAM = { source: 'actor', task_ref: 'tsk_desk04_a', ags_id: 'ags_desk04'
 
         await check('the attached stream keeps when it ran, its recording and its verified timeline', async () => {
             assert.deepStrictEqual(rep.stream, { ags_id: 'ags_desk04', vod_id: '4821', started_at: '2026-12-21T10:05:00.000Z',
-                ended_at: '2026-12-21T10:20:00.000Z', recording: 'ready', parts: JOINED });
+                ended_at: '2026-12-21T10:20:00.000Z', recording: 'ready', finalized: true, parts: JOINED });
         });
 
         await check('anyone else sees the report without the recording, on the page and in the JSON', async () => {
@@ -158,7 +168,7 @@ const STREAM = { source: 'actor', task_ref: 'tsk_desk04_a', ags_id: 'ags_desk04'
 
         await check('the tool\'s report written after the stream-only one takes its place, keeping the stream', async () => {
             const only = await sendStream({ source: 'actor', task_ref: 'tsk_late', ags_id: 'ags_late', vod_id: '4825', owner: OWNER,
-                started_at: '2026-12-21T10:05:00.000Z', ended_at: '2026-12-21T10:20:00.000Z', parts: JOINED, visibility: 'private' });
+                started_at: '2026-12-21T10:05:00.000Z', ended_at: '2026-12-21T10:20:00.000Z', recording: 'ready', parts: JOINED, visibility: 'private' });
             assert.strictEqual(only.status, 201, 'no tool report yet: a stream-only one');
             const sid = only.json().id;
             const before = await reports.get(sid);
@@ -199,12 +209,19 @@ const STREAM = { source: 'actor', task_ref: 'tsk_desk04_a', ags_id: 'ags_desk04'
             assert.strictEqual(pending.stream.recording, 'pending');
             assert.ok(views.sessionReport({ report: pending, signedIn: true, isOwner: true }).includes('The recording is still being prepared'), 'the owner sees it is pending');
             assert.ok(!views.sessionReport({ report: pending, isOwner: false }).includes('being prepared'), 'nobody else does');
-            // An older Live: no times, no timeline, the recording now ready.
+            // An older Live: no times, no timeline, a recording that is not finalized.
             const legacy = await sendStream({ source: 'actor', task_ref: 'tsk_retry', ags_id: 'ags_retry', vod_id: '4827', owner: OWNER });
             assert.strictEqual(legacy.status, 200);
+            const unverified = await reports.get(sid);
+            assert.deepStrictEqual(unverified.stream, { ags_id: 'ags_retry', vod_id: '4827', started_at: '2026-12-21T10:05:00.000Z',
+                ended_at: '2026-12-21T10:20:00.000Z', recording: 'unverified', finalized: false, parts: null });
+            const linked = views.sessionReport({ report: unverified, signedIn: true, isOwner: true });
+            assert.ok(linked.includes('href="https://openvibe.video/v/4827">The recording</a>') && !linked.includes('rp-step-at'));
+            // The finalization.
+            await sendStream({ ...STREAM, task_ref: 'tsk_retry', ags_id: 'ags_retry', vod_id: '4827' });
             const ready = await reports.get(sid);
             assert.deepStrictEqual(ready.stream, { ags_id: 'ags_retry', vod_id: '4827', started_at: '2026-12-21T10:05:00.000Z',
-                ended_at: '2026-12-21T10:20:00.000Z', recording: 'ready', parts: JOINED });
+                ended_at: '2026-12-21T10:20:00.000Z', recording: 'ready', finalized: true, parts: JOINED });
             assert.ok(views.sessionReport({ report: ready, signedIn: true, isOwner: true }).includes('?t=170">Watch from 2:50'));
         });
 
@@ -227,7 +244,7 @@ const STREAM = { source: 'actor', task_ref: 'tsk_desk04_a', ags_id: 'ags_desk04'
             const sid = (await t.get('/internal/session-reports', { json: body({ task: { title: 'Gone', ref: 'tsk_gone' } }), headers: AUTH })).json().id;
             await sendStream({ ...STREAM, task_ref: 'tsk_gone', ags_id: 'ags_gone' });
             await sendStream({ source: 'actor', task_ref: 'tsk_gone', ags_id: 'ags_gone', owner: OWNER, recording: 'unavailable' });
-            await sendStream({ ...STREAM, task_ref: 'tsk_gone', ags_id: 'ags_gone' });
+            await sendStream({ ...ENDED, task_ref: 'tsk_gone', ags_id: 'ags_gone' });
             const r = await reports.get(sid);
             assert.strictEqual(r.stream.recording, 'unavailable');
             const own = views.sessionReport({ report: r, signedIn: true, isOwner: true });
@@ -289,6 +306,147 @@ const STREAM = { source: 'actor', task_ref: 'tsk_desk04_a', ags_id: 'ags_desk04'
             assert.ok(own.includes('href="https://openvibe.video/v/4829">The recording</a>'));
             assert.ok(!own.includes('rp-step-at'), 'no step is placed on a guess');
             assert.ok(own.includes('its timeline is not verified yet'));
+        });
+
+        // ── 4. The tool's content keeps its own audience (review of feaf3c70, point 1) ──
+
+        await check('late-tool-audience: a tool\'s report joining an Everyone stream-only report is shared no wider than its own write', async () => {
+            // Live names the stream's own audience: the stream was public, so the stream-only report is Everyone's.
+            const only = await sendStream({ ...ENDED, task_ref: 'tsk_aud', ags_id: 'ags_aud', visibility: 'public' });
+            assert.strictEqual(only.status, 201);
+            const sid = only.json().id;
+            assert.strictEqual((await t.get('/api/v1/session-reports/' + sid)).status, 200, 'the stream-only report is Everyone\'s');
+            // The tool names no audience (the S3 default) and the owner has no default: its own write would be Only me.
+            const late = await t.get('/internal/session-reports', { json: body({ task: { title: 'Private errand', ref: 'tsk_aud' }, visibility: 'private' }), headers: AUTH });
+            assert.strictEqual(late.status, 200);
+            assert.strictEqual(late.json().id, sid);
+            const r = await reports.get(sid);
+            assert.strictEqual(r.timeline.length, 8, 'the tool\'s steps joined');
+            assert.strictEqual(await sharing.audienceOf(r), 'private', 'the audience came down to the tool\'s');
+            assert.strictEqual(r.visibility, 'private', 'and the column an older release reads');
+            for (const headers of [{}, asOther]) {
+                assert.strictEqual((await t.get('/api/v1/session-reports/' + sid, { headers })).status, 404, 'the JSON');
+                const page = await t.get('/s/' + sid, { headers });
+                assert.ok(!page.text.includes('Pick the seat'), 'the page');
+            }
+            assert.ok(!(await reports.listPublic({ limit: 500 })).some((x) => x.id === sid), 'out of every public list');
+            assert.strictEqual((await t.get('/s/' + sid, { headers: asOwner })).status, 200, 'the owner still opens it');
+            // Everyone's tool report joining an Everyone stream-only report stays Everyone's: narrowing never widens.
+            const open = await sendStream({ ...ENDED, task_ref: 'tsk_aud2', ags_id: 'ags_aud2', visibility: 'public' });
+            await t.get('/internal/session-reports', { json: body({ task: { title: 'Public errand', ref: 'tsk_aud2' }, visibility: 'public' }), headers: AUTH });
+            assert.strictEqual(await sharing.audienceOf(await reports.get(open.json().id)), 'public');
+        });
+
+        // ── 5. Pending and finalized messages in either order and overlapping (point 2) ──
+
+        // A Report whose database lets one other write land right after the first read of the stored stream part (the
+        // overlap of two deliveries), the same way test/session-report-dock-link.test.js races the unread mark.
+        function racingReports(competitor) {
+            const real = t.ctx.store.db;
+            let armed = competitor;
+            const prepare = (sql) => {
+                const stmt = real.prepare(sql);
+                return new Proxy(stmt, {
+                    get(target, key) {
+                        if (key !== 'get') { const v = target[key]; return typeof v === 'function' ? v.bind(target) : v; }
+                        return async (...args) => {
+                            const row = await target.get(...args);
+                            if (armed && /^\s*SELECT\s+(\*|[^;]*\bstream\b)[^;]*FROM report_sessions\b/i.test(sql)) {
+                                const run = armed;
+                                armed = null;
+                                await run();
+                            }
+                            return row;
+                        };
+                    },
+                });
+            };
+            const db = new Proxy(real, { get: (target, key) => (key === 'prepare' ? prepare : (typeof target[key] === 'function' ? target[key].bind(target) : target[key])) });
+            const r = createSessionReports({ store: { db }, config: t.config, log: { warn() {}, info() {}, log() {}, error() {} } });
+            return { reports: r, fired: () => armed === null };
+        }
+
+        await check('overlap-stream: a stream-end retry that overlaps the finalization never takes the ready recording back', async () => {
+            const sid = (await t.get('/internal/session-reports', { json: body({ task: { title: 'Overlap', ref: 'tsk_ovl' } }), headers: AUTH })).json().id;
+            await sendStream({ ...ENDED, task_ref: 'tsk_ovl', ags_id: 'ags_ovl', vod_id: null });
+            const race = racingReports(() => reports.writeStream({ ...STREAM, task_ref: 'tsk_ovl', ags_id: 'ags_ovl' }));
+            await race.reports.writeStream({ ...ENDED, task_ref: 'tsk_ovl', ags_id: 'ags_ovl', vod_id: null });
+            assert.ok(race.fired(), 'the finalization landed during the retry');
+            const r = await reports.get(sid);
+            assert.strictEqual(r.stream.recording, 'ready', JSON.stringify(r.stream));
+            assert.strictEqual(r.stream.vod_id, '4821');
+            assert.deepStrictEqual(r.stream.parts, JOINED);
+        });
+
+        await check('overlap-steps: a tool\'s report joining while the finalization lands keeps both its steps and the ready recording', async () => {
+            const only = await sendStream({ ...ENDED, task_ref: 'tsk_ovl2', ags_id: 'ags_ovl2', vod_id: null });
+            const sid = only.json().id;
+            const race = racingReports(() => reports.writeStream({ ...STREAM, task_ref: 'tsk_ovl2', ags_id: 'ags_ovl2' }));
+            const out = await race.reports.write(body({ task: { title: 'Joined late', ref: 'tsk_ovl2' } }));
+            assert.ok(race.fired(), 'the finalization landed while the tool\'s report joined');
+            assert.strictEqual(out.id, sid);
+            const r = await reports.get(sid);
+            assert.strictEqual(r.timeline.length, 8, 'the steps');
+            assert.strictEqual(r.stream.recording, 'ready', JSON.stringify(r.stream));
+            assert.deepStrictEqual(r.stream.parts, JOINED, 'and the timeline');
+            assert.ok(views.sessionReport({ report: r, signedIn: true, isOwner: true }).includes('?t=125">Watch from 2:05'));
+        });
+
+        await check('either-order: the stream-end message and the finalization give the same stream part in both orders', async () => {
+            // The stream-end message: a recording id Live had then, and a provisional end.
+            const end = { ...ENDED, vod_id: '4830', ended_at: '2026-12-21T10:19:30.000Z' };
+            const fin = { ...STREAM, vod_id: '4831' };
+            const results = [];
+            for (const [ref, order] of [['tsk_ord_a', [end, fin]], ['tsk_ord_b', [fin, end]]]) {
+                const sid = (await t.get('/internal/session-reports', { json: body({ task: { title: 'Order', ref } }), headers: AUTH })).json().id;
+                for (const m of order) assert.strictEqual((await sendStream({ ...m, task_ref: ref, ags_id: 'ags_' + ref })).status, 200);
+                const { ags_id: _id, ...rest } = (await reports.get(sid)).stream;
+                results.push(rest);
+            }
+            assert.deepStrictEqual(results[0], results[1]);
+            assert.deepStrictEqual(results[0], { vod_id: '4831', started_at: '2026-12-21T10:05:00.000Z', ended_at: '2026-12-21T10:20:00.000Z',
+                recording: 'ready', finalized: true, parts: JOINED });
+        });
+
+        // ── 6. Pending, unverified and ready; a replacement recording (points 3 and 4) ──
+
+        await check('unverified: Live\'s stream-end message as it is today is linked for the owner and places no step', async () => {
+            const sid = (await t.get('/internal/session-reports', { json: body({ task: { title: 'Today', ref: 'tsk_today' } }), headers: AUTH })).json().id;
+            // buildStreamReport's fields (OpenVibe.Live server/agent-streams/report.js), plus a timeline nobody finalized.
+            await sendStream({ ...ENDED, task_ref: 'tsk_today', ags_id: 'ags_today', vod_id: '4832', worked_seconds: 900, visibility: 'private', parts: JOINED });
+            const r = await reports.get(sid);
+            assert.strictEqual(r.stream.recording, 'unverified');
+            assert.strictEqual(r.stream.finalized, false);
+            assert.strictEqual(r.stream.parts, null, 'a timeline that was not finalized is not kept');
+            const own = views.sessionReport({ report: r, signedIn: true, isOwner: true });
+            assert.ok(own.includes('href="https://openvibe.video/v/4832">The recording</a>'));
+            assert.ok(!own.includes('rp-step-at') && !own.includes('?t='), 'no step placed');
+            assert.ok(own.includes('its timeline is not verified yet'));
+        });
+
+        await check('replacement: a replacement recording never plays on the old recording\'s timeline', async () => {
+            const sid = (await t.get('/internal/session-reports', { json: body({ task: { title: 'Replaced', ref: 'tsk_repl' } }), headers: AUTH })).json().id;
+            await sendStream({ ...STREAM, task_ref: 'tsk_repl', ags_id: 'ags_repl' });
+            assert.strictEqual((await reports.get(sid)).stream.recording, 'ready');
+            // Live finalizes a replacement recording, without a timeline for it.
+            await sendStream({ ...ENDED, task_ref: 'tsk_repl', ags_id: 'ags_repl', vod_id: '5001', recording: 'ready' });
+            const r = await reports.get(sid);
+            assert.strictEqual(r.stream.vod_id, '5001');
+            assert.strictEqual(r.stream.recording, 'unverified');
+            assert.strictEqual(r.stream.parts, null, 'the old timeline went with the old recording');
+            const own = views.sessionReport({ report: r, signedIn: true, isOwner: true });
+            assert.ok(own.includes('href="https://openvibe.video/v/5001">The recording</a>'));
+            assert.ok(!own.includes('rp-step-at') && !own.includes('4821'), 'no step on the old seek map, no old recording');
+            // A late stream-end message with yet another id does not undo the finalization.
+            await sendStream({ ...ENDED, task_ref: 'tsk_repl', ags_id: 'ags_repl', vod_id: '5002' });
+            assert.strictEqual((await reports.get(sid)).stream.vod_id, '5001');
+            // The replacement's own timeline makes it ready on that timeline.
+            const own2 = [{ stream_offset_sec: 0, start_sec: 0, duration_sec: 900 }];
+            await sendStream({ ...STREAM, task_ref: 'tsk_repl', ags_id: 'ags_repl', vod_id: '5001', parts: own2 });
+            const ready = await reports.get(sid);
+            assert.deepStrictEqual(ready.stream.parts, own2);
+            const html = views.sessionReport({ report: ready, signedIn: true, isOwner: true });
+            assert.ok(html.includes('href="https://openvibe.video/v/5001?t=220">Watch from 3:40</a>'), 'the replacement\'s own mapping');
         });
     } finally {
         await t.close();
