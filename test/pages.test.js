@@ -8,7 +8,9 @@ const assert = require('assert');
 const { boot, check, done, defaults } = require('./helpers/boot');
 
 (async () => {
-    const t = await boot();
+    const fixtureNow = Date.parse('2026-12-22T17:05:00.000Z');
+    let now = fixtureNow;
+    const t = await boot({ now: () => now });
     try {
         const pages = [
             ['/', ['OpenVibe.Report', '77,408', 'A lead take', 'Seattle']],
@@ -31,6 +33,28 @@ const { boot, check, done, defaults } = require('./helpers/boot');
                 for (const value of expected) assert.ok(r.text.includes(value), `missing ${value}`);
             });
         }
+
+        await check('chart HTML cache ends at UTC bucket boundaries and returns to two minutes', async () => {
+            const cases = [
+                ['2026-12-22T17:13:31.000Z', 89],
+                ['2026-12-22T17:15:00.000Z', 120],
+                ['2026-12-22T17:58:10.500Z', 109],
+                ['2026-12-22T17:58:31.000Z', 89],
+                ['2026-12-22T18:00:00.000Z', 120],
+            ];
+            try {
+                for (const [at, seconds] of cases) {
+                    now = Date.parse(at);
+                    for (const path of ['/', '/stats?days=30', '/traffic']) {
+                        const r = await t.get(path);
+                        assert.strictEqual(r.status, 200, path);
+                        assert.strictEqual(r.headers.get('cache-control'), `public, max-age=${seconds}`, `${path} at ${at}`);
+                    }
+                }
+            } finally {
+                now = fixtureNow;
+            }
+        });
 
         await check('every Rundown page canonicalises to OpenVibe.Live, and the rest to Report', async () => {
             const canon = {

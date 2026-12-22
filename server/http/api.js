@@ -548,6 +548,16 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         return res.json({ days, reports });
     });
 
+    // The caller's one unread report (DESK-04): how many reports they have not opened yet, and the newest as the single
+    // item the Dock shows. Opening the report clears it, from the report or through the Dock's link, so Report keeps
+    // the only copy of what was read. The owner's alone: signed out is 401.
+    r.get('/me/session-reports/unread', async (req, res) => {
+        if (!sessionReports) return problem(req, res, 503, 'report.no_database', 'Report has no database in this process.');
+        const viewer = sharing.viewerOf(req.user);
+        if (!viewer) return problem(req, res, 401, 'auth.sign_in_required', 'Sign in to read your agents.');
+        return res.json(await sessionReports.unreadFor(viewer.subject.id));
+    });
+
     // ── Session reports (Agent Streams S3), in the sharing system's four audiences ─────────────────────
     //
     // The share row decides through canView, exactly as the page does: a report of Specific people is a 404 for a
