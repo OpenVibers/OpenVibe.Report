@@ -396,7 +396,7 @@ ${crawlers(doc)}
     return body;
 }
 
-function viewsPage({ chartNow = Date.now(), user, doc, days = 30, showReal = false, canShare = false, error = '' } = {}) {
+function viewsPage({ chartNow = Date.now(), user, doc, days = 30, showReal = false, canShare = false, csv = false, error = '' } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
     const username = String((user && user.username) || '');
     // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
@@ -417,6 +417,7 @@ ${publicVsReal(doc)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
+${csv && !unavailable ? `<p class="rp-vw-csv"><a class="rp-btn is-quiet" href="/views.csv?days=${esc(String(days))}" download>Download CSV</a> <span class="rp-fine">Your counts day by day. Private to you: no viewer names or ids.</span></p>` : ''}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
