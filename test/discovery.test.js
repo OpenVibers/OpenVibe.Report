@@ -13,7 +13,8 @@ const { boot, check, done } = require('./helpers/boot');
 const STATUS_UPDATED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'STATUS.json'), 'utf8')).updated;
 
 (async () => {
-    const t = await boot();
+    // Discovery checks the usual HTML policy; the production cache shortens near a UTC chart boundary.
+    const t = await boot({ now: () => Date.parse('2026-12-22T17:05:00.000Z') });
     try {
         await check('robots.txt: public pages crawlable, /api/ disallowed, the sitemap named', async () => {
             const r = await t.get('/robots.txt');
