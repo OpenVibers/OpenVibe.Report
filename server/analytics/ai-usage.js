@@ -118,11 +118,15 @@ async function rollup(store, { days = 14 } = {}) {
     return { days: list.length, rows: n };
 }
 
-/** The raw records go after 90 days; the roll-ups stay. */
+/**
+ * The raw records go after 90 days; the roll-ups stay. The raw event copies kept in report_events before 12-22 (the
+ * same calls, naming the person) go on the same day as their records, so no copy outlives the retention.
+ */
 async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}) {
     const floor = new Date(now - days * 86400000).toISOString().slice(0, 10);
     const r = await store.db.prepare('DELETE FROM report_ai_usage WHERE day < ?::date').run(floor);
-    return { raw: Number(r && r.changes) || 0 };
+    const e = await store.db.prepare("DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND (occurred_at IS NULL OR occurred_at < ?::date)").run(floor);
+    return { raw: Number(r && r.changes) || 0, events: Number(e && e.changes) || 0 };
 }
 
 /** One row of a group, ready to be answered with. */
@@ -263,12 +267,16 @@ async function exportFor(store, subject) {
     };
 }
 
-/** ADR-033: the same rows are erased with the account. The roll-ups of other people are not touched. */
+/**
+ * ADR-033: the same rows are erased with the account, with any raw event copy of their calls. The roll-ups of other
+ * people are not touched. The account deletion itself goes through server/identity/account-data.js.
+ */
 async function eraseFor(store, subject) {
     if (!subject) throw new TypeError('eraseFor needs a subject');
     const records = await store.db.prepare('DELETE FROM report_ai_usage WHERE subject = ?').run(subject);
     const days = await store.db.prepare('DELETE FROM report_ai_usage_days WHERE subject = ?').run(subject);
-    return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0 };
+    const events = await store.db.prepare("DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ?").run(subject);
+    return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0, events: Number(events && events.changes) || 0 };
 }
 
 // ── One person's own rows (plan L41 R1) ────────────────────────────────────────────────────────────────────────

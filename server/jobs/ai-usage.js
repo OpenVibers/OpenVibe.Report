@@ -22,7 +22,7 @@ function createAiUsageJobs({ config = {}, store = null, now = () => Date.now(), 
         try {
             const rolled = await aiUsage.rollup(store, { days: cfg.aiUsageRollupDays || 14 });
             const pruned = await aiUsage.prune(store, { now: now(), days: cfg.aiUsageRetentionDays || aiUsage.RAW_RETENTION_DAYS });
-            return { days: rolled.days, rows: rolled.rows, raw_pruned: pruned.raw };
+            return { days: rolled.days, rows: rolled.rows, raw_pruned: pruned.raw, events_pruned: pruned.events };
         } catch (err) {
             const msg = String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200);
             log.warn('[OpenVibe.Report] the AI meter roll-up failed: ' + msg);

@@ -73,6 +73,8 @@ function delivery(event) {
             assert.strictEqual(again.status, 200, again.text);
             assert.strictEqual(again.json().duplicate, true, again.text);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 1, 'one row');
+            assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_events WHERE topic = 'ai.call.recorded'"), 0,
+                'no raw copy naming the person outlives its record');
         });
 
         await check('the same run under another event id is still one record', async () => {
@@ -132,6 +134,17 @@ function delivery(event) {
             assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
         });
 
+        await check('raw copies of AI calls kept before 12-22 expire with the records', async () => {
+            const legacy = (id, at) => db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES (?, 'ai', 'ai.call.recorded', ?, ?::jsonb)")
+                .run(id, at, JSON.stringify({ subject: SUBJECT, run_id: id }));
+            await legacy('evt_LEGACY_OLD', '2026-07-01T10:00:00.000Z');
+            await legacy('evt_LEGACY_NEW', '2026-10-30T10:00:00.000Z');
+            const out = await createAiUsageJobs({ config: t.config, store: t.ctx.store, now: () => NOW }).runOnce();
+            assert.strictEqual(out.events_pruned, 1, JSON.stringify(out));
+            const left = await db.prepare("SELECT event_id FROM report_events WHERE topic = 'ai.call.recorded'").all();
+            assert.deepStrictEqual(left.map((r) => r.event_id), ['evt_LEGACY_NEW'], 'the copy inside the 90 days stays until its record goes');
+        });
+
         await check('ADR-033: the records and the roll-ups leave with the account', async () => {
             const aiUsage = require('../server/analytics/ai-usage');
             const store = t.ctx.store;
@@ -142,6 +155,7 @@ function delivery(event) {
             const erased = await aiUsage.eraseFor(store, SUBJECT);
             assert.strictEqual(erased.records, 1, 'the record is erased');
             assert.strictEqual(erased.days, 1, 'the roll-up is erased');
+            assert.strictEqual(erased.events, 1, 'the raw copy is erased');
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 0);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 0);
         });
