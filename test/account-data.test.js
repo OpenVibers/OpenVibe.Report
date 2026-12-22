@@ -18,7 +18,7 @@ const { createNetworkSender, uncovered } = require('openvibe-sdk/account-data');
 const { TABLES, EXEMPT } = require('../server/identity/account-data');
 const aiUsage = require('../server/analytics/ai-usage');
 const { recordEvent } = require('../server/analytics/ingest');
-const { lockingDb } = require('../server/identity/account-data');
+const { lockingDb, AI_USAGE_FILE } = require('../server/identity/account-data');
 const { ERASE_LOCK } = require('../server/identity/erased');
 
 const { recordUsage } = aiUsage;
@@ -68,6 +68,14 @@ async function startNetworkStub() {
         await t.ctx.sessionReports.write(report(B, 'B fixes a bug'));
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(A, 'alice_vis', 'Alice');
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(B, 'bob_vis', 'Bob');
+        // A shares their report with Specific people (B) and starts new reports at that audience: the sharing scope the
+        // export does not carry, which the note must not claim.
+        const aReport = await t.ctx.store.db.prepare('SELECT id FROM report_sessions WHERE owner = ?').get(A);
+        await t.ctx.store.db.prepare(`INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('report', 'session-report', ?, ?::jsonb, 'people')
+            ON CONFLICT (service, kind, resource_id) DO UPDATE SET audience = 'people'`).run(aReport.id, JSON.stringify({ type: 'user', id: A }));
+        await t.ctx.store.db.prepare(`INSERT INTO share_members (service, kind, resource_id, subject, role, added_by, added_at) VALUES ('report', 'session-report', ?, ?::jsonb, 'viewer', ?::jsonb, now())`)
+            .run(aReport.id, JSON.stringify({ type: 'user', id: B }), JSON.stringify({ type: 'user', id: A }));
+        await t.ctx.store.db.prepare("INSERT INTO report_session_defaults (owner_subject, audience) VALUES (?, 'people')").run(A);
         const db = t.ctx.store.db;
         const usage = (who, run, at = RECENT) => t.ctx.store.tx((tx) => recordUsage(tx, { subject: who, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 10, output: 5, at }));
         for (const [who, run] of [[A, 'run_alice_call'], [B, 'run_bob_call'], [A2, 'run_alias_call'], [`user:${A}`, 'run_alice_prefixed']]) {
@@ -103,6 +111,21 @@ async function startNetworkStub() {
             assert.ok(!text.includes('run_alice_expired'), 'the expired raw record is nowhere in the export');
         });
 
+        await check('sharing-scope: the note names exactly the files in the copy and does not claim who a report is shared with', async () => {
+            const part = stub.calls.find((c) => c.url === `/internal/account-exports/${EXP}/parts`);
+            assert.ok(part, 'the export part reached Network');
+            const { TABLES } = require('../server/identity/account-data');
+            const names = part.body.files.map((f) => f.name).sort();
+            assert.deepStrictEqual(names, [...TABLES.map((x) => x.file).filter(Boolean), AI_USAGE_FILE].sort(), 'the copy is the table files and the raw AI records, no share rows');
+            assert.ok(!JSON.stringify(part.body.files).includes(B), "the people A shared a report with are not in A's copy");
+            const note = String(part.body.note || '');
+            assert.ok(!/how you share/i.test(note), `the note does not claim the sharing is exported: ${note}`);
+            for (const x of TABLES) assert.ok(note.toLowerCase().includes(String(x.says || '').toLowerCase()) && x.says, `the note names ${x.file}`);
+            assert.match(note, /Who each report is shared with is not in the copy; it is erased with the account\./);
+            const defaults = part.body.files.find((f) => f.name === 'session_report_defaults.json');
+            assert.strictEqual(defaults.content[0].audience, 'people', 'the default audience is in the copy, as the note says');
+        });
+
         await check("a deletion erases A's reports and keeps B's", async () => {
             const res = await send(deleteEvent);
             assert.strictEqual(res.status, 200, res.text);
@@ -116,6 +139,9 @@ async function startNetworkStub() {
             }
             const raw = await db.prepare("SELECT payload->>'subject' AS subject FROM report_events WHERE topic = 'ai.call.recorded'").all();
             assert.deepStrictEqual(raw.map((r) => r.subject), [B], "A's raw AI call copies (every form, the alias's too) are erased and B's remains");
+            const shares = await db.prepare("SELECT COUNT(*)::int AS n FROM shares WHERE service = 'report' AND owner_subject->>'id' = ?").get(A);
+            const members = await db.prepare("SELECT COUNT(*)::int AS n FROM share_members WHERE service = 'report'").get();
+            assert.deepStrictEqual([shares.n, members.n], [0, 0], "A's share row and its member list are erased, as the note says");
             assert.ok(stub.calls.some((c) => c.url === `/internal/account-deletions/${DEL}/confirmations`), 'the deletion is confirmed to Network');
         });
 

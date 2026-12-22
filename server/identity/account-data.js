@@ -29,15 +29,29 @@ const SERVICE = 'report';
 const ROW_LIMIT = 5000;
 /** The raw AI records' export file: written by extraExport below, with the retention's cutoff. */
 const AI_USAGE_FILE = 'ai_usage.json';
-// Every table here carries the report_refuse_erased trigger (migrations/0021); the account-data test checks it.
+// Every table here carries the report_refuse_erased trigger (migrations/0021, 0022); the account-data test checks it.
+// `says` is how a person reads the file: the export note and the home page's "Your data" line are built from it, so
+// neither can name something the copy does not carry. report_ai_usage has no file of its own: extraExport writes
+// ai_usage.json from it with the retention's cutoff.
 const TABLES = [
-    { table: 'report_sessions', subject: 'owner', value: subjectForms, file: 'session_reports.json', erase: 'delete' },
-    { table: 'report_session_defaults', subject: 'owner_subject', value: subjectForms, file: 'session_report_defaults.json', erase: 'delete' },
-    { table: 'report_view_visibility', subject: 'subject', value: subjectForms, file: 'view_visibility.json', erase: 'delete' },
-    { table: 'report_ai_usage', subject: 'subject', value: subjectForms, file: null, erase: 'delete' },
-    { table: 'report_ai_usage_days', subject: 'subject', value: subjectForms, file: 'ai_usage_days.json', order: 'day', erase: 'delete' },
-    { table: 'report_me_stats', subject: 'subject', value: subjectForms, file: 'my_stats.json', order: 'updated_at', erase: 'delete' },
+    { table: 'report_sessions', subject: 'owner', value: subjectForms, file: 'session_reports.json', erase: 'delete', says: 'your agent session reports' },
+    { table: 'report_session_defaults', subject: 'owner_subject', value: subjectForms, file: 'session_report_defaults.json', erase: 'delete', says: 'the audience your new reports start with' },
+    { table: 'report_view_visibility', subject: 'subject', value: subjectForms, file: 'view_visibility.json', erase: 'delete', says: 'your Show my real numbers choice' },
+    { table: 'report_ai_usage', subject: 'subject', value: subjectForms, file: null, erase: 'delete', says: 'your AI usage records' },
+    { table: 'report_ai_usage_days', subject: 'subject', value: subjectForms, file: 'ai_usage_days.json', order: 'day', erase: 'delete', says: 'your AI usage day totals' },
+    { table: 'report_me_stats', subject: 'subject', value: subjectForms, file: 'my_stats.json', order: 'updated_at', erase: 'delete', says: 'your own stats with what you chose to publish' },
 ];
+// Who each report is shared with lives in the sharing system's rows (shares, share_members), which name other people:
+// those rows are erased with the account (extraErase below) but are not exported, so the copy must not claim them.
+const NOT_EXPORTED = 'Who each report is shared with is not in the copy';
+
+/** "a, b and c": what Report adds to a person's copy, in the order of TABLES. */
+function exportedList() {
+    const says = TABLES.map((t) => t.says);
+    return says.length > 1 ? `${says.slice(0, -1).join(', ')} and ${says[says.length - 1]}` : says.join('');
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const NOTE = `${cap(exportedList())}. ${NOT_EXPORTED}; it is erased with the account. The network's metrics and the Rundown are not yours to export.`;
 
 const EXEMPT = Object.freeze({
     account_data_events: 'the export and deletion log itself: it keeps a redelivered deletion from running twice',
@@ -96,9 +110,9 @@ function create({ db, log = console, now = () => Date.now(), retentionDays = aiU
                 }
             }
         },
-        note: 'Your agent session reports, how you share them, your Show my real numbers choice, your AI usage records and day totals, and your own stats with what you chose to publish. The network\'s metrics and the Rundown are not yours to export.',
+        note: NOTE,
         log,
     });
 }
 
-module.exports = { create, TABLES, EXEMPT, TOPICS, SERVICE, lockingDb };
+module.exports = { create, TABLES, EXEMPT, TOPICS, SERVICE, NOTE, NOT_EXPORTED, exportedList, lockingDb, AI_USAGE_FILE };

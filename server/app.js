@@ -29,6 +29,7 @@ const contracts = require('openvibe-contracts');
 const cache = require('openvibe-shared/cache-policy');
 
 const configLib = require('./config');
+const { IMG_SRC } = require('./img-src');
 const { openStore } = require('./db');
 const { createNetworkClient } = require('./data/network');
 const { createSearchTrendsClient } = require('./data/search-trends');
@@ -185,7 +186,8 @@ async function createApp(opts = {}) {
                 fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com', 'https://cdnjs.cloudflare.com'],
                 // Cards show the readings' own pictures: a stream's thumbnail comes from Live and a post's screenshot
                 // from Community (the sources of the Rundown's takes), so both origins are allowed here and nowhere wider.
-                imgSrc: ["'self'", 'data:', 'https://openvibe.network', 'https://openvibe.media', 'https://openvibe.live', 'https://openvibe.community'],
+                // The cards read the same list (server/img-src.js) and draw their fallback for any other picture.
+                imgSrc: [...IMG_SRC],
                 // The feed's preview videos (ov-home.js watchPreview, the menu's Feed): without media-src, default-src 'self' refused them (2026-11-20).
                 mediaSrc: ["'self'", 'blob:', 'https:'],
                 connectSrc: ["'self'", 'https://openvibe.network', 'https://openvibe.media', 'https://openvibe.chat', 'https://cloudflareinsights.com', 'https://openvibe.events'],
