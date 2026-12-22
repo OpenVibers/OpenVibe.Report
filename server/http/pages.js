@@ -218,6 +218,14 @@ function createPageRoutes(ctx) {
         }
         res.status(status).set('Cache-Control', cacheControl).type('html').send(html);
     }
+    // A request whose page a person is shown: a GET, not a HEAD (headers only) and not a speculative fetch, which a
+    // browser sends as Sec-Purpose: prefetch / prefetch;prerender (Chrome's older Purpose, Firefox's X-Moz).
+    function isShownView(req) {
+        if (req.method !== 'GET') return false;
+        const purpose = [req.get('sec-purpose'), req.get('purpose'), req.get('x-purpose'), req.get('x-moz')]
+            .filter(Boolean).join(' ').toLowerCase();
+        return !/\b(prefetch|prerender|preview)\b/.test(purpose);
+    }
     function notFound(req, res) {
         return send(req, res, views.notFound(), 404, res.get('Cache-Control') || CACHE);
     }
@@ -341,7 +349,23 @@ function createPageRoutes(ctx) {
         // people the report is shared with — and Cloudflare on our zones does not honour Vary or Authorization, so a
         // public header there could hand the owner's page to the next visitor. Signed in is always private, no-store.
         const cacheControl = audience === 'public' && !viewer ? CACHE : 'private, no-store';
-        return send(req, res, views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members }), 200, cacheControl);
+        const html = views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members });
+        // The owner opened it (here, or through the Dock's link): its one unread mark clears, once the page is
+        // rendered and only for a real view. A HEAD or a browser's prefetch/prerender shows nothing, so it leaves the
+        // mark for the visit that does. A failure never costs the page.
+        if (isOwner && isShownView(req)) await sessionReports.markRead(rep.id, rep.owner).catch(() => false);
+        return send(req, res, html, 200, cacheControl);
+    });
+
+    // The same report by the session it is about (DESK-04): /s/<source>/<task id>, the id the Dock's row already has,
+    // so a finished Codes task links to /s/codes/<its id>. The share row decides exactly as above, and anyone it does
+    // not let in gets the same 404 a missing report gets, so the link never says whether a session has a report.
+    r.get('/s/:source/:ref', async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        const rep = sessionReports ? await sessionReports.getByTask(String(req.params.source || ''), String(req.params.ref || '')) : null;
+        if (!rep) return notFound(req, res);
+        if (!(await sharing.canView(sharing.viewerOf(req.user), rep))) return notFound(req, res);
+        return res.redirect(302, '/s/' + encodeURIComponent(rep.id));
     });
 
     r.get('/rundown/t/:slug', async (req, res) => {
@@ -414,13 +438,16 @@ function createPageRoutes(ctx) {
         const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
         if (!subject) return send(req, res, creatorViews.viewsSignedOut('/views'), 200, 'private, no-store');
         const days = viewsDocs.viewDays(req.query.days) || 30;
-        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days).catch(() => null) : null;
+        // Real counts are read fresh on every request (never cached), so the moment they came back is their age: the
+        // document stamps it as each count read returns, before any slower read beside them finishes.
+        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days, { clock: chartNow }).catch(() => null) : null;
+        const readAt = doc ? doc.read_at : null;
         const showReal = ctx.viewVisibility ? await ctx.viewVisibility.settingForOwner(user).catch(() => false) : false;
         const error = typeof req.query.error === 'string' ? req.query.error.slice(0, 200) : '';
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
         const csv = Boolean(ctx.config.viewsCsv);
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
     });
 
     // The same numbers as a download (REPORT_VIEWS_CSV, off by default): only the signed-in creator's own days, private
@@ -466,12 +493,13 @@ function createPageRoutes(ctx) {
         if (!subject) return send(req, res, creatorViews.viewsSignedOut(ref ? `/views/i?service=${encodeURIComponent(ref.service)}&kind=${encodeURIComponent(ref.kind)}&id=${encodeURIComponent(ref.id)}` : '/views'), 200, 'private, no-store');
         if (!ref) return send(req, res, creatorViews.viewsProblem({ title: 'Not an item', text: 'An item is named by its service, kind and id.' }), 404, 'private, no-store');
         const days = viewsDocs.viewDays(req.query.days) || 30;
-        const out = viewsData ? await viewsDocs.itemDoc(viewsData, { user, subject, ref, days }).catch(() => ({ status: 'down' })) : { status: 'down' };
+        const out = viewsData ? await viewsDocs.itemDoc(viewsData, { user, subject, ref, days, clock: chartNow }).catch(() => ({ status: 'down' })) : { status: 'down' };
         // A stranger learns nothing more from this page than from an item that was never counted.
         if (out.status === 'not_found' || out.status === 'denied') return send(req, res, creatorViews.viewsProblem({ title: 'Nothing to show', text: 'Nothing of yours was counted under this item in this window.' }), 404, 'private, no-store');
         if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
+        const readAt = out.doc.read_at;
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
-        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
     });
 
     r.get('/people/:subject', async (req, res) => {
