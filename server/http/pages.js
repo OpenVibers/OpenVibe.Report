@@ -421,7 +421,24 @@ function createPageRoutes(ctx) {
         const error = typeof req.query.error === 'string' ? req.query.error.slice(0, 200) : '';
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+        const csv = Boolean(ctx.config.viewsCsv);
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+    });
+
+    // The same numbers as a download (REPORT_VIEWS_CSV, off by default): only the signed-in creator's own days, private
+    // and never cached. Off, it is a plain 404, as if it did not exist.
+    r.get('/views.csv', async (req, res) => {
+        if (!ctx.config.viewsCsv) return notFound(req, res);
+        res.set('Cache-Control', 'private, no-store');
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return res.status(401).type('text/plain; charset=utf-8').send('Sign in to download your views.\n');
+        const days = viewsDocs.viewDays(req.query.days) || 30;
+        const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days, { includeLive: false }).catch(() => null) : null;
+        if (!doc) return res.status(503).type('text/plain; charset=utf-8').send('The view counts did not answer just now. Try again in a minute.\n');
+        const to = /^\d{4}-\d{2}-\d{2}$/.test(String(doc.to || '')) ? `-to-${doc.to}` : '';
+        return res.status(200).set('Content-Disposition', `attachment; filename="openvibe-views-${days}d${to}.csv"`)
+            .type('text/csv; charset=utf-8').send(viewsDocs.meCsv(doc));
     });
 
     r.get('/views/i', async (req, res) => {

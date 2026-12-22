@@ -81,6 +81,10 @@ function load(env = process.env) {
         networkJwksUrl: `${trim(env.OV_NETWORK_JWKS_URL || env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000')}/api/.well-known/jwks`,
         issuer: trim(env.OV_NETWORK_ISSUER || networkPublicUrl),
 
+        // The creator's own views as a CSV download (/views.csv, plan card 56): off until an operator sets
+        // REPORT_VIEWS_CSV=1. Their own day-by-day counts only, private and never cached; no item or viewer ids.
+        viewsCsv: env.REPORT_VIEWS_CSV === '1',
+
         // Drill mode: the jobs that would change numbers stay off while a drill runs.
         drill: env.REPORT_DRILL === '1' || env.REPORT_DRILL === 'true',
 
