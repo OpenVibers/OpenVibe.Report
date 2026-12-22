@@ -25,6 +25,9 @@ async function adminDoc(viewsData, days = 30) {
         viewsData.aggregate({ scope: 'site', days, offset_days: days, limit: 1 }, { real: true }),
     ]);
     if (!sites || !creators || !previous) return null;
+    if (!viewsNumbers.validTotals(sites.totals) || !viewsNumbers.validTotals(creators.totals) || !viewsNumbers.validTotals(previous.totals)) return null;
+    if (!viewsNumbers.validRows(sites.rows) || !viewsNumbers.validRows(creators.rows)) return null;
+    if (sites.daily != null && !viewsNumbers.validRows(sites.daily)) return null;
     return {
         days, from: sites.from, to: sites.to,
         totals: sites.totals,
@@ -131,8 +134,13 @@ function daysSection(doc) {
 }
 
 function adminPage({ user, doc, days = 30, error = '' } = {}) {
-    const windowText = doc && doc.from && doc.to ? ` · ${esc(doc.from)} to ${esc(doc.to)}` : '';
-    const down = !doc || !doc.totals;
+    const validDoc = Boolean(doc && viewsNumbers.validTotals(doc.totals)
+        && (!doc.previous || !doc.previous.totals || viewsNumbers.validTotals(doc.previous.totals))
+        && (!doc.by_site || viewsNumbers.validRows(doc.by_site))
+        && (!doc.by_creator || viewsNumbers.validRows(doc.by_creator))
+        && (!doc.by_day || viewsNumbers.validRows(doc.by_day)));
+    const windowText = validDoc && doc.from && doc.to ? ` · ${esc(doc.from)} to ${esc(doc.to)}` : '';
+    const down = !validDoc;
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Views · admin${windowText}</p><h1>Network views</h1>
 <p class="rp-lede">Public views beside the people who really watched across the network, by site, creator and day.</p>${tabs(days)}</div></header>
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
@@ -141,7 +149,7 @@ ${funnelSection(doc)}
 ${inflationSection(doc)}
 ${daysSection(doc)}
 <div class="rp-vw-cols">${sitesSection(doc)}${creatorsSection(doc)}</div>`}
-${doc ? `<p class="rp-fine">API: <code>/api/v1/views/admin?days=${esc(days)}</code></p>` : ''}`;
+${doc && validDoc ? `<p class="rp-fine">API: <code>/api/v1/views/admin?days=${esc(days)}</code></p>` : ''}`;
     return layout({ title: 'Network views', description: 'Network-wide public views beside the people who really watched, by site, creator and day.', body, active: '/views', robots: 'noindex, nofollow' });
 }
 

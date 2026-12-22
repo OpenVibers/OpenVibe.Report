@@ -238,6 +238,9 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
             viewsData.aggregate({ scope: 'site', days, offset_days: days, limit: 1 }, { real: true }),
         ]);
         if (!sites || !creators || !previous) return viewsDown(req, res);
+        if (!viewsNumbers.validTotals(sites.totals) || !viewsNumbers.validTotals(creators.totals) || !viewsNumbers.validTotals(previous.totals)
+            || !viewsNumbers.validRows(sites.rows) || !viewsNumbers.validRows(creators.rows)
+            || (sites.daily != null && !viewsNumbers.validRows(sites.daily))) return viewsDown(req, res);
         return res.json({
             days, from: sites.from, to: sites.to,
             totals: sites.totals,
