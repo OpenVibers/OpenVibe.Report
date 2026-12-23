@@ -44,10 +44,14 @@ async function startNetworkStub() {
 
 (async () => {
     const stub = await startNetworkStub();
-    const t = await boot({ db: true, env: { REPORT_EVENTS_SECRET: SECRET }, accountSend: createNetworkSender({ networkInternalUrl: stub.url, clientId: 'report', clientSecret: 'report-secret' }) });
+    // REPORT_SESSION_REVISIONS on here only so both people can have a dated revision (plan 106): the copy must carry
+    // every file the note names, and the revisions file is one of them.
+    const t = await boot({ db: true, env: { REPORT_EVENTS_SECRET: SECRET, REPORT_SESSION_REVISIONS: '1' }, accountSend: createNetworkSender({ networkInternalUrl: stub.url, clientId: 'report', clientSecret: 'report-secret' }) });
     try {
-        await t.ctx.sessionReports.write(report(A, 'A builds a page'));
-        await t.ctx.sessionReports.write(report(B, 'B fixes a bug'));
+        const aFirst = report(A, 'A builds a page');
+        const bFirst = report(B, 'B fixes a bug');
+        await t.ctx.sessionReports.write(aFirst);
+        await t.ctx.sessionReports.write(bFirst);
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(A, 'alice_vis', 'Alice');
         await t.ctx.store.db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(B, 'bob_vis', 'Bob');
         // A shares their report with Specific people (B) and starts new reports at that audience: the sharing scope the
@@ -58,6 +62,12 @@ async function startNetworkStub() {
         await t.ctx.store.db.prepare(`INSERT INTO share_members (service, kind, resource_id, subject, role, added_by, added_at) VALUES ('report', 'session-report', ?, ?::jsonb, 'viewer', ?::jsonb, now())`)
             .run(aReport.id, JSON.stringify({ type: 'user', id: B }), JSON.stringify({ type: 'user', id: A }));
         await t.ctx.store.db.prepare("INSERT INTO report_session_defaults (owner_subject, audience) VALUES (?, 'people')").run(A);
+        // Each owner opts in and their tool sends a newer version: one dated revision each, through the real path.
+        for (const [owner, first] of [[A, aFirst], [B, bFirst]]) {
+            await t.ctx.sessionReports.setRefreshOnSource(owner, true);
+            const again = await t.ctx.sessionReports.write({ ...first, ended_at: '2026-11-06T19:00:00.000Z', summary: `${first.task.title}: done, then tidied.` });
+            assert.strictEqual(again.revision, 1, `the newer version of ${owner}'s report left revision 1`);
+        }
         const send = (ev, secret = SECRET) => t.get('/internal/account-events', { method: 'POST', body: bodyOf(ev), headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(bodyOf(ev), secret) } });
 
         await check('a bad signature is refused', async () => {
@@ -81,7 +91,10 @@ async function startNetworkStub() {
             assert.ok(part, 'the export part reached Network');
             const { TABLES } = require('../server/identity/account-data');
             const names = part.body.files.map((f) => f.name).sort();
-            assert.deepStrictEqual(names, TABLES.map((x) => x.file).sort(), 'the copy is the three table files, no share rows');
+            assert.deepStrictEqual(names, TABLES.map((x) => x.file).sort(), 'the copy is one file per table, no share rows');
+            const revs = part.body.files.find((f) => f.name === 'session_report_revisions.json');
+            assert.deepStrictEqual(revs.content.map((r) => r.owner), [A], "A's copy carries A's one revision and not B's");
+            assert.ok(!JSON.stringify(revs.content).includes('then tidied'), 'a revision names what changed, never the text');
             assert.ok(!JSON.stringify(part.body.files).includes(B), "the people A shared a report with are not in A's copy");
             const note = String(part.body.note || '');
             assert.ok(!/how you share/i.test(note), `the note does not claim the sharing is exported: ${note}`);
@@ -96,6 +109,8 @@ async function startNetworkStub() {
             assert.strictEqual(res.status, 200, res.text);
             const left = await t.ctx.store.db.prepare('SELECT owner FROM report_sessions').all();
             assert.deepStrictEqual(left.map((r) => r.owner), [B]);
+            const revisions = await t.ctx.store.db.prepare('SELECT owner FROM report_session_revisions').all();
+            assert.deepStrictEqual(revisions.map((r) => r.owner), [B], "A's revisions are erased and B's remain");
             const consent = await t.ctx.store.db.prepare('SELECT subject FROM report_view_visibility').all();
             assert.deepStrictEqual(consent.map((r) => r.subject), [B], "A's consent row is erased and B's remains");
             const shares = await t.ctx.store.db.prepare("SELECT COUNT(*)::int AS n FROM shares WHERE service = 'report' AND owner_subject->>'id' = ?").get(A);
