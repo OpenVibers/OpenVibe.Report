@@ -19,7 +19,8 @@
  *              totals.pageviews      every site's pageviews and every network day
  *              totals.pageviews_prev every site's pageviews_prev
  *
- * A percentage is published only beside both of its sides. Running the rule twice changes nothing.
+ * A percentage is withheld when either side is withheld, or when it would give a small side back (see hidePct).
+ * Running the rule twice changes nothing.
  */
 const MIN_PUBLISHED = 5;
 const DAY_MS = 86_400_000;
@@ -35,12 +36,23 @@ function publishCount(v) {
 }
 
 /**
- * A change is published only beside both of its sides: with one side shown, the change and that side give the other
- * back (prev = now / (1 + pct)), so a side that is withheld or missing withholds the change too.
+ * A change and the side it is shown beside give the other side back (prev = now / (1 + pct / 100)). So a change is
+ * withheld when its current side is not shown, or its earlier side is withheld (present and null). When the answer
+ * leaves the earlier side out altogether (not withheld, just not sent), the change is withheld only when the side it
+ * gives back is a small count: a change rounded to a whole percent rebuilds a one-to-four side far closer than half a
+ * view, so rounding it to the nearest view finds every one of them. A change that gives back no number (0 now, -100%)
+ * discloses none.
  */
 function hidePct(map, nowKey, prevKey, pctKey) {
-    if (!map || !has(map, pctKey)) return;
-    if (map[nowKey] == null || map[prevKey] == null) map[pctKey] = null;
+    if (!map || !has(map, pctKey) || map[pctKey] == null) return;
+    const now = map[nowKey];
+    if (now == null) { map[pctKey] = null; return; }
+    if (has(map, prevKey)) { if (map[prevKey] == null) map[pctKey] = null; return; }
+    const ratio = 1 + Number(map[pctKey]) / 100;
+    if (!Number.isFinite(ratio)) { map[pctKey] = null; return; }
+    if (Number(now) === 0 && ratio === 0) return;
+    const implied = Number(now) / ratio;
+    if (!Number.isFinite(implied) || Math.round(implied) < MIN_PUBLISHED) map[pctKey] = null;
 }
 
 /**

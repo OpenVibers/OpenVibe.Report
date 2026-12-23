@@ -190,6 +190,22 @@ function rebuild(answer) {
         assert.strictEqual(hidden.sites[0].change_pct, null);
     });
 
+    await check('a change beside a side the answer leaves out stays unless it gives a small count back', () => {
+        const hidden = hideSmallCounts({
+            totals: { pageviews: 77408, change_pct: -25 },
+            sites: [
+                { id: 'big', pageviews: 32000, change_pct: 4 },           // 32000 / 1.04: about 30769 before, not small
+                { id: 'three', pageviews: 7, change_pct: 133 },           // 7 / 2.33: the 3 before, rounded to a whole percent
+                { id: 'five', pageviews: 10, change_pct: 100 },           // 10 / 2: 5 before, published
+                { id: 'gone', pageviews: 0, change_pct: -100 },           // nothing now gives no number before
+                { id: 'withheld', pageviews: 40, pageviews_prev: null, change_pct: 33 },
+            ],
+        });
+        assert.strictEqual(hidden.totals.change_pct, -25);
+        assert.deepStrictEqual(hidden.sites.map((s) => s.change_pct), [4, null, 100, -100, null]);
+        assert.deepStrictEqual(hideSmallCounts(hidden), hidden);
+    });
+
     const c = await boot({ data: { stats: CONSISTENT } });
     try {
         await check('the stats JSON, the downloads and the page with consistent totals give no hidden count back', async () => {
