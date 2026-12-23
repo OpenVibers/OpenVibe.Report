@@ -134,6 +134,54 @@ async function startNetworkStub() {
             const ran = await jobs.runPrune();
             assert.strictEqual(ran.pruned, 1, JSON.stringify(ran));
         });
+
+        const deleteAccount = async (subject, aliases = []) => {
+            const ev = { event_id: `evt_${ids.ulid()}`, event_type: 'network.account.deleted', source: 'network', payload: { deletion_id: `del_${ids.ulid()}`, subject, aliases } };
+            const body = JSON.stringify({ event: ev, seq: 1 });
+            const res = await t.get('/internal/account-events', { method: 'POST', body, headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(body, SECRET) } });
+            assert.strictEqual(res.status, 200, res.text);
+        };
+        const named = (id) => count('SELECT COUNT(*)::int AS n FROM report_events WHERE payload::text LIKE $1', [`%${id}%`]);
+
+        await check('the erasure stays: a stream event naming an erased creator or alias, arriving later, writes nothing', async () => {
+            // A was erased above. A corrected copy of A's stream 501, a new stream 503 and a started copy, all new event ids.
+            const late = [
+                { ...ended(501, A, 'alice_live'), event_id: 'evt_LATE501' },
+                ended(503, A, 'alice_live', '2026-12-22'),
+                { event_id: 'evt_LATESTART', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-22T09:00:00.000Z',
+                    payload: { stream_id: 504, channel: { username: 'alice_live', display_name: 'alice_live', subject: { type: 'user', id: `user:${A}` } } } },
+            ];
+            for (const ev of late) assert.strictEqual((await recordEvent(store, ev)).outcome, 'ignored:erased', ev.event_id);
+            assert.strictEqual((await recordEvent(store, late[0])).duplicate, true, 'a redelivery is acknowledged once');
+            // An account merged into C (C2) is fenced with it.
+            const C = ids.newId('user');
+            const C2 = ids.newId('user');
+            await deleteAccount(C, [C2]);
+            assert.strictEqual((await recordEvent(store, ended(701, C2, 'carol_live'))).outcome, 'ignored:erased');
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = ANY($1::text[])', [[A, C2]]), 0);
+            assert.strictEqual(await named(A), 0, "no raw copy names A again");
+            assert.strictEqual(await named(C2), 0, 'no raw copy names the alias');
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id IN (501, 503, 701)'), 0);
+            // Another creator's events still go through.
+            assert.strictEqual((await recordEvent(store, ended(602, B, 'bob_live', '2026-12-22'))).outcome, 'stream:recorded');
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [B]), 2);
+        });
+
+        await check('a deletion the previous release applied is backfilled: streams, raw copies and public rows go, and the fence holds', async () => {
+            const D = ids.newId('user');
+            await recordEvent(store, ended(801, D, 'dora_live'));
+            await recordEvent(store, { event_id: 'evt_RAWSTART801', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-20T09:00:00.000Z', payload: { stream_id: 801 } });
+            // What the previous release left: its deletion record, and D's stream facts untouched.
+            await db.exec("INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'deletion', $2, '{}'::jsonb, now())", [`del_${ids.ulid()}`, D]);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [D]), 1);
+            const sql = require('fs').readFileSync(require('path').join(__dirname, '..', 'migrations', '0022_erased_creators.sql'), 'utf8');
+            for (const stmt of sql.split(/;\s*\n/).map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter(Boolean)) await db.exec(stmt);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [D]), 0);
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id IN ('evt_RAW801', 'evt_RAWSTART801')"), 0);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id = 801'), 0);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [B]), 2, "B's streams stay");
+            assert.strictEqual((await recordEvent(store, ended(802, D, 'dora_live'))).outcome, 'ignored:erased');
+        });
     } finally {
         if (t.close) await t.close();
         await stub.close();

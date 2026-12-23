@@ -12,6 +12,14 @@
  * public rows by key or stream. Network-wide numbers come from Network's own stats and do not move. The channel/day
  * counts keyed by the username stay for now (a released username may belong to someone else by then).
  *
+ * The erasure stays. The deletion records each subject it erased (the account and its aliases) in
+ * report_erased_subjects as the SHA-256 of the bare usr_ id, never the id itself (the same table and key as the AI
+ * meter's fence). A live.stream.* event that names an erased creator and arrives later (a corrected copy, a delivery
+ * whose first try failed) is acknowledged and writes nothing: no raw copy, no stream row, no public row. The deletion
+ * holds advisory lock ERASE_LOCK exclusively and ingest shares it, so an event racing the deletion either commits
+ * first and is erased with the rest, or waits and is refused. Deletions applied before this release are backfilled by
+ * migrations/0022_erased_creators.sql.
+ *
  * The time limit. report_events is an audit copy nothing reads back; idempotency lives in report_inbox. With
  * REPORT_EVENTS_RETENTION_DAYS set, every topic's raw copy goes once the earlier of its occurred_at and received_at is
  * older than that many days (never fewer than MIN_RETENTION_DAYS). Unset or 0 keeps today's behaviour: nothing is
@@ -24,6 +32,8 @@ const MIN_RETENTION_DAYS = 7;
 const BATCH = 5000;
 const MAX_BATCHES = 40;
 const DAY_MS = 86_400_000;
+/** The advisory lock the deletion holds and every creator-naming ingest shares. */
+const ERASE_LOCK = 52033221;
 
 const bare = (s) => String(s || '').trim().replace(/^user:/, '');
 /** The account and its aliases in both forms a subject may be stored in (usr_… and user:usr_…). */
@@ -34,10 +44,18 @@ function subjectForms(subjects) {
 /** The public dataset's opaque creator key for a bare usr_ id (the same hash ingest writes). */
 const creatorKeyOf = (id) => crypto.createHash('sha256').update(`subject:${id}`).digest('hex');
 
+/** The tombstone key: the SHA-256 (hex) of the bare usr_ id. */
+const erasedKey = (id) => crypto.createHash('sha256').update(bare(id), 'utf8').digest('hex');
+
 /** Inside the deletion's transaction: the creator's streams, their raw copies and their public rows. */
 async function eraseCreator(t, subjects) {
     const { ids, forms } = subjectForms(subjects);
     if (!ids.length) return { report_streams: 0, report_events: 0, report_public_live_streams: 0 };
+    // Exclusive for the rest of the transaction: a stream event naming one of these ids waits, then sees the tombstone.
+    await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
+    for (const id of ids) {
+        await t.exec('INSERT INTO report_erased_subjects (subject_sha256) VALUES ($1) ON CONFLICT (subject_sha256) DO NOTHING', [erasedKey(id)]);
+    }
     const streamIds = (await t.many('SELECT stream_id FROM report_streams WHERE creator_subject = ANY($1::text[])', [forms]))
         .map((r) => String(r.stream_id));
     const events = await t.exec(`DELETE FROM report_events WHERE topic = ANY($1::text[])
@@ -46,6 +64,19 @@ async function eraseCreator(t, subjects) {
         [ids.map(creatorKeyOf), streamIds]);
     const streams = await t.exec('DELETE FROM report_streams WHERE creator_subject = ANY($1::text[])', [forms]);
     return { report_streams: Number(streams) || 0, report_events: Number(events) || 0, report_public_live_streams: Number(publicRows) || 0 };
+}
+
+/**
+ * Inside an ingest transaction (prepare/? handle): true when a live.stream.* payload names a creator whose account was
+ * erased. Takes the deletion's lock shared first, so a deletion in flight finishes before the answer.
+ */
+async function creatorErased(t, payload) {
+    const channel = payload && payload.channel && typeof payload.channel === 'object' ? payload.channel : null;
+    const subject = channel && channel.subject && typeof channel.subject === 'object' ? channel.subject : null;
+    const id = subject ? bare(subject.id) : '';
+    if (!id) return false;
+    await t.prepare('SELECT pg_advisory_xact_lock_shared(?::bigint)').get(ERASE_LOCK);
+    return Boolean(await t.prepare('SELECT 1 AS erased FROM report_erased_subjects WHERE subject_sha256 = ?').get(erasedKey(id)));
 }
 
 /** The retention in days, or 0 when it is off. A value below the floor is raised to it. */
@@ -69,4 +100,4 @@ async function pruneEvents(store, { days = 0, now = Date.now() } = {}) {
     return { off: false, pruned, days: keep, floor };
 }
 
-module.exports = { eraseCreator, pruneEvents, retentionDays, creatorKeyOf, subjectForms, STREAM_TOPICS, MIN_RETENTION_DAYS };
+module.exports = { eraseCreator, creatorErased, erasedKey, pruneEvents, retentionDays, creatorKeyOf, subjectForms, STREAM_TOPICS, MIN_RETENTION_DAYS, ERASE_LOCK };
