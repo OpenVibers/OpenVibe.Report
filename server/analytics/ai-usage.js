@@ -461,6 +461,41 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
     return { group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days }), source };
 }
 
+const LARGEST_MAX = 10;
+
+/**
+ * One person's most expensive calls in a range (plan 107, "Your largest AI jobs"): one row per call, read from the
+ * raw records, the costliest first. Only calls with a cost the meter recorded above zero are listed; a model or site
+ * the call did not name stays null, never a guess. The raw records reach back 90 days, so `from` is raised to the
+ * retention floor and answered as the day it really starts. A subject is required and is never taken from the query.
+ */
+async function personLargest(store, { subject, from = null, to = null, limit = 5, now = Date.now() } = {}) {
+    if (!subject) throw new TypeError('personLargest needs a subject');
+    const range = personRange({ from, to, now });
+    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const fromDay = range.from > floor ? range.from : floor;
+    const n = Math.max(1, Math.min(LARGEST_MAX, int(limit) || 5));
+    const sql = 'SELECT day::text AS day, attribution, model, provider, list_cost_usd, charged_usd, tokens_input, tokens_output, tokens_cache_read'
+        + ' FROM report_ai_usage WHERE subject = ? AND day >= ?::date AND day <= ?::date AND list_cost_usd > 0'
+        + ' ORDER BY list_cost_usd DESC, at DESC, record_key LIMIT ?';
+    const rows = fromDay > range.to ? [] : await store.db.prepare(sql).all(subject, fromDay, range.to, n);
+    const named = (v) => (v == null || String(v).trim() === '' ? null : String(v));
+    return {
+        from: fromDay, to: range.to, source: 'raw',
+        calls: rows.map((r) => ({
+            day: String(r.day).slice(0, 10),
+            site: named(String(r.attribution || '').replace(/^site:/, '')),
+            model: named(r.model),
+            provider: named(r.provider),
+            cost_usd: money(r.list_cost_usd),
+            charged_usd: money(r.charged_usd),
+            input_tokens: int(r.tokens_input),
+            output_tokens: int(r.tokens_output),
+            cached_tokens: int(r.tokens_cache_read),
+        })),
+    };
+}
+
 /** The ledger as one object: the routes, the job and the account tools share it. */
 function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
     if (!store) return null;
@@ -468,6 +503,7 @@ function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
         store,
         groups: PERSON_GROUPS,
         forPerson: (opts = {}) => personUsage(store, { now: now(), ...opts }),
+        largestForPerson: (opts = {}) => personLargest(store, { now: now(), ...opts }),
         usage: (opts = {}) => usage(store, opts),
         performance: (opts = {}) => performance(store, { now: now(), ...opts }),
         openTotals: (opts = {}) => openTotals(store, opts),
@@ -481,6 +517,6 @@ function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personRange, totalsOf, daily, openTotals,
+    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personLargest, personRange, totalsOf, daily, openTotals,
     performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, periodText, personInsights,
 };
