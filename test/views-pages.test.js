@@ -161,6 +161,25 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
             } finally { await app.close(); }
         });
 
+        await check('Day by day over HTTP: one reported day is drawn in its window; a reported zero is marked apart from a blank', async () => {
+            const daily = [{ day: '2026-12-14', views: 500, watched: 100 }];
+            const app = await boot({ sso, viewsData: fakeViews({ daily }), now });
+            try {
+                for (const path of ['/views?days=7', '/views/i?service=live&kind=clip&id=12&days=7']) {
+                    daily.length = 1;
+                    let { text, status } = await app.get(path, as(creator));
+                    assert.strictEqual(status, 200);
+                    assert.match(text, /<h2 id="rp-vw-day-h">Day by day<\/h2>/, `${path}: one day still draws the chart`);
+                    assert.match(text, /<figcaption><span>2026-12-10<\/span>[\s\S]*?<span>2026-12-16<\/span><\/figcaption>/, `${path}: on Media's 7-day window`);
+                    assert.match(text, /Blank: 6 days with no count from Media\./);
+                    daily.push({ day: '2026-12-15', views: 0, watched: 0 });
+                    ({ text } = await app.get(path, as(creator)));
+                    assert.match(text, /<g data-date="2026-12-15"><title>2026-12-15: 0 views, 0 watched<\/title><line class="rp-vw-d-zero"/, `${path}: the zero day is drawn as zero`);
+                    assert.match(text, /Blank: 5 days with no count from Media\. Dotted baseline: a count Media reported as 0\./, `${path}: and is not a gap`);
+                }
+            } finally { await app.close(); }
+        });
+
         await check('the last 48 hours: 48 bars, the tallest 100%, zero hours, an accessible table; people split and under-5 floor', async () => {
             const r = await t.get('/views?days=7', as(creator));
             const html = r.text;
