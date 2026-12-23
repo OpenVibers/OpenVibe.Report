@@ -460,7 +460,8 @@ function createPageRoutes(ctx) {
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
         const csv = Boolean(ctx.config.viewsCsv);
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+        const card = Boolean(ctx.config.viewsShareCard);
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, card, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
     });
 
     // The same numbers as a download (REPORT_VIEWS_CSV, off by default): only the signed-in creator's own days, private
