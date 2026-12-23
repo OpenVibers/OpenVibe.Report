@@ -58,6 +58,13 @@ async function startNetworkStub() {
         await t.ctx.store.db.prepare(`INSERT INTO share_members (service, kind, resource_id, subject, role, added_by, added_at) VALUES ('report', 'session-report', ?, ?::jsonb, 'viewer', ?::jsonb, now())`)
             .run(aReport.id, JSON.stringify({ type: 'user', id: B }), JSON.stringify({ type: 'user', id: A }));
         await t.ctx.store.db.prepare("INSERT INTO report_session_defaults (owner_subject, audience) VALUES (?, 'people')").run(A);
+        // Each person saved a Report view, and A shared theirs: A's view is in A's copy and goes with the account (its
+        // share row too); B's stays.
+        await t.ctx.store.db.prepare("INSERT INTO report_views (id, owner, name, sections, days) VALUES (?, ?, 'Alice weekly view', 'live', 7)").run(`rv_${ids.ulid()}`, A);
+        await t.ctx.store.db.prepare("INSERT INTO report_views (id, owner, name, sections, days) VALUES (?, ?, 'Bob monthly view', 'live', 30)").run(`rv_${ids.ulid()}`, B);
+        const aView = await t.ctx.store.db.prepare('SELECT id FROM report_views WHERE owner = ?').get(A);
+        await t.ctx.store.db.prepare(`INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('report', 'report-view', ?, ?::jsonb, 'link')
+            ON CONFLICT (service, kind, resource_id) DO UPDATE SET audience = 'link'`).run(aView.id, JSON.stringify({ type: 'user', id: A }));
         const send = (ev, secret = SECRET) => t.get('/internal/account-events', { method: 'POST', body: bodyOf(ev), headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(bodyOf(ev), secret) } });
 
         await check('a bad signature is refused', async () => {
@@ -74,6 +81,7 @@ async function startNetworkStub() {
             assert.ok(text.includes('A builds a page'), "A's report is in it");
             assert.ok(!text.includes('B fixes a bug'), "B's is not");
             assert.ok(text.includes('view_visibility.json') && text.includes('alice_vis') && !text.includes('bob_vis'), "A's Show my real numbers consent is exported, B's is not");
+            assert.ok(text.includes('report_views.json') && text.includes('Alice weekly view') && !text.includes('Bob monthly view'), "A's saved Report view is exported, B's is not");
         });
 
         await check('sharing-scope: the note names exactly the files in the copy and does not claim who a report is shared with', async () => {
@@ -81,7 +89,7 @@ async function startNetworkStub() {
             assert.ok(part, 'the export part reached Network');
             const { TABLES } = require('../server/identity/account-data');
             const names = part.body.files.map((f) => f.name).sort();
-            assert.deepStrictEqual(names, TABLES.map((x) => x.file).sort(), 'the copy is the three table files, no share rows');
+            assert.deepStrictEqual(names, TABLES.map((x) => x.file).sort(), 'the copy is the table files, no share rows');
             assert.ok(!JSON.stringify(part.body.files).includes(B), "the people A shared a report with are not in A's copy");
             const note = String(part.body.note || '');
             assert.ok(!/how you share/i.test(note), `the note does not claim the sharing is exported: ${note}`);
@@ -98,6 +106,8 @@ async function startNetworkStub() {
             assert.deepStrictEqual(left.map((r) => r.owner), [B]);
             const consent = await t.ctx.store.db.prepare('SELECT subject FROM report_view_visibility').all();
             assert.deepStrictEqual(consent.map((r) => r.subject), [B], "A's consent row is erased and B's remains");
+            const views = await t.ctx.store.db.prepare('SELECT owner FROM report_views').all();
+            assert.deepStrictEqual(views.map((r) => r.owner), [B], "A's saved view is erased and B's remains");
             const shares = await t.ctx.store.db.prepare("SELECT COUNT(*)::int AS n FROM shares WHERE service = 'report' AND owner_subject->>'id' = ?").get(A);
             const members = await t.ctx.store.db.prepare("SELECT COUNT(*)::int AS n FROM share_members WHERE service = 'report'").get();
             assert.deepStrictEqual([shares.n, members.n], [0, 0], "A's share row and its member list are erased, as the note says");
