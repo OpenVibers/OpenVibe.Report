@@ -238,6 +238,9 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
             viewsData.aggregate({ scope: 'site', days, offset_days: days, limit: 1 }, { real: true }),
         ]);
         if (!sites || !creators || !previous) return viewsDown(req, res);
+        if (!viewsNumbers.validTotals(sites.totals) || !viewsNumbers.validTotals(creators.totals) || !viewsNumbers.validTotals(previous.totals)
+            || !viewsNumbers.validRows(sites.rows) || !viewsNumbers.validRows(creators.rows)
+            || (sites.daily != null && !viewsNumbers.validRows(sites.daily))) return viewsDown(req, res);
         return res.json({
             days, from: sites.from, to: sites.to,
             totals: sites.totals,
@@ -545,6 +548,16 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         const reports = (await sessionReports.listForOwner(viewer.subject.id, { limit: 200 }))
             .filter((r) => { const at = Date.parse(r.created_at); return !Number.isFinite(at) || at >= from; });
         return res.json({ days, reports });
+    });
+
+    // The caller's one unread report (DESK-04): how many reports they have not opened yet, and the newest as the single
+    // item the Dock shows. Opening the report clears it, from the report or through the Dock's link, so Report keeps
+    // the only copy of what was read. The owner's alone: signed out is 401.
+    r.get('/me/session-reports/unread', async (req, res) => {
+        if (!sessionReports) return problem(req, res, 503, 'report.no_database', 'Report has no database in this process.');
+        const viewer = sharing.viewerOf(req.user);
+        if (!viewer) return problem(req, res, 401, 'auth.sign_in_required', 'Sign in to read your agents.');
+        return res.json(await sessionReports.unreadFor(viewer.subject.id));
     });
 
     // ── Session reports (Agent Streams S3), in the sharing system's four audiences ─────────────────────
