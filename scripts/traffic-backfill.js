@@ -9,9 +9,10 @@ const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
 const { createGunzip } = require('node:zlib');
 const { createTrafficCollector, trafficEntry } = require('../server/traffic/collect');
-const { createIncidentLedger, recordId, hourOf, HOUR, FROM, TO } = require('../server/traffic/incident-backfill');
+const {
+    createIncidentLedger, recordId, rotationName, hourOf, FROM, TO, RETAINED_ROTATIONS,
+} = require('../server/traffic/incident-backfill');
 
-const RETAINED_ROTATIONS = 14;
 const BATCH_SIZE = 4096;
 const BATCH_BYTES = 8 * 1024 * 1024;
 const MAX_LINE = 256 * 1024;
@@ -36,7 +37,7 @@ function timestamp(value) {
 function snapshots(file) {
     const files = [];
     for (let rotation = RETAINED_ROTATIONS; rotation >= 0; rotation--) {
-        const name = rotation === 0 ? file : rotation === 1 ? file + '.1' : file + '.' + rotation + '.gz';
+        const name = rotationName(file, rotation);
         try {
             const stat = fs.statSync(name);
             if (!stat.isFile()) throw new Error('Traffic input is not a file: ' + path.basename(name));

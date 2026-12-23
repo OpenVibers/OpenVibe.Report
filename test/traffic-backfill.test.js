@@ -155,6 +155,80 @@ const line = (time, url = '/') => JSON.stringify({
                 assert.equal((await runLive()).lines, 0);
             });
         }
+
+        await check('legacy live that resumed from byte 0 and later rotations moved on leaves no hour unrecoverable', async () => {
+            await prep(`TRUNCATE report_traffic_cursor, report_traffic_days, report_traffic_hours,
+                report_traffic_sources, report_traffic_countries, report_traffic_clients, report_traffic_ai_days`).run();
+            const log = path.join(dir, 'resumed.log');
+            // logrotate with delaycompress: .N.gz → .N+1.gz, .1 → .2.gz, the active file → .1, a new active file.
+            const rotate = (contents) => {
+                for (let n = 13; n >= 2; n--) {
+                    if (fs.existsSync(log + '.' + n + '.gz')) fs.renameSync(log + '.' + n + '.gz', log + '.' + (n + 1) + '.gz');
+                }
+                if (fs.existsSync(log + '.1')) {
+                    fs.writeFileSync(log + '.2.gz', gzipSync(fs.readFileSync(log + '.1')));
+                    // Kept, not unlinked, so the filesystem cannot hand its inode to the next active file.
+                    fs.renameSync(log + '.1', log + '.retired.' + fs.readdirSync(dir).length);
+                }
+                fs.renameSync(log, log + '.1');
+                fs.writeFileSync(log, contents);
+            };
+            // The pre-backfill collector: no receipts and no seeding mark survive its passes.
+            const legacyLive = async () => {
+                const result = await createTrafficCollector({ store, file: log, recent: null }).runOnce();
+                await prep("DELETE FROM report_traffic_cursor WHERE source <> 'nginx'").run();
+                return result.lines;
+            };
+            const fullHour = line('2026-12-18T00:20:00Z');
+            fs.writeFileSync(log, outsideBefore);
+            assert.equal(await legacyLive(), 1);
+            // The outage: every pass failed, so the cursor stayed in this file while nginx kept writing and rotating.
+            fs.appendFileSync(log, first + fullHour + fullHour);
+            rotate(line('2026-12-19T10:00:00Z') + line('2026-12-21T04:30:00Z'));
+            rotate(line('2026-12-21T04:50:00Z') + last);
+            // On resuming, neither inode matched the cursor, so the collector read the Dec 21 file from byte 0.
+            assert.equal(await legacyLive(), 2);
+            fs.appendFileSync(log, outsideAfter);
+            assert.equal(await legacyLive(), 1);
+            rotate(line('2026-12-22T10:00:00Z'));
+            assert.equal(await legacyLive(), 1);
+            rotate(line('2026-12-23T10:00:00Z'));
+            assert.equal(await legacyLive(), 1);
+            assert.ok(fs.existsSync(log + '.2.gz') && fs.existsSync(log + '.4.gz'), 'the Dec 21 file is now a gzip rotation');
+
+            const replay = () => backfill({ file: log, apply: true, store });
+            assert.deepEqual(await replay(), {
+                days: { '2026-12-17': 1, '2026-12-18': 2, '2026-12-19': 1, '2026-12-21': 3 }, written: 5, skipped: 2,
+            });
+            const byHour = async () => (await prep('SELECT hour, SUM(requests) AS count FROM report_traffic_hours GROUP BY hour ORDER BY hour').all())
+                .map(({ hour, count }) => [new Date(hour).toISOString(), Number(count)]);
+            const expected = [
+                ['2026-12-17T12:00:00.000Z', 2], ['2026-12-18T00:00:00.000Z', 2], ['2026-12-19T10:00:00.000Z', 1],
+                ['2026-12-21T04:00:00.000Z', 2], ['2026-12-21T22:00:00.000Z', 2],
+                ['2026-12-22T10:00:00.000Z', 1], ['2026-12-23T10:00:00.000Z', 1],
+            ];
+            assert.deepEqual(await byHour(), expected);
+            assert.equal((await replay()).written, 0);
+            assert.equal((await createTrafficCollector({ store, file: log, recent: null }).runOnce()).lines, 0);
+            assert.deepEqual(await byHour(), expected);
+        });
+
+        await check('seeding the legacy receipts refuses logs that rotate while it reads them', async () => {
+            await prep(`TRUNCATE report_traffic_cursor, report_traffic_days, report_traffic_hours,
+                report_traffic_sources, report_traffic_countries, report_traffic_clients, report_traffic_ai_days`).run();
+            const log = path.join(dir, 'moving.log');
+            fs.writeFileSync(log, first + last);
+            const live = createTrafficCollector({ store, file: log, recent: null });
+            assert.equal((await live.runOnce()).lines, 2);
+            await prep("DELETE FROM report_traffic_cursor WHERE source <> 'nginx'").run();
+            const { createIncidentLedger } = require('../server/traffic/incident-backfill');
+            const { trafficEntry } = require('../server/traffic/collect');
+            const ledger = createIncidentLedger(store, trafficEntry, {
+                afterRead: () => { fs.renameSync(log, log + '.1'); fs.writeFileSync(log, ''); },
+            });
+            await assert.rejects(store.tx(() => ledger.lock(log)), /rotated while/);
+            assert.deepEqual((await prep("SELECT source FROM report_traffic_cursor WHERE source <> 'nginx'").all()), []);
+        });
     } finally {
         if (ctx) await ctx.close();
         fs.rmSync(dir, { recursive: true, force: true });
