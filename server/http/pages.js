@@ -5,6 +5,7 @@
  *
  *   GET /                       stats 7 days + the Rundown + topics
  *   GET /stats?days=            7 | 30 | 90 (anything else is 30)
+ *   GET /transparency           public user-report counts from Network, with the read time
  *   GET /rundown                the Rundown + topics
  *   GET /rundown/t/:slug        one topic
  *   GET /rundown/e/:streamId    one stream as an episode
@@ -24,6 +25,7 @@ const express = require('express');
 const contracts = require('openvibe-contracts');
 const views = require('../views');
 const creatorViews = require('../views/creator-views');
+const adminViews = require('../views/admin-views');
 const viewsDocs = require('../views-docs');
 const trafficViews = require('../views/traffic');
 const traffic = require('../traffic/query');
@@ -87,6 +89,11 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: views.datasets({ dataset, live: liveDataset, days: windowDays }) };
     }
 
+    async function transparency() {
+        const data = network && typeof network.transparency === 'function' ? await network.transparency() : null;
+        return data ? { html: views.transparency({ data, readAt: data.read_at }) } : null;
+    }
+
     function developers() {
         return { html: views.developers() };
     }
@@ -107,7 +114,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: trafficViews.overview({ data, days, chartNow: now(), now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, state, datasets, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -288,6 +295,12 @@ function createPageRoutes(ctx) {
         const page = await publicPages.stats(normaliseDays(req.query.days));
         if (!page) return notFound(req, res);
         return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
+    });
+
+    r.get('/transparency', async (req, res) => {
+        const page = await publicPages.transparency();
+        if (!page) return notFound(req, res);
+        return send(req, res, page.html);
     });
 
     r.get('/datasets', async (req, res) => {
@@ -500,6 +513,20 @@ function createPageRoutes(ctx) {
         const readAt = out.doc.read_at;
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
         return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
+    });
+
+    // The network-wide views suite for admins and owners (views plan step 4): the same aggregates as
+    // GET /api/v1/views/admin, drawn for people. Private, never cached, and never shows a number to a non-admin.
+    r.get('/views/admin', async (req, res) => {
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return send(req, res, adminViews.adminSignedOut(), 200, 'private, no-store');
+        if (!adminViews.isViewsAdmin(user)) return send(req, res, adminViews.adminDenied({ user }), 403, 'private, no-store');
+        const days = viewsDocs.viewDays(req.query.days) || 30;
+        if (!viewsData) return send(req, res, adminViews.adminProblem({ text: 'The view store is not configured in this process.' }), 503, 'private, no-store');
+        const doc = await adminViews.adminDoc(viewsData, days).catch(() => null);
+        if (!doc) return send(req, res, adminViews.adminProblem(), 503, 'private, no-store');
+        return send(req, res, adminViews.adminPage({ user, doc, days }), 200, 'private, no-store');
     });
 
     r.get('/people/:subject', async (req, res) => {

@@ -1177,6 +1177,34 @@ function youSignedOut() {
     return layout({ title: 'Your numbers', description: 'Sign in to see your own numbers across OpenVibe.', body, active: '/you', robots: 'noindex, nofollow' });
 }
 
+function transparency({ data = {}, readAt = null } = {}) {
+    const months = Array.isArray(data.months) ? data.months : [];
+    const value = (v) => (v == null ? 'a few' : exact(v));
+    const reasonLabel = (k) => String(k == null ? '' : k).replace(/_/g, ' ');
+    const monthLabel = (m) => {
+        const match = /^(\d{4})-(\d{2})$/.exec(String(m || ''));
+        if (!match) return String(m || '');
+        const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
+        return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    };
+    const rows = months.map((row) => {
+        const reasons = row && row.by_reason && typeof row.by_reason === 'object' ? Object.entries(row.by_reason) : [];
+        return `<article class="rp-card"><h2>${esc(monthLabel(row && row.month))}</h2>`
+            + `<p><strong>Reports received:</strong> <span>${esc(value(row && row.received))}</span></p>`
+            + (reasons.length ? `<ul class="rp-transparency-reasons">${reasons.map(([k, v]) => `<li><span>${esc(reasonLabel(k))}</span> <span>${esc(value(v))}</span></li>`).join('')}</ul>` : '')
+            + '</article>';
+    }).join('');
+    const when = readAt ? ts(readAt) : null;
+    const read = when == null ? '<p class="rp-meta">Read time not given</p>'
+        : `<p class="rp-meta"><time datetime="${esc(new Date(when).toISOString())}">Read ${esc(dayTime(readAt))}</time></p>`;
+    const body = `<header class="rp-page-h"><p class="rp-kicker">Public safety counts</p><h1>Transparency</h1>`
+        + `<p class="rp-lede">How many reports people filed about other people, by finished month, from OpenVibe.Network.</p>${read}</header>`
+        + `<section aria-labelledby="rp-tr-h"><h2 id="rp-tr-h" class="rp-sr-only">Monthly report counts</h2>`
+        + (rows || '<p class="rp-meta">No monthly counts are available yet.</p>')
+        + `<p class="rp-meta">A few means fewer than ${esc(data.min_count || 5)}, or hidden so a small count cannot be worked out. No case details are published.</p></section>`;
+    return layout({ title: 'Transparency', description: 'Public counts of reports by month; a few means a small count, never zero.', body, active: '/', path: '/transparency' });
+}
+
 function developers() {
     const rows = [
         ['GET /api/v1/stats?days=30', 'The network\'s open numbers over 7, 30 or 90 days: page views, accounts, Live, OpenCoins and every site.'],
@@ -1584,4 +1612,4 @@ function notFound() {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p></header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };

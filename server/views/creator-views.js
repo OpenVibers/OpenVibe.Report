@@ -175,28 +175,57 @@ function activeWatchers(doc, { scope = 'creator', admin = false } = {}) {
 <p class="rp-vw-people-line"><b>${esc(line)}</b> <small>(active viewers from live heartbeats in the last 90 seconds, including anonymous sessions; counts only, never who)</small></p></section>`;
 }
 
-// Both independently reported counts share one scale, including their current UTC pace.
+// Media answers only the days that have a row (GROUP BY day), so a quiet or pruned day is missing, not zero. Lay the
+// reported days on the real UTC calendar of the window: a gap stays a blank slot, never closed up by even spacing and
+// never drawn as a counted zero. Undated or repeated days give null (nothing to place them by): the caller keeps their
+// order.
+const DAY_MS = 86400000;
+function calendar(rows, doc) {
+    const at = (key) => chartPace.bucketStart(key, 'day');
+    const own = rows.map((r) => at(r.day));
+    const from = at(doc.from), to = at(doc.to);
+    const times = own.concat(Number.isFinite(from) && Number.isFinite(to) && from <= to ? [from, to] : []);
+    const first = Math.min(...times), span = (Math.max(...times) - first) / DAY_MS + 1;
+    if (own.some((t) => !Number.isFinite(t)) || new Set(own).size !== own.length || span > 400) return null;
+    const byTime = new Map(rows.map((row, i) => [own[i], row]));
+    return Array.from({ length: span }, (_, i) => {
+        const t = first + i * DAY_MS;
+        return { day: new Date(t).toISOString().slice(0, 10), row: byTime.get(t) || null };
+    });
+}
+
+// Both independently reported counts share one scale, including their current UTC pace. One reported day is drawn in
+// its window like any other; a count Media reported as 0 gets a dotted mark on the baseline (never a bar, never a view),
+// while a day with no row, or a row with neither count, stays blank and is counted in the note.
 function daily(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
-    if (rows.length < 2) return '';
+    const slots = calendar(rows, doc) || (rows.length > 1 ? rows.map((row) => ({ day: row.day, row })) : null);
+    if (!rows.length || !slots) return '';
+    const unknown = (r) => num(r.views) == null && num(r.watched) == null;
+    // A slot not yet begun (or today before its first quarter) is not a gap, with or without a row: Media could not have
+    // counted it yet.
+    const blank = slots.filter((s) => chartPace.visible(chartPace.bucket(s.day, { chartNow })) && (!s.row || unknown(s.row))).length;
+    const zeros = rows.some((r) => chartPace.visible(r.b) && (num(r.views) === 0 || num(r.watched) === 0));
     const plottedRows = rows.filter((r) => chartPace.visible(r.b));
     const H = 150;
     const max = Math.max(1, ...plottedRows.map((r) => Math.max(
         chartPace.plotted(num(r.views) || 0, r.b), chartPace.plotted(num(r.watched) || 0, r.b))));
-    const w = 100 / rows.length;
+    const w = 100 / slots.length;
     const label = (r) => {
         const counts = [[num(r.views), 'views'], [num(r.watched), 'watched']].filter(([n]) => n != null);
         if (!counts.length) return `${r.day}: counts unavailable`;
         const actual = `${r.day}: ${counts.map(([n, name]) => `${exact(n)} ${name}`).join(', ')}`;
         return r.b.state === 'pace' ? `${actual} so far; on pace for ${counts.map(([n, name]) => `${exact(chartPace.estimate(n, r.b))} ${name}`).join(', ')}` : actual;
     };
-    const cols = rows.map((r, i) => {
-        if (!chartPace.visible(r.b)) return '';
+    const cols = slots.map(({ row: r }, i) => {
+        if (!r || !chartPace.visible(r.b)) return '';
         const dashed = r.b.state === 'pace' ? ' rp-chart-pace' : '';
         const attrs = dashed ? ' stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
         const bar = (value, x, cls) => {
             const actual = num(value);
-            if (actual == null || actual < 0 || (!actual && !dashed)) return '';
+            if (actual == null || actual < 0) return '';
+            // A zero stays on the baseline, today's pace included: 0 so far is on pace for 0, never a sliver of a bar.
+            if (!actual) return `<line class="rp-vw-d-zero" x1="${x.toFixed(2)}%" x2="${(x + w * 0.36).toFixed(2)}%" y1="${H - 1}" y2="${H - 1}" stroke-dasharray="1 2" vector-effect="non-scaling-stroke"/>`;
             const height = Math.max(1.5, (chartPace.plotted(actual, r.b) / max) * (H - 6));
             return `<rect class="${cls}${dashed}"${attrs} x="${x.toFixed(2)}%" y="${(H - height).toFixed(1)}" width="${(w * 0.36).toFixed(2)}%" height="${height.toFixed(1)}" rx="1.5"/>`;
         };
@@ -204,10 +233,13 @@ function daily(doc, chartNow) {
         return bars ? `<g data-date="${esc(r.day)}"><title>${esc(label(r))}</title>${bars}</g>` : '';
     }).join('');
     const legend = chartPace.todayNote(rows.map((r) => r.b));
-    const words = plottedRows.map(label).join('; ');
+    const days = (n) => `${n} ${n === 1 ? 'day' : 'days'}`;
+    const gaps = [blank ? `Blank: ${days(blank)} with no count from Media.` : '',
+        zeros ? 'Dotted baseline: a count Media reported as 0.' : ''].filter(Boolean).join(' ');
+    const words = plottedRows.map(label).join('; ') + (gaps ? `. ${gaps}` : '');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-day-h"><h2 id="rp-vw-day-h">Day by day</h2>
 <figure class="rp-vw-days"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${words}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>
-<figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure></section>`;
+<figcaption><span>${esc(slots[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(slots[slots.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}${gaps ? `<p class="rp-pace-note rp-vw-gaps">${esc(gaps)}</p>` : ''}</figure></section>`;
 }
 
 // A row's share of all public views; with no total from Media there is no share to draw, and it is not 0 %.
@@ -435,7 +467,8 @@ function viewsPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30,
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? `${activeWatchers(doc, { scope: 'creator' })}
-${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}` : `${silent ? kit.notice({ kind: 'info', text: 'OpenVibe.Media answered but sent no totals for this window. That is not the same as zero: the totals read Not reported, and anything it did measure is below.' }) : ''}
+${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}
+${daily(doc, chartNow)}` : `${silent ? kit.notice({ kind: 'info', text: 'OpenVibe.Media answered but sent no totals for this window. That is not the same as zero: the totals read Not reported, and anything it did measure is below.' }) : ''}
 ${headline(doc)}
 ${activeWatchers(doc, { scope: 'creator' })}
 ${last48(doc, chartNow)}

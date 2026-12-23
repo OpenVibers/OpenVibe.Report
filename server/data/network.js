@@ -91,7 +91,16 @@ function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         })).results || {};
     }
 
-    return { stats, history, feed, resolveName, resolveSubjects, cache, baseUrl, ttlMs: STATS_TTL_MS };
+    /** Network's public user-report transparency counts, stamped with when Report read them. */
+    async function transparency() {
+        const data = await requestJson(`${baseUrl}/api/v1/transparency/reports`, {
+            fetchImpl, log, timeoutMs, label: 'network report transparency',
+        });
+        if (data === null) return null;
+        return { ...data, read_at: new Date(now()).toISOString() };
+    }
+
+    return { stats, history, feed, resolveName, resolveSubjects, transparency, cache, baseUrl, ttlMs: STATS_TTL_MS };
 }
 
 module.exports = { createNetworkClient, STATS_TTL_MS };
