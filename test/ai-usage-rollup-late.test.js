@@ -39,7 +39,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
 (async () => {
     const existingMigrations = fs.mkdtempSync(path.join(os.tmpdir(), 'report-pre-reconcile-'));
     for (const file of fs.readdirSync(MIGRATIONS)) {
-        if (/^\d{4}_/.test(file) && file < '0022_') fs.copyFileSync(path.join(MIGRATIONS, file), path.join(existingMigrations, file));
+        if (/^\d{4}_/.test(file) && file < '0023_') fs.copyFileSync(path.join(MIGRATIONS, file), path.join(existingMigrations, file));
     }
     let t;
     let failed = 0;

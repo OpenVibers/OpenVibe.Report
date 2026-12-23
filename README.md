@@ -58,7 +58,7 @@ never invents a zero and never throws a source error at the reader.
   show what it read. Even an exact match across all saved measures does not identify the original calls. Calls
   proven outside the snapshot are added once; uncertain receipts and the original aggregate are kept unchanged.
   The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
-  before migration 0022 and restart those jobs only on the new version; the old jobs do not know this accounting state.
+  before migration 0023 and restart those jobs only on the new version; the old jobs do not know this accounting state.
 - **The AI Exchange aggregates** in `migrations/0005_ai_exchange.sql`: `report_ai_exchange_days` (day, model,
   provider access, requests, sandbox requests, the four token counts, exact nano-USD retail/shortfall/supply/margin),
   `report_ai_exchange_seen` (settlement ids already counted) and `report_ai_exchange_rejected` (invalid payloads).
