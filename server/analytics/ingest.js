@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const { createPgInbox } = require('openvibe-sdk/events');
 const { normaliseDays } = require('../data/source');
 const { isSettlementTopic } = require('./ai-exchange');
+const { creatorKeyOf } = require('./raw-events');
 
 const INBOX = 'report-events';
 const STATS_INBOX = 'network-stats';
@@ -285,7 +286,7 @@ function publicCreatorKey(payload) {
     const channel = payload && payload.channel && typeof payload.channel === 'object' ? payload.channel : {};
     const subject = channel.subject && typeof channel.subject === 'object' ? channel.subject : null;
     if (!subject || subject.type !== 'user' || !PUBLIC_SUBJECT_RE.test(String(subject.id || ''))) return null;
-    return crypto.createHash('sha256').update(`subject:${subject.id}`).digest('hex');
+    return creatorKeyOf(subject.id);
 }
 
 async function recordStream(t, event, payload, occurredAt, source) {

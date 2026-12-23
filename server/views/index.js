@@ -447,7 +447,7 @@ function costsBlock() {
     });
     // What Report adds to the copy comes from its account-data table map, the code that builds the export.
     const data = `<p class="sc-note rp-costs-note">Your data: download a copy or delete your account in <a href="${esc(ACCOUNT_DATA)}">your OpenVibe account</a>. `
-        + `Report adds ${esc(accountData.exportedList())} to the copy. ${esc(accountData.NOT_EXPORTED)}. `
+        + `Report adds ${esc(accountData.exportedList())} to the copy. ${esc(accountData.NOT_EXPORTED)}. ${esc(accountData.STREAMS_NOT_EXPORTED)}. `
         + 'Deleting the account erases all of it here, the sharing of your reports included.</p>';
     return section.replace(/<\/section>$/, `${data}</section>`);
 }

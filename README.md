@@ -177,6 +177,11 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
 - `live.stream.ended` → one `report_streams` row (same fields as Network's `creator_streams`) and the channel/day
   counts. A redelivered event id is a no-op; a corrected copy with a new event id replaces the stream and does not
   count it twice.
+- An account deletion erases the creator's `report_streams` rows, the raw `live.stream.*` copies in `report_events`
+  that name them or their streams, and their public dataset rows (`report_public_live_streams`, keyed by a hash of the
+  id). Network-wide numbers do not move ([server/analytics/raw-events.js](server/analytics/raw-events.js)).
+- The raw copies in `report_events` are an audit trail nothing reads back. With `REPORT_EVENTS_RETENTION_DAYS` set,
+  every topic's copy goes once its event time or arrival is older than that (at least 7 days); off by default.
 - `network.frame.hit` / `network.frame.day` → `report_frame_days` (day, host, hits).
 - `GET /api/v1/stats` → `report_metric_days`, `report_metric_windows`, `report_metric_json` and site dimensions,
   keyed by the answer's content hash. Polling the same numbers again is a no-op.
@@ -220,6 +225,8 @@ Every value comes from the environment (production: `/etc/openvibe/report.env`).
 | `REPORT_INGEST_INTERVAL_MS` | `300000` | how often the ingest job runs |
 | `REPORT_SHADOW_INTERVAL_MS` | `900000` | how often the shadow job runs |
 | `REPORT_SHADOW_WINDOW_DAYS` | `7` | the shadow window (7, 30 or 90) |
+| `REPORT_EVENTS_RETENTION_DAYS` | `0` (off) | prune the raw event copies of every topic older than this many days (at least 7) |
+| `REPORT_EVENTS_PRUNE_INTERVAL_MS` | `21600000` | how often that prune runs while it is on |
 | `REPORT_API_RATE_LIMIT_PER_MIN` | `120` | per-address API requests a minute |
 | `REPORT_READY_TIMEOUT_MS` | `2500` | how long a readiness probe may take |
 | `RELEASE_COMMIT` | unset | `/release.json`'s release; otherwise read from git in the checkout |
