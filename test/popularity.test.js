@@ -67,6 +67,51 @@ function statsFixture() {
         } finally { await t.close(); }
     });
 
+    // Plan 109's small-count rule on the public, CORS-open /api/v1/popular: a tool opened two to four times and a site
+    // with a three-view day are in the same stats answer /api/v1/stats withholds them from.
+    const smallFixture = () => {
+        const f = statsFixture();
+        f.sites.push({ id: 'quiet', name: 'Quiet site', short: 'Quiet', host: 'quiet.example', url: 'https://quiet.example/', icon: 'quiet', pageviews: 243, pageviews_prev: 200, change_pct: 22, opens_24h: 40, opens_7d: 243, opens_prev_7d: 200, growth_7d_pct: 22, daily: series([3, 40, 40, 40, 40, 40, 40]) });
+        f.tools.push({ id: 'tiny', name: 'Tiny tool', short: 'tiny', host: 'tiny.example', url: 'https://tiny.example/', icon: 'tiny', opens_24h: 2, opens_7d: 3, opens_prev_7d: 4, growth_7d_pct: -25, uses_24h: 1, uses_7d: 1, daily: series([0, 0, 0, 0, 0, 1, 2]) });
+        return f;
+    };
+    const assertNoSmallOpens = (body) => {
+        for (const item of body.items) {
+            for (const k of ['opens_24h', 'opens_7d', 'opens_prev_7d', 'score']) {
+                const v = item[k];
+                assert.ok(v == null || v === 0 || v >= 5, `${item.id}.${k} is ${v}: a one-to-four count is published`);
+            }
+        }
+        const tiny = body.items.find((i) => i.id === 'tiny');
+        assert.ok(tiny, 'the tiny tool is still listed for its signed-in person');
+        assert.deepStrictEqual([tiny.opens_24h, tiny.opens_7d, tiny.opens_prev_7d, tiny.growth_7d_pct], [null, null, null, null]);
+        assert.strictEqual(tiny.score, 5, 'the score is the person (5), not 3 opens + 5');
+        const quiet = body.items.find((i) => i.id === 'quiet');
+        assert.strictEqual(quiet.opens_7d, null, 'the week holding the three-view day is withheld');
+        assert.strictEqual(quiet.growth_7d_pct, null, 'and so is its growth');
+        assert.strictEqual(quiet.opens_24h, 40, 'today, without a small count, stays');
+        assert.strictEqual(quiet.score, 240, 'ranked by its published days only: 243 - 240 would be the 3');
+        assert.strictEqual(quiet.reason, 'Popular this week');
+    };
+
+    await check('the popular list withholds small opens and builds the score from published numbers only', async () => {
+        const pop = createPopularity({ now: () => NOW, statsOf: async () => smallFixture() });
+        assertNoSmallOpens(await pop.popular({ limit: 20 }));
+    });
+
+    await check('GET /api/v1/popular from Report\'s tables publishes no one-to-four count either', async () => {
+        const t = await boot({ db: true, now: () => NOW });
+        try {
+            const ingest = await t.ctx.analytics.ingestStats(smallFixture(), { now: () => NOW });
+            assert.ok(ingest.ok, 'the stats fixture is ingested');
+            const r = await t.get('/api/v1/popular?limit=20');
+            assert.strictEqual(r.status, 200, r.text);
+            assert.strictEqual(r.headers.get('access-control-allow-origin'), '*');
+            assertNoSmallOpens(r.json());
+            assert.strictEqual(r.json().items[0].id, 'yt', 'the ranking of the big destinations is unchanged');
+        } finally { await t.close(); }
+    });
+
     await check('the co-usage list reads only published site lists, aggregates pairs, and hides a small group', async () => {
         const t = await boot({ db: true, now: () => NOW });
         try {

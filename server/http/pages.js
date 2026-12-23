@@ -49,7 +49,8 @@ const COMPARE = 'https://openvibe.compare';
 
 /** The pages the agent layer twins: their data, then the view. Each returns { html } or null (nothing to show). */
 function createPublicPages({ config, sessionReports, network, live, bench, aiCatalogue = null, analytics = null, viewsData = null, store = null, now = () => Date.now() }) {
-    const numbers = async (days) => hideSmallCounts(analytics ? await analytics.stats(days) : await network.stats(days));
+    // analytics.stats applies the small-count rule itself; only Network's bare answer needs it here.
+    const numbers = async (days) => (analytics ? analytics.stats(days) : hideSmallCounts(await network.stats(days)));
 
     async function home() {
         const [stats, rundown, topics] = await Promise.all([numbers(7), live.rundown(), live.topics()]);
@@ -137,7 +138,7 @@ function createPageRoutes(ctx) {
     const { live, bench, sessionReports, viewsData } = ctx;
     const r = express.Router();
     const publicPages = ctx.publicPages || createPublicPages(ctx);
-    const numbers = async (days) => hideSmallCounts(ctx.analytics ? await ctx.analytics.stats(days) : await ctx.network.stats(days));
+    const numbers = async (days) => (ctx.analytics ? ctx.analytics.stats(days) : hideSmallCounts(await ctx.network.stats(days)));
     const datasetFor = async (req) => {
         const days = normaliseDays(req.query.days);
         const stats = await numbers(days);

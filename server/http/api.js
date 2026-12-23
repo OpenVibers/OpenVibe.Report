@@ -286,7 +286,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
 
     r.get('/stats', async (req, res) => {
         const days = normaliseDays(req.query.days);
-        const stats = hideSmallCounts(analytics ? await analytics.stats(days) : await network.stats(days));
+        // analytics.stats applies the small-count rule itself; only Network's bare answer needs it here.
+        const stats = analytics ? await analytics.stats(days) : hideSmallCounts(await network.stats(days));
         if (!stats) return notFound(req, res, 'report.stats_not_found', 'The open numbers did not answer for this window.');
         return res.json(stats);
     });

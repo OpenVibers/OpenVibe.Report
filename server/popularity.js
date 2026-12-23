@@ -14,6 +14,7 @@
  * A table that has no rows is an empty answer, never a made-up zero; the caller falls back to its own fixed list.
  */
 const { reportStats } = require('./analytics/query');
+const { hideSmallCounts } = require('./analytics/small-counts');
 
 const TTL_MS = 5 * 60 * 1000;
 const MIN_PEOPLE = 3;
@@ -33,20 +34,32 @@ function lastDaily(daily) {
     return Array.isArray(daily) && daily.length ? n(daily[daily.length - 1].n) : null;
 }
 
+/** The sum of the published days of a seven-day series (withheld days are null and left out); null without any. */
+function publishedWeek(daily) {
+    if (!Array.isArray(daily)) return null;
+    const shown = daily.slice(-7).map((p) => n(p && p.n)).filter((v) => v != null);
+    return shown.length ? shown.reduce((a, v) => a + v, 0) : null;
+}
+
 /** One destination in the shape both lists use: a label, a URL, an icon id, a reason, and the numbers behind them. */
 function destination(kind, row) {
     const id = idOf(row && row.id);
     const url = httpsUrl(row && (row.url || (row.host ? `https://${row.host}/` : null)));
     const name = words(row && (row.name || row.short || row.id), 80);
     if (!id || !url || !name) return null;
-    const opens24 = n(row.opens_24h) ?? lastDaily(row.daily);
-    const opens7 = n(row.opens_7d) ?? n(row.pageviews);
-    const opensPrev7 = n(row.opens_prev_7d) ?? n(row.pageviews_prev);
+    // A field the small-count rule withheld is present and null: it stays null, never refilled from a fallback.
+    const own = (k) => Object.prototype.hasOwnProperty.call(row, k);
+    const opens24 = own('opens_24h') ? n(row.opens_24h) : lastDaily(row.daily);
+    const opens7 = own('opens_7d') ? n(row.opens_7d) : n(row.pageviews);
+    const opensPrev7 = own('opens_prev_7d') ? n(row.opens_prev_7d) : n(row.pageviews_prev);
     const uses24 = n(row.uses_24h);
     const uses7 = n(row.uses_7d);
-    const growth = n(row.growth_7d_pct) ?? n(row.change_pct) ?? change(opens7, opensPrev7);
+    const growth = n(row.growth_7d_pct)
+        ?? (opens7 != null && opensPrev7 != null ? n(row.change_pct) ?? change(opens7, opensPrev7) : null);
     // Page views lead; a person is worth five opens, so a small, clearly-used tool is not buried under one huge site.
-    const score = (opens7 || 0) + (uses7 || 0) * 5;
+    // A week withheld for a small day ranks by its published days: a sum of shown numbers, so the score never
+    // carries a withheld count.
+    const score = (opens7 ?? publishedWeek(row.daily) ?? 0) + (uses7 || 0) * 5;
     if (score <= 0) return null;
     return {
         id, kind, name, url,
@@ -96,7 +109,9 @@ function createPopularity({ store = null, now = () => Date.now(), ttlMs = TTL_MS
     async function buildPopular() {
         if (!db && !statsOf) return null;
         let body;
-        try { body = await stats(7); } catch (err) { warn('popular stats', err); return null; }
+        // The same small-count rule as /api/v1/stats (plan 109): the opens, growth and score are built from the
+        // published numbers only, so a one-to-four count is not in this public, CORS-open answer either.
+        try { body = hideSmallCounts(await stats(7)); } catch (err) { warn('popular stats', err); return null; }
         if (!body || typeof body !== 'object') return null;
         const candidates = [];
         for (const site of Array.isArray(body.sites) ? body.sites : []) {

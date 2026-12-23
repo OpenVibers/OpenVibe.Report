@@ -5,8 +5,27 @@
  *
  * A page-view or tool-open count of one to four is withheld (null): a tiny count can point at one person's visit.
  * Zero and five-and-up are published. Other counts (accounts, coins, live totals) keep the source's own numbers.
+ *
+ * Withholding a cell is not enough when the totals it adds into stay visible: a site with `pageviews: 43` and
+ * `daily: [3, 40]` would give the 3 back as 43 - 40. So a total is published only when none of its parts is
+ * withheld; every visible number is then a sum of visible cells, and no difference of them rebuilds a hidden one.
+ * The parts, as OpenVibe.Network and Report's own query build them:
+ *
+ *   site/tool  pageviews      every day of its `daily` (the window)
+ *              opens_24h      today's day (UTC, from generated_at)
+ *              opens_7d       today and the six days before
+ *              opens_prev_7d  the seven days before those
+ *   network    pageviews_daily[day]  every site's count on that day
+ *              totals.pageviews      every site's pageviews and every network day
+ *              totals.pageviews_prev every site's pageviews_prev
+ *
+ * A percentage is published only beside both of its sides. Running the rule twice changes nothing.
  */
 const MIN_PUBLISHED = 5;
+const DAY_MS = 86_400_000;
+const has = (o, k) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k);
+const isDay = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(`${d}T00:00:00Z`));
+const shiftDay = (d, k) => new Date(Date.parse(`${d}T00:00:00Z`) + k * DAY_MS).toISOString().slice(0, 10);
 
 function publishCount(v) {
     if (v == null || v === '' || !Number.isFinite(Number(v))) return null;
@@ -15,37 +34,101 @@ function publishCount(v) {
     return n >= MIN_PUBLISHED ? n : null;
 }
 
+/**
+ * A change is published only beside both of its sides: with one side shown, the change and that side give the other
+ * back (prev = now / (1 + pct)), so a side that is withheld or missing withholds the change too.
+ */
 function hidePct(map, nowKey, prevKey, pctKey) {
-    if (!map || !Object.prototype.hasOwnProperty.call(map, pctKey)) return;
-    const nowHidden = Object.prototype.hasOwnProperty.call(map, nowKey) && map[nowKey] == null;
-    const prevHidden = Object.prototype.hasOwnProperty.call(map, prevKey) && map[prevKey] == null;
-    if (nowHidden || prevHidden) map[pctKey] = null;
+    if (!map || !has(map, pctKey)) return;
+    if (map[nowKey] == null || map[prevKey] == null) map[pctKey] = null;
 }
 
-function hideSeries(series) {
-    return Array.isArray(series) ? series.map((row) => (row && typeof row === 'object' ? { ...row, n: publishCount(row.n) } : row)) : series;
+/**
+ * The withheld days of a series: a row whose count is not publishable (one to four, or already withheld as null).
+ * `undated` is set when such a row carries no usable day, so every range it might belong to is treated as hit.
+ */
+function hiddenDays() { return { days: new Set(), undated: false }; }
+function markHidden(set, day) { if (isDay(day)) set.days.add(day); else set.undated = true; }
+function anyHidden(set) { return set.undated || set.days.size > 0; }
+function hiddenIn(set, from, to) {
+    if (set.undated) return true;
+    for (const d of set.days) if (d >= from && d <= to) return true;
+    return false;
 }
 
-/** A copy of the open stats answer with every small page-view/tool count withheld. Idempotent. */
+/** Withholds each small cell of a day series and the cells `alsoHidden` names; records what it withheld. */
+function hideSeries(series, hidden, alsoHidden = null) {
+    if (!Array.isArray(series)) return series;
+    return series.map((row) => {
+        if (!row || typeof row !== 'object') return row;
+        let n = publishCount(row.n);
+        if (n != null && alsoHidden && (alsoHidden.undated || alsoHidden.days.has(row.day))) n = null;
+        if (n == null) markHidden(hidden, row.day);
+        return { ...row, n };
+    });
+}
+
+/** The UTC day the answer was computed on: the day `opens_24h` and the rolling seven days end. Null when unknown. */
+function todayOf(stats) {
+    const at = stats && Date.parse(stats.generated_at);
+    return Number.isFinite(at) ? new Date(at).toISOString().slice(0, 10) : null;
+}
+
+/** One site or tool: its small cells and every window total that holds one of them. Returns what it withheld. */
+function hideItem(item, today) {
+    const cells = hiddenDays();
+    if (item.daily != null) item.daily = hideSeries(item.daily, cells);
+    // Without a known today the rolling windows cannot be placed, so any withheld day withholds them all.
+    const range = (back, len) => (today ? hiddenIn(cells, shiftDay(today, -(back + len - 1)), shiftDay(today, -back)) : anyHidden(cells));
+    const parts = {
+        pageviews: anyHidden(cells),
+        pageviews_prev: false,          // the window before: its days are not in this answer
+        opens_24h: range(0, 1),
+        opens_7d: range(0, 7),
+        opens_prev_7d: range(7, 7),
+    };
+    const withheld = { cells, pageviews: false, pageviews_prev: false };
+    for (const [field, partHidden] of Object.entries(parts)) {
+        if (!has(item, field)) continue;
+        const shown = publishCount(item[field]);
+        const out = partHidden ? null : shown;
+        if (out == null && item[field] != null) withheld[field] = true;
+        item[field] = out;
+    }
+    hidePct(item, 'pageviews', 'pageviews_prev', 'change_pct');
+    hidePct(item, 'opens_7d', 'opens_prev_7d', 'growth_7d_pct');
+    return withheld;
+}
+
+/** A copy of the open stats answer with every small page-view/tool count withheld, and every total that holds one. */
 function hideSmallCounts(stats) {
     if (!stats || typeof stats !== 'object' || Array.isArray(stats)) return stats;
     const out = JSON.parse(JSON.stringify(stats));
-    if (out.totals && typeof out.totals === 'object') {
-        out.totals.pageviews = publishCount(out.totals.pageviews);
-        out.totals.pageviews_prev = publishCount(out.totals.pageviews_prev);
-        hidePct(out.totals, 'pageviews', 'pageviews_prev', 'change_pct');
-    }
-    if (out.pageviews_daily != null) out.pageviews_daily = hideSeries(out.pageviews_daily);
+    const today = todayOf(out);
+
+    // The sites add up into the network's days and totals; the tools are counted on their own hosts and do not.
+    const siteCells = hiddenDays();
+    let siteTotalHidden = false;
+    let sitePrevHidden = false;
     for (const key of ['sites', 'tools']) {
         for (const item of Array.isArray(out[key]) ? out[key] : []) {
             if (!item || typeof item !== 'object') continue;
-            for (const field of ['pageviews', 'pageviews_prev', 'opens_24h', 'opens_7d', 'opens_prev_7d']) {
-                if (Object.prototype.hasOwnProperty.call(item, field)) item[field] = publishCount(item[field]);
-            }
-            hidePct(item, 'pageviews', 'pageviews_prev', 'change_pct');
-            hidePct(item, 'opens_7d', 'opens_prev_7d', 'growth_7d_pct');
-            if (item.daily != null) item.daily = hideSeries(item.daily);
+            const withheld = hideItem(item, today);
+            if (key !== 'sites') continue;
+            for (const d of withheld.cells.days) siteCells.days.add(d);
+            if (withheld.cells.undated) siteCells.undated = true;
+            if (withheld.pageviews || anyHidden(withheld.cells)) siteTotalHidden = true;
+            if (withheld.pageviews_prev) sitePrevHidden = true;
         }
+    }
+
+    const networkCells = hiddenDays();
+    if (out.pageviews_daily != null) out.pageviews_daily = hideSeries(out.pageviews_daily, networkCells, siteCells);
+    if (out.totals && typeof out.totals === 'object') {
+        const totalHidden = siteTotalHidden || anyHidden(networkCells);
+        if (has(out.totals, 'pageviews')) out.totals.pageviews = totalHidden ? null : publishCount(out.totals.pageviews);
+        if (has(out.totals, 'pageviews_prev')) out.totals.pageviews_prev = sitePrevHidden ? null : publishCount(out.totals.pageviews_prev);
+        hidePct(out.totals, 'pageviews', 'pageviews_prev', 'change_pct');
     }
     return out;
 }
