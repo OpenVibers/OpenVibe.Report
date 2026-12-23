@@ -15,6 +15,7 @@ const TABLES = [
     { table: 'report_sessions', subject: 'owner', value: (usr) => usr, file: 'session_reports.json', erase: 'delete', says: 'your agent session reports' },
     { table: 'report_session_defaults', subject: 'owner_subject', value: (usr) => usr, file: 'session_report_defaults.json', erase: 'delete', says: 'the audience your new reports start with' },
     { table: 'report_view_visibility', subject: 'subject', value: (usr) => usr, file: 'view_visibility.json', erase: 'delete', says: 'your Show my real numbers choice' },
+    { table: 'report_views', subject: 'owner', value: (usr) => usr, file: 'report_views.json', erase: 'delete', says: 'your saved Report views' },
 ];
 // Who each report is shared with lives in the sharing system's rows (shares, share_members), which name other people:
 // those rows are erased with the account (extraErase below) but are not exported, so the copy must not claim them.

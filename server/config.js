@@ -84,6 +84,9 @@ function load(env = process.env) {
         // The creator's own views as a CSV download (/views.csv, plan card 56): off until an operator sets
         // REPORT_VIEWS_CSV=1. Their own day-by-day counts only, private and never cached; no item or viewer ids.
         viewsCsv: env.REPORT_VIEWS_CSV === '1',
+        // Report views (/reports, plan card 106): a signed-in person's saved, named views of the site stats, shared
+        // through openvibe-sdk/share and starting as Only me. Off until an operator sets REPORT_REPORT_VIEWS=1.
+        reportViews: env.REPORT_REPORT_VIEWS === '1',
 
         // Drill mode: the jobs that would change numbers stay off while a drill runs.
         drill: env.REPORT_DRILL === '1' || env.REPORT_DRILL === 'true',

@@ -1,0 +1,121 @@
+'use strict';
+
+/**
+ * Report views (plan card 106): a signed-in person's saved, named view of the site stats — the sections they chose and
+ * a window of 7, 30 or 90 days. Behind REPORT_REPORT_VIEWS=1, off by default.
+ *
+ * A view stores only its choices; the numbers are read when it opens, from the same stats answer the Numbers page uses
+ * (Network's open stats, or Report's own tables after the cutover), and each section names that source and its read
+ * time. A section the source did not answer is absent, never a zero. Who may open a view is its share row
+ * (openvibe-sdk/share, kind 'report-view', server/sharing.js), registered as Only me when the view is made.
+ */
+const contracts = require('openvibe-contracts');
+const sharing = require('./sharing');
+const { toCsv } = require('./datasets');
+
+const KIND = 'report-view';
+const ID_RE = /^rpv_[0-9A-HJKMNP-TV-Z]{26}$/;
+const WINDOWS = [7, 30, 90];
+const MAX_PER_PERSON = 50;
+/** The stats sections a view can hold, in page order: key → label. */
+const SECTIONS = { visits: 'Page views by day', accounts: 'New accounts by day', sites: 'Page views by site' };
+
+const day = (v) => { const m = String(v == null ? '' : v).match(/^(\d{4}-\d{2}-\d{2})/); return m ? m[1] : null; };
+const count = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/** A view's choices from a form or JSON body; throws a plain sentence when they are not usable. */
+function clean(input = {}) {
+    const name = String(input.name == null ? '' : input.name).replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!name) throw new Error('Give the view a name.');
+    const picked = [].concat(input.sections || []).map(String);
+    const sections = Object.keys(SECTIONS).filter((k) => picked.includes(k));
+    if (!sections.length) throw new Error('Pick at least one section.');
+    const days = Number(input.days);
+    return { name, sections, days: WINDOWS.includes(days) ? days : 30 };
+}
+
+function rowOut(row) {
+    if (!row) return null;
+    const sections = String(row.sections || '').split(',').filter((k) => SECTIONS[k]);
+    return { id: row.id, owner: row.owner, name: row.name, sections, days: Number(row.days), created_at: row.created_at, updated_at: row.updated_at };
+}
+
+/** The rows of one section from a stats answer, or null when the source did not answer for it. */
+function sectionRows(key, stats) {
+    if (!stats) return null;
+    if (key === 'visits' && Array.isArray(stats.pageviews_daily)) {
+        return stats.pageviews_daily.map((p) => ({ date: day(p && p.day), value: count(p && p.n) })).filter((r) => r.date && r.value != null);
+    }
+    if (key === 'accounts' && stats.accounts && Array.isArray(stats.accounts.daily)) {
+        return stats.accounts.daily.map((p) => ({ date: day(p && p.day), value: count(p && p.n) })).filter((r) => r.date && r.value != null);
+    }
+    if (key === 'sites' && Array.isArray(stats.sites)) {
+        return stats.sites.map((s) => ({ site: String((s && (s.name || s.host)) || '').slice(0, 80), value: count(s && s.pageviews) })).filter((r) => r.site && r.value != null);
+    }
+    return null;
+}
+
+function createReportViews({ store = null, numbers, config = {}, log = console } = {}) {
+    const db = store && store.db ? store.db : null;
+    const base = String(config.baseUrl || 'https://openvibe.report').replace(/\/+$/, '');
+    const sourceName = config.source === 'report' ? 'OpenVibe.Report' : 'OpenVibe.Network';
+
+    async function get(id) {
+        if (!db || !ID_RE.test(String(id || ''))) return null;
+        return rowOut(await db.prepare('SELECT * FROM report_views WHERE id = ?').get(String(id)));
+    }
+
+    async function list(owner) {
+        if (!db || !owner) return [];
+        return (await db.prepare('SELECT * FROM report_views WHERE owner = ? ORDER BY updated_at DESC LIMIT ?').all(String(owner), MAX_PER_PERSON)).map(rowOut);
+    }
+
+    /** Make a view for its owner and register its share row as Only me. Answers the new view. */
+    async function create(owner, input) {
+        if (!db) throw new Error('Report has no database in this process.');
+        const v = clean(input);
+        const have = await db.prepare('SELECT count(*)::int AS n FROM report_views WHERE owner = ?').get(String(owner));
+        if (have && Number(have.n) >= MAX_PER_PERSON) throw new Error(`You can keep up to ${MAX_PER_PERSON} views.`);
+        const id = 'rpv_' + contracts.ids.ulid();
+        await db.prepare('INSERT INTO report_views (id, owner, name, sections, days, created_at, updated_at) VALUES (?, ?, ?, ?, ?, now(), now())')
+            .run(id, String(owner), v.name, v.sections.join(','), v.days);
+        await sharing.register(id, owner, 'private', KIND);
+        return get(id);
+    }
+
+    /** Change a view's name, sections or window. Only its owner; anyone else changes nothing and gets null. */
+    async function update(owner, id, input) {
+        const found = await get(id);
+        if (!found || found.owner !== String(owner)) return null;
+        const v = clean(input);
+        await db.prepare('UPDATE report_views SET name = ?, sections = ?, days = ?, updated_at = now() WHERE id = ? AND owner = ?')
+            .run(v.name, v.sections.join(','), v.days, found.id, found.owner);
+        return get(id);
+    }
+
+    /** The view with its numbers: each chosen section with its rows, its source and when that source was read. */
+    async function build(view) {
+        let stats = null;
+        try { stats = numbers ? await numbers(view.days) : null; } catch (err) {
+            log.warn(`[Report views] the stats did not answer: ${String((err && err.message) || err).slice(0, 200)}`);
+        }
+        const readAt = stats && stats.generated_at ? String(stats.generated_at) : null;
+        const sections = view.sections.map((key) => {
+            const rows = sectionRows(key, stats);
+            return { key, label: SECTIONS[key], answered: rows !== null, rows: rows || [],
+                source: { name: `${sourceName} site stats`, url: `${base}/api/v1/stats?days=${view.days}`, read_at: readAt } };
+        });
+        return { id: view.id, name: view.name, window_days: view.days, link: `${base}/reports/${view.id}`, sections };
+    }
+
+    /** One CSV for the whole view: a row per number, with its section and its source. */
+    function csv(doc) {
+        const rows = [];
+        for (const s of doc.sections) for (const r of s.rows) rows.push({ section: s.key, date: r.date || '', site: r.site || '', value: r.value, source: s.source.url, read_at: s.source.read_at || '' });
+        return toCsv({ columns: ['section', 'date', 'site', 'value', 'source', 'read_at'], rows });
+    }
+
+    return { available: Boolean(db), get, list, create, update, build, csv };
+}
+
+module.exports = { createReportViews, clean, sectionRows, SECTIONS, WINDOWS, KIND, ID_RE, MAX_PER_PERSON };
