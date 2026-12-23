@@ -29,6 +29,7 @@ const viewsDocs = require('../views-docs');
 const trafficViews = require('../views/traffic');
 const traffic = require('../traffic/query');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
+const { hideSmallCounts } = require('../analytics/small-counts');
 const { twinPath } = require('../agent-pages');
 const designViews = require('../views/design');
 const designHealth = require('../data/design-health');
@@ -48,7 +49,7 @@ const COMPARE = 'https://openvibe.compare';
 
 /** The pages the agent layer twins: their data, then the view. Each returns { html } or null (nothing to show). */
 function createPublicPages({ config, sessionReports, network, live, bench, aiCatalogue = null, analytics = null, viewsData = null, store = null, now = () => Date.now() }) {
-    const numbers = (days) => (analytics ? analytics.stats(days) : network.stats(days));
+    const numbers = async (days) => hideSmallCounts(analytics ? await analytics.stats(days) : await network.stats(days));
 
     async function home() {
         const [stats, rundown, topics] = await Promise.all([numbers(7), live.rundown(), live.topics()]);
@@ -136,7 +137,7 @@ function createPageRoutes(ctx) {
     const { live, bench, sessionReports, viewsData } = ctx;
     const r = express.Router();
     const publicPages = ctx.publicPages || createPublicPages(ctx);
-    const numbers = (days) => (ctx.analytics ? ctx.analytics.stats(days) : ctx.network.stats(days));
+    const numbers = async (days) => hideSmallCounts(ctx.analytics ? await ctx.analytics.stats(days) : await ctx.network.stats(days));
     const datasetFor = async (req) => {
         const days = normaliseDays(req.query.days);
         const stats = await numbers(days);
