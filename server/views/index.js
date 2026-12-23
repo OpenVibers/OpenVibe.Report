@@ -881,8 +881,15 @@ function revisionLine(c) {
     }
 }
 
-/** A report's dated revisions, newest first. No section when it was never updated. */
+/**
+ * A report's dated revisions, newest first. No section when it was never updated; null (the read failed) says the
+ * list could not be read, so an updated report never looks like one that was not.
+ */
 function reportRevisions(revisions = []) {
+    if (revisions === null) {
+        return '<section aria-labelledby="rp-rev-h"><h2 id="rp-rev-h">Updates</h2>'
+            + '<p class="rp-fine">The list of updates to this report could not be read right now. Reload in a moment to see it.</p></section>';
+    }
     const list = Array.isArray(revisions) ? revisions.filter((r) => r && Array.isArray(r.changes)) : [];
     if (!list.length) return '';
     return '<section aria-labelledby="rp-rev-h"><h2 id="rp-rev-h">Updates</h2>'
@@ -1101,11 +1108,15 @@ function youReports(reports = null, defaultAudience = 'private', refresh = null)
 <button type="submit" class="rp-btn is-quiet">Save</button>
 </form>
 <p class="rp-fine">Each report's Share button changes just that one. Changing this never changes a report you already made.</p>
-${refresh == null ? '' : `<form class="rp-share-default" method="post" action="/api/v1/me/session-reports/refresh">
+${refresh == null ? '' : refresh === 'unknown' ? `<form class="rp-share-default" method="post" action="/api/v1/me/session-reports/refresh">
+<span>Updates from the tool: <b>could not be read right now</b></span>
+<button type="submit" class="rp-btn is-quiet" name="on" value="1">Turn on</button>
+<button type="submit" class="rp-btn is-quiet" name="on" value="0">Turn off</button>
+</form>` : `<form class="rp-share-default" method="post" action="/api/v1/me/session-reports/refresh">
 <input type="hidden" name="on" value="${refresh ? '0' : '1'}">
 <span>Updates from the tool: <b>${refresh ? 'On' : 'Off'}</b></span>
 <button type="submit" class="rp-btn is-quiet">${refresh ? 'Turn off' : 'Turn on'}</button>
-</form>
+</form>`}${refresh == null ? '' : `
 <p class="rp-fine">On: when the tool that wrote a report sends a newer one, the report is updated and lists what changed and when. Who can open it stays the same.</p>
 `}${rows ? `<ul class="rp-chips rp-you-reports">${rows}</ul>` : '<p class="rp-meta">No reports yet. When an agent finishes a session, its report lands here.</p>'}
 </section>`;

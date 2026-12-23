@@ -347,6 +347,51 @@ function body(over = {}) {
             assert.strictEqual((await revisionsOf(rid)).length, 0);
             assert.strictEqual(await audienceOf(rid), 'public');
         });
+
+        // A read that fails is not "none": the switch's read failing must not show an owner whose switch is On "Off",
+        // and the revisions read failing must not show an updated report as one that was never updated.
+        const failing = async (pattern, fn) => {
+            const origPrepare = db.prepare;
+            let hit = 0;
+            db.prepare = (text) => {
+                if (pattern.test(String(text).replace(/\s+/g, ' '))) { hit += 1; throw new Error('statement timeout'); }
+                return origPrepare(text);
+            };
+            try { await fn(); } finally { db.prepare = origPrepare; }
+            assert.ok(hit > 0, `the read ${pattern} was made and failed`);
+        };
+
+        await check('the switch read failing on /you never shows Off while it is On, and both choices still work', async () => {
+            assert.strictEqual((await db.maybe('SELECT refresh_on_source FROM report_session_defaults WHERE owner_subject = $1', [OWNER])).refresh_on_source, true);
+            await failing(/^SELECT refresh_on_source FROM report_session_defaults WHERE owner_subject = \?$/, async () => {
+                const you = await t.get('/you', { headers: cookie(asOwner) });
+                assert.strictEqual(you.status, 200);
+                assert.ok(!you.text.includes('Updates from the tool: <b>Off</b>'), 'a failed read is not Off');
+                assert.ok(you.text.includes('Updates from the tool: <b>could not be read right now</b>'), 'the page says it could not read it');
+                assert.ok(you.text.includes('name="on" value="0"') && you.text.includes('name="on" value="1"'), 'Turn on and Turn off are both offered');
+            });
+            const off = await t.get('/api/v1/me/session-reports/refresh', { method: 'POST', body: 'on=0', headers: { ...cookie(asOwner), ...sameOrigin } });
+            assert.strictEqual(off.status, 303);
+            assert.ok((await t.get('/you', { headers: cookie(asOwner) })).text.includes('Updates from the tool: <b>Off</b>'));
+            await t.get('/api/v1/me/session-reports/refresh', { method: 'POST', body: 'on=1', headers: { ...cookie(asOwner), ...sameOrigin } });
+        });
+
+        await check('the revisions read failing on /s/:id says so, is not stored by a cache, and never passes for no updates', async () => {
+            const ref = { title: 'Ship the outage page', ref: 'tsk_rev_outage' };
+            const made = await write({ task: ref, visibility: 'public' });
+            const oid = made.json().id;
+            assert.strictEqual((await write({ task: ref, visibility: 'public', ended_at: LATER, summary: 'Updated words.' })).json().revision, 1);
+            const ok = await t.get('/s/' + oid);
+            assert.ok(ok.text.includes('Update 1'));
+            assert.match(String(ok.headers.get('cache-control')), /public/);
+            await failing(/FROM report_session_revisions WHERE report_id = \? ORDER BY/, async () => {
+                const page = await t.get('/s/' + oid);
+                assert.strictEqual(page.status, 200, 'the report still opens');
+                assert.ok(page.text.includes('Updated words.'));
+                assert.ok(page.text.includes('The list of updates to this report could not be read right now'), 'the page says the list could not be read');
+                assert.strictEqual(String(page.headers.get('cache-control')), 'private, no-store', 'that page is never stored by a shared cache');
+            });
+        });
     } finally {
         await t.close();
     }

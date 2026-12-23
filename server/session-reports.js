@@ -234,13 +234,19 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         }
     }
 
-    /** Whether the owner lets a newer version from the writing tool update their reports (plan 106; off). */
+    /**
+     * Whether the owner lets a newer version from the writing tool update their reports (plan 106; off). A read that
+     * failed is null, never false: /you must not tell an owner whose switch is On that it is Off.
+     */
     async function refreshOnSource(owner) {
         if (!db || !owner) return false;
         try {
             const row = await db.prepare('SELECT refresh_on_source FROM report_session_defaults WHERE owner_subject = ?').get(String(owner));
             return Boolean(row && row.refresh_on_source);
-        } catch { return false; }
+        } catch (err) {
+            log.warn(`[SessionReports] the refresh switch could not be read: ${err && err.message}`);
+            return null;
+        }
     }
 
     /** Turn that on or off. A new row keeps the Only me default, which is what no row means. */
