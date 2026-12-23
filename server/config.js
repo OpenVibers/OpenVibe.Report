@@ -85,6 +85,10 @@ function load(env = process.env) {
         // REPORT_VIEWS_CSV=1. Their own day-by-day counts only, private and never cached; no item or viewer ids.
         viewsCsv: env.REPORT_VIEWS_CSV === '1',
 
+        // The monthly transparency report's inputs, checked for staff (/staff/transparency, plan new 112): off until
+        // an operator sets REPORT_TRANSPARENCY_INPUTS=1. Private and never cached; it publishes nothing.
+        transparencyInputs: env.REPORT_TRANSPARENCY_INPUTS === '1',
+
         // Drill mode: the jobs that would change numbers stay off while a drill runs.
         drill: env.REPORT_DRILL === '1' || env.REPORT_DRILL === 'true',
 

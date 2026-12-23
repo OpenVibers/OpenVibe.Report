@@ -1295,12 +1295,42 @@ ${daily.length > 1 ? `<section aria-labelledby="rp-ex-chart"><h2 id="rp-ex-chart
     return layout({ title: 'AI Exchange analytics', description: 'Billing settlements aggregated by day, model and provider access.', robots: 'noindex, nofollow', body, active: '/ai', path: '/ai/exchange' });
 }
 
+/** The monthly transparency report's inputs for staff (server/transparency-inputs.js): each source and its state. */
+const INPUT_STATES = {
+    counted: ['Counted', 'is-up'],
+    known_zero: ['Known zero', 'is-up'],
+    hidden: ['A few, hidden', 'is-flat'],
+    partial: ['Part of the month', 'is-flat'],
+    no_row: ['Not measured', 'is-down'],
+    no_answer: ['No answer', 'is-down'],
+    not_connected: ['Not connected', 'is-down'],
+};
+function transparencyInputs({ month = '', checked_at: checkedAt = null, inputs = [] } = {}) {
+    const [y, m] = String(month).split('-').map(Number);
+    const label = Number.isFinite(y) && Number.isFinite(m)
+        ? new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : month;
+    const prev = Number.isFinite(y) && Number.isFinite(m) ? new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7) : null;
+    const ok = inputs.filter((i) => i.state === 'counted' || i.state === 'known_zero').length;
+    const cards = inputs.map((i) => {
+        const [word, tone] = INPUT_STATES[i.state] || INPUT_STATES.no_answer;
+        return `<li data-input="${esc(i.key)}" data-state="${esc(i.state)}"><h2>${esc(i.label)} <span class="rp-pill ${tone}">${esc(word)}</span></h2>`
+            + `<p class="rp-meta">From: ${esc(i.source)}</p><p>${esc(i.detail)}</p></li>`;
+    }).join('');
+    const when = checkedAt ? `<p class="rp-meta"><time datetime="${esc(checkedAt)}">Checked ${esc(dayTime(checkedAt))}</time></p>` : '';
+    const body = `<header class="rp-page-h"><p class="rp-kicker">Staff only \u00b7 not published</p><h1>Transparency inputs, ${esc(label)}</h1>`
+        + `<p class="rp-lede">What each source of the monthly report says for this month. ${esc(ok)} of ${esc(inputs.length)} have a number or a known zero. A missing number is unknown, never zero.</p>${when}</header>`
+        + `<ul class="rp-ti-list" aria-label="Inputs">${cards}</ul>`
+        + '<p class="rp-meta"><strong>Owner approval:</strong> not given. Nothing on this page is public.</p>'
+        + `<ul class="rp-chips">${prev ? `<li><a href="/staff/transparency?month=${esc(prev)}">The month before</a></li>` : ''}<li><a href="/transparency">Public report counts</a></li></ul>`;
+    return layout({ title: 'Transparency inputs', description: 'Staff check of the monthly transparency report inputs.', robots: 'noindex, nofollow', body, active: '/', path: '/staff/transparency' });
+}
+
 /** The page a person sees when the staff gate refuses them: signed out asks for a sign-in, signed in says why. */
-function staffOnly({ signedIn = false } = {}) {
+function staffOnly({ signedIn = false, what = 'the network\'s AI Exchange analytics', next = '/ai/exchange' } = {}) {
     const text = signedIn
-        ? 'Your OpenVibe.Network account does not hold staff.site.view. This page reads the network\'s AI Exchange analytics; ask an admin if you need it.'
+        ? `Your OpenVibe.Network account does not hold staff.site.view. This page reads ${what}; ask an admin if you need it.`
         : 'This page is for OpenVibe.Network staff. Sign in with an account that holds staff.site.view.';
-    const action = signedIn ? '' : '<p class="rp-meta"><a href="/auth/login?next=/ai/exchange">Sign in</a></p>';
+    const action = signedIn ? '' : `<p class="rp-meta"><a href="/auth/login?next=${esc(encodeURIComponent(next))}">Sign in</a></p>`;
     return layout({ title: 'Staff only', description: 'Staff only.', robots: 'noindex, nofollow', body: `<header class="rp-page-h"><p class="rp-kicker">OpenVibe.Report</p><h1>Staff only</h1><p class="rp-lede">${esc(text)}</p>${action}</header>` });
 }
 
@@ -1507,4 +1537,4 @@ function notFound() {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p></header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, setRelease, configure };

@@ -6,6 +6,7 @@
  *   GET /                       stats 7 days + the Rundown + topics
  *   GET /stats?days=            7 | 30 | 90 (anything else is 30)
  *   GET /transparency           public user-report counts from Network, with the read time
+ *   GET /staff/transparency     staff: the monthly transparency report's inputs (REPORT_TRANSPARENCY_INPUTS)
  *   GET /rundown                the Rundown + topics
  *   GET /rundown/t/:slug        one topic
  *   GET /rundown/e/:streamId    one stream as an episode
@@ -334,6 +335,20 @@ function createPageRoutes(ctx) {
             ctx.log.error('[OpenVibe.Report] the AI Exchange page failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return contracts.http.sendProblem(res, 500, 'report.ai_exchange_failed', { detail: 'The AI Exchange aggregates could not be read.', ctx: req.ov });
         }
+    });
+
+    // The monthly transparency report's inputs (plan new 112), staff-only, behind REPORT_TRANSPARENCY_INPUTS. The same
+    // staff gate as /ai/exchange; the page checks each source for one finished month and publishes nothing.
+    r.get('/staff/transparency', async (req, res) => {
+        if (!ctx.config.transparencyInputs) return notFound(req, res);
+        const gate = { what: 'the inputs of the monthly transparency report', next: '/staff/transparency' };
+        if (!req.user) return send(req, res, views.staffOnly({ signedIn: false, ...gate }), 401, 'private, no-store');
+        if (!contracts.staff.can(req.user, 'staff.site.view')) return send(req, res, views.staffOnly({ signedIn: true, ...gate }), 403, 'private, no-store');
+        const inputs = require('../transparency-inputs');
+        const month = inputs.finishedMonth(req.query.month, ctx.now());
+        if (!month) return contracts.http.sendProblem(res, 422, 'report.month_invalid', { detail: 'month must be a finished month, YYYY-MM.', ctx: req.ov });
+        const body = await inputs.checkInputs({ month, network: ctx.network, aiUsage: ctx.aiUsage, now: ctx.now });
+        return send(req, res, views.transparencyInputs(body), 200, 'private, no-store');
     });
 
     r.get('/rundown', async (req, res) => {
