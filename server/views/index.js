@@ -1016,7 +1016,48 @@ ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
 </section>`;
 }
 
-function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, reports = null, defaultAudience = 'private' } = {}) {
+// Your AI accounts (plan 107): what each key or plan's calls were worth at the prices they were priced with, and
+// where those prices came from. A call without a price is counted apart, never shown as $0.
+const PRICE_FROM = { models: 'Typed model prices', pricing: 'AI\u2019s price list', flat: 'Flat rates', 'no cache price': 'Typed prices, cache at the input price' };
+const ACCOUNT_ROWS = 12;
+
+function youAiAccounts(read) {
+    if (!read) return '';
+    const head = '<section aria-labelledby="rp-you-acc"><h2 id="rp-you-acc">Your AI accounts</h2>';
+    if (read.failed) return `${head}<p class="rp-fine">Your AI accounts did not load. Nothing is shown as a zero; try again in a minute.</p></section>`;
+    const list = (read.accounts || []).filter((a) => a && n(a.calls));
+    if (!list.length) return '';
+    const prices = (a) => (a.prices || []).map((p) => {
+        const label = (p.source && PRICE_FROM[p.source]) || (p.source ? String(p.source) : 'Source not named');
+        const when = p.first_day && p.last_day && p.first_day !== p.last_day ? `${p.first_day} to ${p.last_day}` : (p.last_day || p.first_day || 'no date');
+        return `${label} (${when}${(a.prices || []).length > 1 ? `, ${plural(p.calls, 'call', 'calls')}` : ''})`;
+    }).join('; ') || 'No price';
+    const rows = list.slice(0, ACCOUNT_ROWS).map((a) => ({
+        account: `${PAID_BY[a.paid_by] || a.paid_by}${a.detail ? ` \u00b7 ${a.detail}` : ''}`,
+        calls: n(a.calls),
+        worth: a.value_usd == null ? 'No price' : `${aiUsd(a.value_usd)}${n(a.unpriced_calls) ? ` (${plural(a.unpriced_calls, 'call', 'calls')} not priced)` : ''}`,
+        charged: `${aiUsd(a.charged_usd)}${n(a.fee_usd) ? ` incl. ${aiUsd(a.fee_usd)} fee` : ''}`,
+        prices: prices(a),
+    }));
+    const table = kit.table({
+        label: 'Your AI accounts',
+        columns: [
+            { key: 'account', label: 'Account', primary: true },
+            { key: 'calls', label: 'Calls', num: true, fmt: 'int' },
+            { key: 'worth', label: 'Worth at list prices' },
+            { key: 'charged', label: 'Charged' },
+            { key: 'prices', label: 'Prices from' },
+        ],
+        rows,
+    });
+    const more = list.length > ACCOUNT_ROWS ? `<p class="rp-meta">${esc(plural(list.length - ACCOUNT_ROWS, 'more account', 'more accounts'))} not shown.</p>` : '';
+    const readAt = typeof read.read_at === 'string' ? `${read.read_at.slice(0, 16).replace('T', ' ')} UTC` : '';
+    return `${head}${table}${more}
+<p class="rp-meta">From Report's AI meter, ${esc(read.from || '')} to ${esc(read.to || '')} (UTC), one record per call; the key or plan is kept 90 days. Worth is each call's tokens at the prices that call was priced with. Charged is what the meter recorded; OpenVibe.Billing keeps the receipts.${readAt ? ` Read ${esc(readAt)}.` : ''}</p>
+</section>`;
+}
+
+function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, aiAccounts = null, reports = null, defaultAudience = 'private' } = {}) {
     const name = String(user.display_name || user.username || 'you');
     const username = String(user.username || '');
     const T = (stats && stats.totals) || {};
@@ -1039,7 +1080,7 @@ ${(sp.episodes || []).length ? `<p class="rp-meta">${plural(sp.episodes.length, 
 </section>` : '';
     const body = `<header class="rp-page-h rp-person">${imgFallback.mark({ name, src: user.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your numbers</p><h1${nameAttr(user)}>${esc(name)}</h1>
 <p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
-${streams}${money}${youAi(ai, days, chartNow)}${youReports(reports, defaultAudience)}${rundown}
+${streams}${money}${youAi(ai, days, chartNow)}${youAiAccounts(aiAccounts)}${youReports(reports, defaultAudience)}${rundown}
 <section aria-labelledby="rp-you-next" class="rp-you-next"><h2 id="rp-you-next">Coming here</h2><p class="rp-fine">Your agents' work and what your computers ran. Only you see this page.</p></section>`;
     return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams, money and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
 }
