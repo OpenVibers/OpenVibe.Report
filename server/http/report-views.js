@@ -15,7 +15,7 @@ const express = require('express');
 const views = require('../views');
 const page = require('../views/report-views');
 const sharing = require('../sharing');
-const { ID_RE } = require('../report-views');
+const { ID_RE, ViewError } = require('../report-views');
 
 const PRIVATE = 'private, no-store';
 const ONE = new RegExp(`^/reports/(${ID_RE.source.slice(1, -1)})(?:\\.(csv|json))?$`);
@@ -30,12 +30,22 @@ function createReportViewRoutes({ config, reportViews, log = console }) {
     // A plain HTML form: an exact Origin, never same-site (sibling subdomains) and never a header a page can add.
     const sameOrigin = (req) => req.headers.origin === origin;
     const reason = (err) => String((err && err.message) || err).slice(0, 200);
+    // Only a refusal the person can act on is shown; a database or other failure is logged and said plainly.
+    const COULD_NOT = 'The view could not be saved just now. Try again in a moment.';
+    const refusal = (err, what) => {
+        if (err instanceof ViewError) return { status: 422, text: reason(err) };
+        log.error(`[Report views] ${what} failed: ${reason(err)}`);
+        return { status: 503, text: COULD_NOT };
+    };
 
     async function opened(req, id) {
         const view = await reportViews.get(id);
         if (!view) return null;
         const me = subjectOf(req);
-        if (me && me === view.owner) return { view, isOwner: true };
+        if (me && me === view.owner) {
+            await reportViews.ensureShared(view);
+            return { view, isOwner: true };
+        }
         return (await sharing.canView(sharing.viewerOf(req.user), view, sharing.VIEW_KIND)) ? { view, isOwner: false } : null;
     }
 
@@ -68,7 +78,8 @@ function createReportViewRoutes({ config, reportViews, log = console }) {
             const made = await reportViews.create(owner, req.body || {});
             return res.redirect(303, `/reports/${made.id}`);
         } catch (err) {
-            return listPage(res, owner, 422, reason(err));
+            const said = refusal(err, 'saving a view');
+            return listPage(res, owner, said.status, said.text);
         }
     });
 
@@ -95,8 +106,8 @@ function createReportViewRoutes({ config, reportViews, log = console }) {
             await reportViews.update(owner, found.view.id, req.body || {});
             return res.redirect(303, `/reports/${found.view.id}`);
         } catch (err) {
-            log.warn(`[Report views] a change was refused: ${reason(err)}`);
-            return showPage(res, found, 422, reason(err));
+            const said = refusal(err, 'changing a view');
+            return showPage(res, found, said.status, said.text);
         }
     });
 

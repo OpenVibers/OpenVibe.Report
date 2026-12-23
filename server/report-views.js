@@ -23,13 +23,17 @@ const SECTIONS = { visits: 'Page views by day', accounts: 'New accounts by day',
 const day = (v) => { const m = String(v == null ? '' : v).match(/^(\d{4}-\d{2}-\d{2})/); return m ? m[1] : null; };
 const count = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
+/** A refusal the person can act on, said in a plain sentence; anything else is Report's own failure and is not shown. */
+class ViewError extends Error {}
+
 /** A view's choices from a form or JSON body; throws a plain sentence when they are not usable. */
 function clean(input = {}) {
-    const name = String(input.name == null ? '' : input.name).replace(/\s+/g, ' ').trim().slice(0, 80);
-    if (!name) throw new Error('Give the view a name.');
+    // Control characters (a NUL is refused by PostgreSQL) become spaces; 80 characters, never half an emoji.
+    const name = Array.from(String(input.name == null ? '' : input.name).replace(/\p{Cc}/gu, ' ').replace(/\s+/g, ' ').trim()).slice(0, 80).join('').trim();
+    if (!name) throw new ViewError('Give the view a name.');
     const picked = [].concat(input.sections || []).map(String);
     const sections = Object.keys(SECTIONS).filter((k) => picked.includes(k));
-    if (!sections.length) throw new Error('Pick at least one section.');
+    if (!sections.length) throw new ViewError('Pick at least one section.');
     const days = Number(input.days);
     return { name, sections, days: WINDOWS.includes(days) ? days : 30 };
 }
@@ -75,12 +79,23 @@ function createReportViews({ store = null, numbers, config = {}, log = console }
         if (!db) throw new Error('Report has no database in this process.');
         const v = clean(input);
         const have = await db.prepare('SELECT count(*)::int AS n FROM report_views WHERE owner = ?').get(String(owner));
-        if (have && Number(have.n) >= MAX_PER_PERSON) throw new Error(`You can keep up to ${MAX_PER_PERSON} views.`);
+        if (have && Number(have.n) >= MAX_PER_PERSON) throw new ViewError(`You can keep up to ${MAX_PER_PERSON} views.`);
         const id = 'rpv_' + contracts.ids.ulid();
         await db.prepare('INSERT INTO report_views (id, owner, name, sections, days, created_at, updated_at) VALUES (?, ?, ?, ?, ?, now(), now())')
             .run(id, String(owner), v.name, v.sections.join(','), v.days);
         await sharing.register(id, owner, 'private', KIND);
         return get(id);
+    }
+
+    /**
+     * The view's share row, made again when it is missing: registration failing at create (a timeout, a database
+     * hiccup) must not leave a view its owner can never share. Called when the owner opens it; a row already there is
+     * left alone. Without the sharing system there is no row to make and Only me stands.
+     */
+    async function ensureShared(view) {
+        if (!view || !sharing.available()) return;
+        if (await sharing.shareRow(view.id, KIND)) return;
+        await sharing.register(view.id, view.owner, 'private', KIND);
     }
 
     /** Change a view's name, sections or window. Only its owner; anyone else changes nothing and gets null. */
@@ -115,7 +130,7 @@ function createReportViews({ store = null, numbers, config = {}, log = console }
         return toCsv({ columns: ['section', 'date', 'site', 'value', 'source', 'read_at'], rows });
     }
 
-    return { available: Boolean(db), get, list, create, update, build, csv };
+    return { available: Boolean(db), get, list, create, update, ensureShared, build, csv };
 }
 
-module.exports = { createReportViews, clean, sectionRows, SECTIONS, WINDOWS, KIND, ID_RE, MAX_PER_PERSON };
+module.exports = { createReportViews, clean, ViewError, sectionRows, SECTIONS, WINDOWS, KIND, ID_RE, MAX_PER_PERSON };

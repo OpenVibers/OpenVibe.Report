@@ -193,6 +193,55 @@ const formBody = (fields) => {
             assert.strictEqual(bad.status, 422);
             assert.ok(bad.text.includes('Give the view a name.'));
         });
+
+        await check('a name with a NUL or a long emoji tail is saved clean, never a database error on the page', async () => {
+            const nul = await post('/reports', { name: 'Week\u0000ly', sections: 'visits', days: '7' });
+            assert.strictEqual(nul.status, 303, nul.text.slice(0, 300));
+            const made = nul.headers.get('location').replace('/reports/', '');
+            assert.strictEqual((await db.maybe('SELECT name FROM report_views WHERE id = $1', [made])).name, 'Week ly');
+            const long = 'x'.repeat(79) + '\u{1F600}' + 'y';
+            const cut = await post('/reports', { name: long, sections: 'visits', days: '7' });
+            assert.strictEqual(cut.status, 303);
+            const kept = (await db.maybe('SELECT name FROM report_views WHERE id = $1', [cut.headers.get('location').replace('/reports/', '')])).name;
+            assert.strictEqual(kept, 'x'.repeat(79) + '\u{1F600}', 'eighty characters, the emoji whole');
+            const edit = await post('/reports/' + made, { name: 'Again\u0000', sections: 'visits', days: '7' });
+            assert.strictEqual(edit.status, 303);
+        });
+
+        await check('a database failure while saving says so plainly and shows none of its text', async () => {
+            await db.exec(`CREATE FUNCTION rv_probe_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'internal detail xyzzy'; END $$;
+                CREATE TRIGGER rv_probe_fail BEFORE INSERT OR UPDATE ON report_views FOR EACH ROW EXECUTE FUNCTION rv_probe_fail()`);
+            try {
+                const made = await post('/reports', { name: 'Fails', sections: 'visits', days: '7' });
+                assert.strictEqual(made.status, 503);
+                assert.ok(made.text.includes('could not be saved just now') && !made.text.includes('xyzzy'), 'a plain sentence, not the database text');
+                const changed = await post('/reports/' + id, { name: 'Fails too', sections: 'visits', days: '7' });
+                assert.strictEqual(changed.status, 503);
+                assert.ok(!changed.text.includes('xyzzy'));
+            } finally {
+                await db.exec('DROP TRIGGER rv_probe_fail ON report_views; DROP FUNCTION rv_probe_fail()');
+            }
+        });
+
+        await check('a share row that failed to register at create is made when the owner opens the view', async () => {
+            await db.exec(`CREATE FUNCTION rv_probe_noshare() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'shares down'; END $$;
+                CREATE TRIGGER rv_probe_noshare BEFORE INSERT ON shares FOR EACH ROW WHEN (NEW.kind = 'report-view') EXECUTE FUNCTION rv_probe_noshare()`);
+            let made;
+            try {
+                const r = await post('/reports', { name: 'Unshared at first', sections: 'visits', days: '7' });
+                assert.strictEqual(r.status, 303, 'the view itself is saved');
+                made = r.headers.get('location').replace('/reports/', '');
+            } finally {
+                await db.exec('DROP TRIGGER rv_probe_noshare ON shares; DROP FUNCTION rv_probe_noshare()');
+            }
+            const rowOf = () => db.maybe('SELECT audience FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3', ['report', 'report-view', made]);
+            assert.strictEqual(await rowOf(), null, 'registration failed');
+            assert.strictEqual((await t.get('/reports/' + made)).status, 404, 'still Only me to everyone else');
+            assert.strictEqual((await t.get('/reports/' + made, { headers: asOwner })).status, 200);
+            assert.strictEqual((await rowOf()).audience, 'private', 'the owner opening it made the row, as Only me');
+            assert.strictEqual((await share(made, { audience: 'link' })).status, 200, 'and its Share sheet works');
+            assert.strictEqual((await t.get('/reports/' + made)).status, 200);
+        });
     } finally {
         await t.close();
         await off.close();
