@@ -34,6 +34,8 @@ const quiet = token({ sub: '8', subject_id: 'usr_01J0000000000000000000000B', us
 
 const NOW = Date.UTC(2026, 10, 9, 12, 0, 0); // 2026-11-09, a Monday
 const viewed = [];
+// When set, the next meter read waits on it: a /me visit whose reads are still running.
+let holdNext = null;
 const analytics = {
     source: 'network',
     async channel(name) {
@@ -50,8 +52,9 @@ const analytics = {
     reportStats: () => null,
 };
 const aiUsage = {
-    async forPerson({ subject, from, group }) {
-        viewed.push({ subject, from, group });
+    async forPerson({ subject, from, to, now, group }) {
+        viewed.push({ subject, from, to, now, group });
+        if (holdNext) { const hold = holdNext; holdNext = null; await hold; }
         if (subject === 'usr_01J0000000000000000000000B') return null;
         return {
             group, source: 'raw',
@@ -59,6 +62,8 @@ const aiUsage = {
             totals: { calls: 21, input_tokens: 30000, output_tokens: 18000, cached_tokens: 9000, cost_usd: 0.42, fee_usd: 0.02, charged_usd: 0.44, saved_usd: 0.01 },
             by_paid_by: { openvibe_key: { calls: 21, charged_usd: 0.44, fee_usd: 0.02 } },
             insights: ['Your calls cost $0.44, including $0.02 in fees.'],
+            // The meter's evidence (plan 107): two of the 21 calls came without a price.
+            evidence: { totals: { unpriced_calls: 2, untokened_calls: 0 }, rows: {}, by_paid_by: { openvibe_key: { unpriced_calls: 2, untokened_calls: 0 } } },
         };
     },
 };
@@ -142,6 +147,9 @@ const sessionReports = {
             assert.strictEqual(body.sections.activity.streak_days, 3, 'the 9th, 8th and 7th have history');
             assert.strictEqual(body.sections.ai.calls, 21);
             assert.strictEqual(body.sections.ai.tokens, 48000);
+            assert.ok(!('evidence' in body.sections.ai), 'the evidence is the pages\u2019, never in the closed contract');
+            assert.strictEqual(viewed[viewed.length - 1].to, '2026-11-09', 'the meter is told the window\u2019s last day');
+            assert.strictEqual(viewed[viewed.length - 1].now, NOW, 'and the clock the window was fixed at');
             assert.strictEqual(body.sections.money.settled_bits, 1200);
             assert.strictEqual(body.sections.money.transactions, 2);
             assert.ok(body.sections.made.items.some((i) => i.key === 'streams' && i.count === 3));
@@ -165,6 +173,9 @@ const sessionReports = {
             assert.ok(r.text.includes('action="/api/v1/me/stats/published"'), 'the publish form');
             assert.ok(r.text.includes('aria-label="Visits a week'), 'the chart carries its numbers for screen readers');
             assert.ok(r.text.includes('href="/api/v1/me/stats?days=30"'), 'the JSON link');
+            const ai = r.text.slice(r.text.indexOf('id="rp-me-ai"'), r.text.indexOf('id="rp-share"'));
+            assert.ok(ai.includes('<span class="rp-tile-l">Cost</span><b class="rp-tile-v">$0.42 + 2 unpriced</b>'), 'two calls without a price are not in the $0.42: ' + ai);
+            assert.ok(ai.includes('href="/api/v1/me/ai/usage?from=2026-10-11&amp;to=2026-11-09"'), 'the AI JSON link answers the page\u2019s days');
         });
 
         await check('a source that does not answer leaves its section out, never a zero', async () => {
@@ -172,6 +183,7 @@ const sessionReports = {
             assert.ok(!direct.sections.sites && !direct.sections.activity, 'no history: no sites and no activity');
             assert.ok(!direct.sections.ai, 'no AI meter: no AI section');
             assert.ok(direct.note && /Network|analytics/.test(direct.note), 'the note says what did not answer');
+            assert.ok(/AI meter did not answer/.test(direct.note), 'a meter that did not answer is said, never read as no AI calls');
         });
 
         await check('the switches: a JSON PUT sets the five public choices', async () => {
@@ -208,6 +220,29 @@ const sessionReports = {
             assert.ok(page.text.includes('Sites used') && page.text.includes('Activity'));
             assert.ok(!page.text.includes('Your AI') && !page.text.includes('Things made'), 'unpublished sections are absent');
             assert.ok(page.text.includes('Published'), 'the snapshot is dated');
+        });
+
+        await check('a visit still reading when the person unpublishes never publishes the section again', async () => {
+            const owner = { subject_id: a, username: 'goosely', display_name: 'Goosely' };
+            await t.ctx.meStats.setPublished({ user: owner, published: { sites: true, activity: true, made: false, ai: true, money: false } });
+            assert.ok((await t.get(publicApi)).json().sections.ai, 'published first');
+            let release;
+            holdNext = new Promise((r) => { release = r; });
+            const visit = t.ctx.meStats.compute({ user: owner, days: 30 });   // read the switches, now waits on the meter
+            const off = await t.get('/api/v1/me/stats/published', {
+                method: 'PUT',
+                headers: { ...auth, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+                json: { published: { sites: true, activity: true, made: false, ai: false, money: false } },
+            });
+            assert.strictEqual(off.status, 200, off.text);
+            release();
+            const late = await visit;
+            assert.strictEqual(late.published.ai, false, 'the late answer names the switches in force now');
+            const pub = await t.get(publicApi);
+            assert.strictEqual(pub.status, 200, pub.text);
+            assert.ok(!pub.json().sections.ai, 'the withdrawn AI section stays private');
+            assert.strictEqual(pub.json().published.ai, false);
+            assert.doesNotMatch((await t.get('/u/goosely')).text, /id="rp-u-ai"/, 'and off the public page');
         });
 
         await check('a private person: the API is a 404 and the page is a noindex notice', async () => {

@@ -235,6 +235,62 @@ function delivery(event) {
             assert.strictEqual(rolled.source, 'rollups');
             assert.strictEqual(rolled.evidence.totals.unpriced_calls, 1, 'rolled up the same');
         });
+
+        await check('me-twin: /me and /u read the meter\u2019s evidence and its window, never a verified $0', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            const views = require('../server/views');
+            const { createMeStats, contractDocument } = require('../server/me-stats');
+            const { validate } = require('openvibe-contracts');
+            const store = t.ctx.store;
+            const WHO = 'usr_01J0000000000000000000000H';
+            const user = { subject_id: WHO, username: 'twin', display_name: 'Twin' };
+            const base = { system: 'ai', subject: WHO, attribution: 'site:design', surface: 'ai.generate', provider: 'newco', outcome: 'succeeded' };
+            // The no-rate-card call /you already reads as "No price", on the OpenVibe key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_tw_1', model: 'newco-1', paid_by: 'openvibe_key', input: 1200, output: 300, price_source: 'no cache price', at: '2026-10-30T10:00:00.000Z' }));
+            // A priced call one millisecond after the window's last day ends.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_tw_2', model: 'gpt-5', paid_by: 'openvibe_key', input: 100, output: 10, list_cost_usd: 0.02, charged_usd: 0.02, price_source: 'models', at: '2026-10-31T00:00:00.001Z' }));
+            // The page fixes its window at 23:59:59.9 UTC; the meter answers after midnight.
+            let clock = Date.parse('2026-10-30T23:59:59.900Z');
+            const meter = ledger.createAiUsage({ store, now: () => clock });
+            const read = meter.forPerson;
+            meter.forPerson = async (opts) => { clock = Date.parse('2026-10-31T00:00:00.500Z'); return read(opts); };
+            const me = createMeStats({ store, aiUsage: meter, now: () => clock });
+            const doc = await me.compute({ user, days: 7 });
+            assert.deepStrictEqual(doc.window, { days: 7, from: '2026-10-24', to: '2026-10-30' });
+            assert.strictEqual(doc.sections.ai.calls, 1, 'the call after the window\u2019s last day is not counted in it');
+            assert.deepStrictEqual(doc.sections.ai.daily, [{ day: '2026-10-30', calls: 1 }]);
+            assert.deepStrictEqual(doc.sections.ai.evidence, { unpriced_calls: 1, untokened_calls: 0 }, 'the meter\u2019s evidence stays with the snapshot');
+            // /me: the cost the meter never had is not $0, and the JSON link answers the same days.
+            const page = views.me({ user, doc, days: 7, chartNow: clock });
+            const section = page.slice(page.indexOf('id="rp-me-ai"'), page.indexOf('id="rp-share"'));
+            assert.ok(section.includes('<span class="rp-tile-l">Cost</span><b class="rp-tile-v">No price</b>'), section);
+            assert.ok(!section.includes('>$0<'), 'never a verified $0');
+            assert.ok(section.includes('href="/api/v1/me/ai/usage?from=2026-10-24&amp;to=2026-10-30"'), 'the JSON link carries the window');
+            assert.ok(section.includes('href="/you?days=7#rp-you-ai"'), '/you opens on the same days');
+            // /u: the published snapshot says the same.
+            const pub = views.publicStats({ doc: { ...doc, published: { sites: false, activity: false, made: false, ai: true, money: false } }, chartNow: clock });
+            assert.ok(pub.includes('<span class="rp-tile-l">Cost</span><b class="rp-tile-v">No price</b>'), 'the public page too');
+            // The wire stays report.me-stats@1: the evidence is the pages\u2019, the document is not changed.
+            const wire = contractDocument(doc);
+            assert.ok(!('evidence' in wire.sections.ai) && doc.sections.ai.evidence, 'stripped from a copy');
+            const v = validate('report.me-stats@1', wire);
+            assert.ok(v.valid, JSON.stringify(v.errors));
+            // A priced call next to it: the cost is the priced part plus the count it does not include.
+            clock = Date.parse('2026-10-31T12:00:00.000Z');
+            const later = await me.compute({ user, days: 7 });
+            assert.deepStrictEqual(later.sections.ai.evidence, { unpriced_calls: 1, untokened_calls: 0 });
+            const both = views.me({ user, doc: later, days: 7, chartNow: clock });
+            assert.ok(both.includes('<b class="rp-tile-v">$0.02 + 1 unpriced</b>'), 'the priced part and the unpriced count');
+            // A snapshot stored before the snapshot kept its evidence: not known, so never a verified $0.
+            const { evidence, ...legacy } = doc.sections.ai;
+            const old = views.publicStats({ doc: { ...doc, sections: { ai: legacy }, published: { sites: false, activity: false, made: false, ai: true, money: false } }, chartNow: clock });
+            assert.ok(old.includes('<span class="rp-tile-l">Cost</span><b class="rp-tile-v">No price</b>'), 'an older snapshot is not read as priced');
+            // A meter that failed is said, never read as "no AI calls".
+            const failed = createMeStats({ store, aiUsage: { forPerson: async () => { throw new Error('connection reset'); } }, now: () => clock });
+            const none = await failed.compute({ user, days: 7 });
+            assert.ok(!none.sections.ai, 'absent, not a zero');
+            assert.ok(/AI meter did not answer/.test(none.note || ''), String(none.note));
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

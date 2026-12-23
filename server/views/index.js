@@ -1497,12 +1497,24 @@ function statMade(made, { publicView = false } = {}) {
     return `<div class="rp-tiles rp-tiles-sm">${items.map((it) => tile(it.label, `${fmt(it.count)}<small> ${esc(it.unit || '')}</small>`, (it.href && (!publicView || it.key === 'streams') ? `<a href="${esc(it.href)}">See them</a>` : ''))).join('')}</div>`;
 }
 
-function statAi(ai, { publicView = false, chartNow } = {}) {
+function statAi(ai, { publicView = false, chartNow, window = null } = {}) {
     if (!ai || !(Number(ai.calls) > 0)) return '';
     const daily = (ai.daily || []).map((d) => ({ day: d.day, n: d.calls }));
-    return `<div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(ai.calls))}${tile('Tokens', fmt(ai.tokens))}${tile('Cost', usd(ai.cost_usd))}</div>
+    // The meter's evidence (plan 107), the same rule as /you: calls without a price are never a verified $0 and calls
+    // without a count never zero tokens. A snapshot taken before it kept its evidence is not known: like a roll-up of
+    // that time, its calls count as unpriced, and as uncounted only when it has no tokens at all.
+    const calls = n(ai.calls) || 0;
+    const ev = ai.evidence && typeof ai.evidence === 'object' ? ai.evidence : null;
+    const unpriced = ev ? aiMissing(ev, 'unpriced_calls') : calls;
+    const untokened = ev ? aiMissing(ev, 'untokened_calls') : (n(ai.tokens) > 0 ? 0 : calls);
+    const cost = unpriced >= calls ? 'No price' : unpriced ? `${usd(ai.cost_usd)} + ${unpriced} unpriced` : usd(ai.cost_usd);
+    const tokens = untokened >= calls ? 'Not counted' : untokened ? `${fmt(ai.tokens)} + ${untokened} not counted` : fmt(ai.tokens);
+    // The links answer the document's own days, not the meter's default 30.
+    const q = window && AI_DAY.test(String(window.from || '')) && AI_DAY.test(String(window.to || '')) ? `from=${window.from}&amp;to=${window.to}` : '';
+    const youDays = window && [7, 30, 90].includes(Number(window.days)) ? `?days=${Number(window.days)}` : '';
+    return `<div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(ai.calls))}${tile('Tokens', esc(tokens))}${tile('Cost', esc(cost))}</div>
 ${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100, pace: { chartNow } }) : ''}
-${publicView ? '' : '<p class="rp-meta"><a href="/you#rp-you-ai">The whole AI meter</a> · <a href="/api/v1/me/ai/usage">As JSON</a></p>'}`;
+${publicView ? '' : `<p class="rp-meta"><a href="/you${youDays}#rp-you-ai">The whole AI meter</a> · <a href="/api/v1/me/ai/usage${q ? `?${q}` : ''}">As JSON</a></p>`}`;
 }
 
 function statMoney(money) {
@@ -1542,7 +1554,7 @@ ${(() => { const n = Object.values(doc.published || {}).filter(Boolean).length; 
 ${s.sites ? kit.section({ title: 'Sites you used', count: (s.sites.month || []).length, note: STAT_SECTIONS[0][2], body: statSites(s.sites), id: 'rp-me-sites' }) : ''}
 ${s.activity ? kit.section({ title: 'Your activity', note: STAT_SECTIONS[1][2], body: statActivity(s.activity), id: 'rp-me-activity' }) : ''}
 ${s.made ? kit.section({ title: 'Things you made', note: STAT_SECTIONS[2][2], body: statMade(s.made), id: 'rp-me-made' }) : ''}
-${s.ai ? kit.section({ title: 'Your AI', note: STAT_SECTIONS[3][2], body: statAi(s.ai, { chartNow }), id: 'rp-me-ai' }) : ''}
+${s.ai ? kit.section({ title: 'Your AI', note: STAT_SECTIONS[3][2], body: statAi(s.ai, { chartNow, window: doc.window }), id: 'rp-me-ai' }) : ''}
 ${s.money ? kit.section({ title: 'Vibes', note: STAT_SECTIONS[4][2], body: statMoney(s.money), id: 'rp-me-money' }) : ''}
 ${publishPanel({ doc, username })}
 <p class="rp-fine">Counted ${whenTag(doc.generated_at)}. <a href="/you">Your streams, money, AI and The Rundown</a> · <a href="/api/v1/me/stats?days=${esc(days)}">Your numbers as JSON</a>.</p>`;

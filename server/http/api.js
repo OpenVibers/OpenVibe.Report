@@ -31,6 +31,7 @@ const contracts = require('openvibe-contracts');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
 const { createServiceAuth, CAPS } = require('../auth');
 const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS, contractBody } = require('../analytics/ai-usage');
+const { contractDocument } = require('../me-stats');
 const { PERFORMANCE_GROUPS, PUBLIC_GROUPS, FILTERS: PERFORMANCE_FILTERS, PUBLIC_FILTERS, PUBLIC_CALL_FLOOR } = require('../analytics/ai-performance');
 const GROUPS = Object.keys(AI_USAGE_GROUPS);
 const designHealth = require('../data/design-health');
@@ -487,7 +488,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!meStats) return problem(req, res, 503, 'report.no_me_stats', 'Your numbers are not available in this process.');
         try {
             const body = await meStats.compute({ user, token: req.token, days: normaliseDays(req.query.days) });
-            return res.json(body);
+            // The published contract is closed: the AI section's evidence stays with the pages that render it.
+            return res.json(contractDocument(body));
         } catch (err) {
             log.error('[OpenVibe.Report] the personal stats failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.me_stats_failed', 'Your numbers could not be read.');
@@ -513,7 +515,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         }
         try {
             const out = await meStats.setPublished({ user, token: req.token, days: normaliseDays(body.days), published: switches });
-            return res.json(out);
+            return res.json(contractDocument(out));
         } catch (err) {
             log.error('[OpenVibe.Report] the stats switches failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.me_stats_failed', 'Your public settings could not be saved.');
@@ -530,7 +532,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         try {
             const body = await meStats.publicFor(name);
             if (!body || !meStats.anyPublished(body.published)) return notFound(req, res, 'report.person_stats_not_found', 'No public numbers for that person.');
-            return res.json(body);
+            return res.json(contractDocument(body));
         } catch (err) {
             log.error('[OpenVibe.Report] the public stats failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.me_stats_failed', 'Those numbers could not be read.');
