@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const { createPgInbox } = require('openvibe-sdk/events');
 const { normaliseDays } = require('../data/source');
 const { isSettlementTopic } = require('./ai-exchange');
+const { creatorErased } = require('./channel-days');
 
 const INBOX = 'report-events';
 const STATS_INBOX = 'network-stats';
@@ -361,6 +362,9 @@ async function recordEvent(store, event, { now = () => Date.now(), aiExchange = 
     const payload = e.payload && typeof e.payload === 'object' ? e.payload : {};
     const inbox = createPgInbox(store.db, { table: 'report_inbox', now });
     const r = await inbox.once(INBOX, eventId, async (t) => {
+        // A stream that names a creator whose account was erased writes nothing, not even its raw copy: a stream
+        // that ends after the deletion must not add the channel day counts back (server/analytics/channel-days.js).
+        if (topic === 'live.stream.ended' && await creatorErased(t, payload)) return 'ignored:erased';
         // A settlement carries a person, a project and money. Report may keep its aggregates and its idempotency
         // key, never the raw payload: no per-person rows and no prompt or answer text.
         if (!isSettlementTopic(topic)) {
