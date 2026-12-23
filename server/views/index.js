@@ -1000,6 +1000,15 @@ const bigNum = (v) => { const x = n(v) || 0; return x >= 1e6 ? `${(x / 1e6).toFi
 const jobUsd = (v) => { const x = n(v) || 0; return x >= 0.01 ? `$${x.toFixed(2)}` : x >= 0.0001 ? `$${x.toFixed(4)}` : 'under $0.0001'; };
 const jobDay = (d) => { const t = Date.parse(`${String(d).slice(0, 10)}T00:00:00Z`); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : String(d || ''); };
 
+/** The JSON read of the same rows: the window the table read (the API's default five, like the page). */
+function largestJsonHref(largest) {
+    const q = new URLSearchParams();
+    if (largest.from) q.set('from', String(largest.from).slice(0, 10));
+    if (largest.to) q.set('to', String(largest.to).slice(0, 10));
+    const query = q.toString();
+    return `/api/v1/me/ai/largest${query ? `?${query}` : ''}`;
+}
+
 function youLargest(largest) {
     if (largest === undefined) return '';
     const head = '<h3 class="rp-you-sub" id="rp-you-big">Your largest AI jobs</h3>';
@@ -1024,7 +1033,8 @@ function youLargest(largest) {
             { key: 'tokens', label: 'Tokens', num: true, html: true },
         ],
         rows,
-    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. "${none}" means the call did not say.</p>`;
+    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. "${none}" means the call did not say.</p>
+<p class="rp-meta"><a class="rp-more" href="${esc(largestJsonHref(largest))}">As JSON</a></p>`;
 }
 
 function youAi(ai, days, chartNow, largest) {
