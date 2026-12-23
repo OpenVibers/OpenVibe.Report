@@ -167,6 +167,24 @@ async function startNetworkStub() {
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [B]), 2);
         });
 
+        await check("the erased streams stay erased: a later copy about one of A's streams that does not name A writes nothing", async () => {
+            // Live leaves channel.subject out when it cannot tell the creator: a started copy whose first try failed
+            // (so report_inbox never saw it) and a corrected ended copy, both about A's erased streams.
+            const anon = { username: 'alice_live', display_name: 'Alice' };
+            const late = [
+                { event_id: 'evt_RETRYSTART502', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-21T09:00:00.000Z',
+                    payload: { stream_id: 502, channel: anon, title: 'alice_live streams' } },
+                { ...ended(501, A, 'alice_live'), event_id: 'evt_ANON501', payload: { ...ended(501, A, 'alice_live').payload, channel: anon } },
+            ];
+            for (const ev of late) assert.strictEqual((await recordEvent(store, ev)).outcome, 'ignored:erased', ev.event_id);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id IN (501, 502)'), 0, 'no stream row comes back');
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id IN ('evt_RETRYSTART502', 'evt_ANON501')"), 0, 'no raw copy comes back');
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id IN (501, 502)'), 0);
+            // A stream nobody erased that does not name its creator is still recorded.
+            const other = { ...ended(901, B, 'bob_live', '2026-12-22'), payload: { ...ended(901, B, 'bob_live', '2026-12-22').payload, channel: { username: 'bob_live' } } };
+            assert.strictEqual((await recordEvent(store, other)).outcome, 'stream:recorded');
+        });
+
         await check('a deletion the previous release applied is backfilled: streams, raw copies and public rows go, and the fence holds', async () => {
             const D = ids.newId('user');
             await recordEvent(store, ended(801, D, 'dora_live'));
@@ -181,6 +199,9 @@ async function startNetworkStub() {
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id = 801'), 0);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [B]), 2, "B's streams stay");
             assert.strictEqual((await recordEvent(store, ended(802, D, 'dora_live'))).outcome, 'ignored:erased');
+            const anon801 = { ...ended(801, D, 'dora_live'), event_id: 'evt_ANON801', payload: { ...ended(801, D, 'dora_live').payload, channel: { username: 'dora_live' } } };
+            assert.strictEqual((await recordEvent(store, anon801)).outcome, 'ignored:erased', "a copy about D's backfilled stream that does not name D");
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id = 801'), 0);
         });
     } finally {
         if (t.close) await t.close();

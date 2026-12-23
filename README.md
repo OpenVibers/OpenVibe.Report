@@ -180,7 +180,8 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
 - An account deletion erases the creator's `report_streams` rows, the raw `live.stream.*` copies in `report_events`
   that name them or their streams, and their public dataset rows (`report_public_live_streams`, keyed by a hash of the
   id). Network-wide numbers do not move ([server/analytics/raw-events.js](server/analytics/raw-events.js)). The erased
-  ids are kept only as hashes (`report_erased_subjects`), so a `live.stream.*` event naming one of them that arrives
+  ids are kept only as hashes (`report_erased_subjects`) and the erased streams by id (`report_erased_streams`), so a
+  `live.stream.*` event naming one of them, or about one of those streams without naming its creator, that arrives
   later writes nothing; migration `0022` does the same for the deletions an earlier release applied.
 - The raw copies in `report_events` are an audit trail nothing reads back. With `REPORT_EVENTS_RETENTION_DAYS` set,
   every topic's copy goes once its event time or arrival is older than that (at least 7 days); off by default.

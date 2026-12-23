@@ -15,7 +15,9 @@
  * The erasure stays. The deletion records each subject it erased (the account and its aliases) in
  * report_erased_subjects as the SHA-256 of the bare usr_ id, never the id itself (the same table and key as the AI
  * meter's fence). A live.stream.* event that names an erased creator and arrives later (a corrected copy, a delivery
- * whose first try failed) is acknowledged and writes nothing: no raw copy, no stream row, no public row. The deletion
+ * whose first try failed) is acknowledged and writes nothing: no raw copy, no stream row, no public row. The streams
+ * erased with it are fenced by id in report_erased_streams (a stream id, not a person), so a later copy about one of
+ * them that does not name the creator (Live leaves channel.subject out when it cannot tell) writes nothing either. The deletion
  * holds advisory lock ERASE_LOCK exclusively and ingest shares it, so an event racing the deletion either commits
  * first and is erased with the rest, or waits and is refused. Deletions applied before this release are backfilled by
  * migrations/0022_erased_creators.sql.
@@ -58,6 +60,10 @@ async function eraseCreator(t, subjects) {
     }
     const streamIds = (await t.many('SELECT stream_id FROM report_streams WHERE creator_subject = ANY($1::text[])', [forms]))
         .map((r) => String(r.stream_id));
+    // The streams are fenced too: a later copy about one of them that does not name the creator writes nothing either.
+    for (const streamId of streamIds) {
+        await t.exec('INSERT INTO report_erased_streams (stream_id) VALUES ($1::bigint) ON CONFLICT (stream_id) DO NOTHING', [streamId]);
+    }
     const events = await t.exec(`DELETE FROM report_events WHERE topic = ANY($1::text[])
         AND (payload->'channel'->'subject'->>'id' = ANY($2::text[]) OR payload->>'stream_id' = ANY($3::text[]))`, [STREAM_TOPICS, forms, streamIds]);
     const publicRows = await t.exec('DELETE FROM report_public_live_streams WHERE creator_key = ANY($1::text[]) OR stream_id::text = ANY($2::text[])',
@@ -68,15 +74,20 @@ async function eraseCreator(t, subjects) {
 
 /**
  * Inside an ingest transaction (prepare/? handle): true when a live.stream.* payload names a creator whose account was
- * erased. Takes the deletion's lock shared first, so a deletion in flight finishes before the answer.
+ * erased, or is about a stream erased with one (a copy that does not name its creator). Takes the deletion's lock
+ * shared first, so a deletion in flight finishes before the answer.
  */
 async function creatorErased(t, payload) {
-    const channel = payload && payload.channel && typeof payload.channel === 'object' ? payload.channel : null;
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const channel = p.channel && typeof p.channel === 'object' ? p.channel : null;
     const subject = channel && channel.subject && typeof channel.subject === 'object' ? channel.subject : null;
     const id = subject ? bare(subject.id) : '';
-    if (!id) return false;
+    const streamId = Number(p.stream_id);
+    const hasStream = Number.isSafeInteger(streamId) && streamId > 0;
+    if (!id && !hasStream) return false;
     await t.prepare('SELECT pg_advisory_xact_lock_shared(?::bigint)').get(ERASE_LOCK);
-    return Boolean(await t.prepare('SELECT 1 AS erased FROM report_erased_subjects WHERE subject_sha256 = ?').get(erasedKey(id)));
+    if (id && await t.prepare('SELECT 1 AS erased FROM report_erased_subjects WHERE subject_sha256 = ?').get(erasedKey(id))) return true;
+    return Boolean(hasStream && await t.prepare('SELECT 1 AS erased FROM report_erased_streams WHERE stream_id = ?::bigint').get(streamId));
 }
 
 /** The retention in days, or 0 when it is off. A value below the floor is raised to it. */
