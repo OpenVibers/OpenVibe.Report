@@ -206,6 +206,12 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
   .rp-more::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
   .rp-lead a::after { content: ''; position: absolute; left: 0; right: 0; top: -11px; bottom: -11px; }
 }
+/* What it costs (plan 336): the tier buttons are 44 px tall and the account link gains a vertical hit area. */
+@media (pointer: coarse) {
+  #costs .sc-tier-act .sc-btn { min-height: 44px; }
+  .rp-costs-note a { position: relative; }
+  .rp-costs-note a::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
+}
 
 /* The front page's lists (the owner, 2026-10-31: never hide content to shorten a page): on a phone a list is a rail
    you swipe, every item in it, the next one peeking in; a wider screen shows it as before. The topics used to be one
@@ -543,7 +549,14 @@ html[data-ov-motion=off] .tf-live-dot, html[data-ov-motion=off] .tf-live-now b.i
 .rp-vw-tiles { margin-top: 18px; }
 .rp-vw-tile .rp-vw-sub { display: flex; align-items: center; gap: 6px; min-height: 20px; }
 .rp-vw-hint { font-size: .78rem; color: var(--text-muted, #7386a3); line-height: 1.35; }
+/* A count Media did not send, in words, never mistaken for a 0; the line saying when the numbers were read. */
+.rp-vw-nr { font-weight: 700; color: var(--text-muted, #7386a3); white-space: nowrap; }
+.rp-tile-v .rp-vw-nr { font-size: 1rem; letter-spacing: 0; }
+.rp-vw-fresh { margin: 6px 0 0; overflow-wrap: anywhere; }
 .rp-vw-sec { margin-top: 28px; min-width: 0; }
+.rp-vw-csv { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 28px 0 12px; }
+.rp-vw-csv .rp-btn { min-height: 44px; }
+.rp-vw-csv .rp-fine { margin: 0; }
 .rp-vw-sec h2 { margin: 0 0 12px; font-size: 1.15rem; font-weight: 800; letter-spacing: -.01em; }
 .rp-vw-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 32px; }
 @media (min-width: 960px) { .rp-vw-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -575,6 +588,7 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-days svg { display: block; width: 100%; height: 150px; }
 .rp-vw-d-all { fill: color-mix(in srgb, var(--room-fill) 30%, transparent); }
 .rp-vw-d-real { fill: var(--room-fill); }
+.rp-vw-d-zero { stroke: var(--text-muted, #7386a3); stroke-width: 2; }
 .rp-vw-days figcaption, .rp-vw-curve figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: .78rem; color: var(--text-muted, #7386a3); }
 .rp-vw-key { display: inline-flex; align-items: center; gap: 6px; }
 .rp-vw-key i { width: 9px; height: 9px; border-radius: 2px; }
