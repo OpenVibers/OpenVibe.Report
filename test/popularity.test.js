@@ -37,6 +37,9 @@ function statsFixture() {
         try {
             const ingest = await t.ctx.analytics.ingestStats(statsFixture(), { now: () => NOW });
             assert.ok(ingest.ok, 'the stats fixture is ingested');
+            // The week before is read from the thirty-day answer, where its days are inside the window and checked.
+            const month = await t.ctx.analytics.ingestStats({ ...statsFixture(), window_days: 30 }, { now: () => NOW });
+            assert.ok(month.ok, 'the thirty-day window is ingested');
             const stats = await t.ctx.analytics.reportStats(7);
             assert.deepStrictEqual(stats.tools.map((tool) => tool.id), ['yt', 'dns'], 'tools are in the stats shape, ranked');
             assert.strictEqual(stats.tools[0].opens_7d, 900);
@@ -99,6 +102,47 @@ function statsFixture() {
         assertNoSmallOpens(await pop.popular({ limit: 20 }));
     });
 
+    // The week before a seven-day answer is the week the thirty-day `daily` publishes day by day: the window total
+    // before (pageviews_prev) and its change are never read into opens_prev_7d or growth.
+    await check('the popular list never refills the week before from the window before or its change', async () => {
+        const week = statsFixture();
+        week.sites = [{ id: 'probe', name: 'Probe', short: 'Probe', host: 'probe.example', url: 'https://probe.example/', icon: 'probe', pageviews: 280, pageviews_prev: 43, change_pct: 551, daily: series([40, 40, 40, 40, 40, 40, 40]) }];
+        week.tools = [];
+        const pop = createPopularity({ now: () => NOW, statsOf: async () => week });
+        const probe = (await pop.popular({ limit: 20 })).items.find((i) => i.id === 'probe');
+        assert.ok(probe, 'the site is listed');
+        assert.strictEqual(probe.opens_7d, 280);
+        assert.strictEqual(probe.opens_prev_7d, null, 'pageviews_prev (43) is not the published week before');
+        assert.strictEqual(probe.growth_7d_pct, null, 'nor is its change');
+        assert.ok(!JSON.stringify(await pop.popular({ limit: 20 })).includes('43'));
+    });
+
+    await check('the week before and growth come from the thirty-day answer only when none of its days is withheld', async () => {
+        const at = (back, len, n) => Array.from({ length: len }, (_, i) => ({ day: day(back + len - 1 - i), n }));
+        const monthWith = (prevWeek) => ({
+            generated_at: new Date(NOW).toISOString(),
+            window_days: 30,
+            sites: [{ id: 'live', name: 'OpenVibe.Live', short: 'Live', host: 'openvibe.live', url: 'https://openvibe.live/', icon: 'live', opens_7d: 700, opens_prev_7d: prevWeek.reduce((a, p) => a + p.n, 0), daily: [...prevWeek, ...at(0, 7, 100)] }],
+            tools: [],
+        });
+        const clean = at(7, 7, 70);                                       // 490 before, every day published
+        const small = [...at(8, 6, 81), { day: day(7), n: 3 }];          // 489 before, one day of 3
+        const read = async (month) => {
+            const pop = createPopularity({ now: () => NOW, statsOf: async (days) => (days === 30 ? month : statsFixture()) });
+            return (await pop.popular({ limit: 20 })).items.find((i) => i.id === 'live');
+        };
+        const shown = await read(monthWith(clean));
+        assert.strictEqual(shown.opens_prev_7d, 490);
+        assert.strictEqual(shown.growth_7d_pct, 43);
+        assert.strictEqual(shown.reason, 'Rising this week');
+        const hidden = await read(monthWith(small));
+        assert.strictEqual(hidden.opens_prev_7d, null, '489 - 486 would give the withheld 3 back');
+        assert.strictEqual(hidden.growth_7d_pct, null);
+        assert.strictEqual(hidden.reason, 'Popular this week');
+        const none = await read(null);
+        assert.deepStrictEqual([none.opens_prev_7d, none.growth_7d_pct], [null, null], 'no thirty-day answer: no growth, not a guess');
+    });
+
     await check('GET /api/v1/popular from Report\'s tables publishes no one-to-four count either', async () => {
         const t = await boot({ db: true, now: () => NOW });
         try {
@@ -142,14 +186,14 @@ function statsFixture() {
 
     await check('both reads are memoized for five minutes', async () => {
         let at = NOW;
-        let calls = 0;
-        const pop = createPopularity({ now: () => at, statsOf: async () => { calls++; return statsFixture(); } });
+        const calls = [];
+        const pop = createPopularity({ now: () => at, statsOf: async (days) => { calls.push(days); return statsFixture(); } });
         await pop.popular({ limit: 5 });
         await pop.popular({ limit: 5 });
-        assert.strictEqual(calls, 1, 'the second read inside five minutes is the memo');
+        assert.deepStrictEqual(calls, [7, 30], 'the second read inside five minutes is the memo (one build: seven and thirty days)');
         at += TTL_MS;
         await pop.popular({ limit: 5 });
-        assert.strictEqual(calls, 2, 'after five minutes it is read again');
+        assert.deepStrictEqual(calls, [7, 30, 7, 30], 'after five minutes it is read again');
     });
 
     await check('a stats answer with no destinations is an empty list, never a made-up one', async () => {
