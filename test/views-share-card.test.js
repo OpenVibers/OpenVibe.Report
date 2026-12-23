@@ -55,6 +55,7 @@ const textOf = (card) => {
     const on = await boot({ sso, viewsData: fakeViews(), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
     const down = await boot({ sso, viewsData: fakeViews({ down: true }), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
     const empty = await boot({ sso, viewsData: fakeViews({ totals: { views: 0, watched: 0 } }), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
+    const silent = await boot({ sso, viewsData: fakeViews({ totals: null }), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
     const seenOnly = await boot({ sso, viewsData: fakeViews({ totals: { views: 0, bot_views: 0, impressions: 500, watched: 0, people: 0, watch_seconds: 0 } }), now, env: { REPORT_VIEWS_SHARE_CARD: '1' } });
     try {
         await check('rounding: always down, never exact, a floor under 10, absent stays absent', async () => {
@@ -107,6 +108,18 @@ const textOf = (card) => {
             assert.ok(!e.text.includes('rp-vw-card'));
         });
 
+        await check('no totals from Media: the page reads Not reported and shows no card, never a card of zeros', async () => {
+            // Main's rule: a doc without totals is not Media down and not zero; the page renders and the totals read Not
+            // reported. The card shares nothing it was not sent, so there is no card.
+            const page = await silent.get('/views', as(creator));
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('Not reported'));
+            assert.ok(!page.text.includes('rp-vw-card'), 'no card without a reported count');
+            const card = shareCard({ totals: { views: null, watched: 47, watch_seconds: undefined } }, { name: 'Maker', days: 7 });
+            assert.ok(!card.includes('Public views') && !card.includes('Hours watched') && !card.includes('Not reported'));
+            assert.strictEqual(textOf(card), 'Maker, last 7 days on OpenVibe: 40+ watched.');
+        });
+
         await check('impressions-only-no-share-card: no card until a shareable count is above zero', async () => {
             // Impressions (or people) alone make the page non-empty, but the card shares only views, watched and hours:
             // three zeros would read as "Under 10" and "Under 1", a card about nothing.
@@ -125,7 +138,7 @@ const textOf = (card) => {
             assert.ok(!r.text.includes('rp-vw-card'));
         });
     } finally {
-        await off.close(); await on.close(); await down.close(); await empty.close(); await seenOnly.close();
+        await off.close(); await on.close(); await down.close(); await empty.close(); await silent.close(); await seenOnly.close();
         done();
     }
 })();

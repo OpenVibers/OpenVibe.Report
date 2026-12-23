@@ -11,11 +11,15 @@
 const chartPace = require('./chart-pace');
 const { spark: daySpark } = require('./index');
 const kit = require('openvibe-shared/kit');
-const { layout, exact, fmt } = require('./index');
+const { layout, exact, fmt, whenTag } = require('./index');
 const { curveOf } = require('../views-docs');
 
 const esc = kit.esc;
 const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+// A count Media did not send says so in words: a dash reads like zero, and a real 0 is its own answer.
+const NOT_REPORTED = '<span class="rp-vw-nr">Not reported</span>';
+const fmtOr = (v) => (num(v) == null ? NOT_REPORTED : fmt(v));
+const exactOr = (v) => (num(v) == null ? NOT_REPORTED : exact(v));
 
 const KIND_WORDS = {
     vod: 'Recording', clip: 'Clip', stream: 'Live stream', room: 'Chat room', thread: 'Thread', paste: 'Paste',
@@ -55,10 +59,10 @@ function headline(doc, item = false) {
     const c = doc.change_pct || {};
     const tile = (label, value, sub, ch, hint) => `<div class="rp-tile rp-vw-tile"><span class="rp-tile-l">${esc(label)}</span><b class="rp-tile-v">${value}</b><span class="rp-vw-sub">${sub}${change(ch)}</span>${hint ? `<span class="rp-vw-hint">${esc(hint)}</span>` : ''}</div>`;
     return `<div class="rp-tiles rp-vw-tiles">
-${tile('Public views', fmt(t.views), '', c.views, 'What everyone sees')}
-${tile(item ? 'New viewers' : 'New viewers by item', fmt(t.people), '', c.people, item ? 'First counted on this item in this period' : 'One viewer can count once on each item')}
-${tile('Watched', fmt(t.watched), '', c.watched, 'Views where someone stayed')}
-${tile('Watch time', esc(watchTime(t.watch_seconds)), '', c.watch_seconds, num(t.avg_watch_seconds) != null ? `About ${watchTime(t.avg_watch_seconds)} a view` : '')}
+${tile('Public views', fmtOr(t.views), '', c.views, 'What everyone sees')}
+${tile(item ? 'New viewers' : 'New viewers by item', fmtOr(t.people), '', c.people, item ? 'First counted on this item in this period' : 'One viewer can count once on each item')}
+${tile('Watched', fmtOr(t.watched), '', c.watched, 'Views where someone stayed')}
+${tile('Watch time', num(t.watch_seconds) == null ? NOT_REPORTED : esc(watchTime(t.watch_seconds)), '', c.watch_seconds, num(t.avg_watch_seconds) != null ? `About ${watchTime(t.avg_watch_seconds)} a view` : '')}
 </div>`;
 }
 
@@ -83,12 +87,14 @@ const SHARED_ACTIVITY_COUNTS = new Set(['views', 'bot_views', 'impressions', 'wa
 function activity(doc, { shared = false } = {}) {
     const t = doc.totals || {};
     const changes = doc.change_pct || {};
-    const rows = COUNTS.filter(([key]) => (!shared || SHARED_ACTIVITY_COUNTS.has(key)) && num(t[key]) != null)
+    // The creator's own pages name a count Media did not send; the shared /u section still leaves it out.
+    const keys = COUNTS.filter(([key]) => (!shared || SHARED_ACTIVITY_COUNTS.has(key)));
+    if (!keys.some(([key]) => num(t[key]) != null)) return '';
+    const rows = keys.filter(([key]) => !shared || num(t[key]) != null)
         .map(([key, label]) => {
             const trend = shared && key === 'bot_views' ? '' : change(changes[key]);
-            return `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exact(t[key])}</span>${trend}</div></li>`;
+            return `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exactOr(t[key])}</span>${trend}</div></li>`;
         });
-    if (!rows.length) return '';
     const periodNote = shared ? 'Any change shown compares with the previous period. The creator chose to share this side with everyone.'
         : 'Changes compare each count with the previous period.';
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-activity-h"><h2 id="rp-vw-activity-h">Activity in this period</h2>
@@ -169,28 +175,57 @@ function activeWatchers(doc, { scope = 'creator', admin = false } = {}) {
 <p class="rp-vw-people-line"><b>${esc(line)}</b> <small>(active viewers from live heartbeats in the last 90 seconds, including anonymous sessions; counts only, never who)</small></p></section>`;
 }
 
-// Both independently reported counts share one scale, including their current UTC pace.
+// Media answers only the days that have a row (GROUP BY day), so a quiet or pruned day is missing, not zero. Lay the
+// reported days on the real UTC calendar of the window: a gap stays a blank slot, never closed up by even spacing and
+// never drawn as a counted zero. Undated or repeated days give null (nothing to place them by): the caller keeps their
+// order.
+const DAY_MS = 86400000;
+function calendar(rows, doc) {
+    const at = (key) => chartPace.bucketStart(key, 'day');
+    const own = rows.map((r) => at(r.day));
+    const from = at(doc.from), to = at(doc.to);
+    const times = own.concat(Number.isFinite(from) && Number.isFinite(to) && from <= to ? [from, to] : []);
+    const first = Math.min(...times), span = (Math.max(...times) - first) / DAY_MS + 1;
+    if (own.some((t) => !Number.isFinite(t)) || new Set(own).size !== own.length || span > 400) return null;
+    const byTime = new Map(rows.map((row, i) => [own[i], row]));
+    return Array.from({ length: span }, (_, i) => {
+        const t = first + i * DAY_MS;
+        return { day: new Date(t).toISOString().slice(0, 10), row: byTime.get(t) || null };
+    });
+}
+
+// Both independently reported counts share one scale, including their current UTC pace. One reported day is drawn in
+// its window like any other; a count Media reported as 0 gets a dotted mark on the baseline (never a bar, never a view),
+// while a day with no row, or a row with neither count, stays blank and is counted in the note.
 function daily(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day).map((r) => ({ ...r, b: chartPace.bucket(r.day, { chartNow }) }));
-    if (rows.length < 2) return '';
+    const slots = calendar(rows, doc) || (rows.length > 1 ? rows.map((row) => ({ day: row.day, row })) : null);
+    if (!rows.length || !slots) return '';
+    const unknown = (r) => num(r.views) == null && num(r.watched) == null;
+    // A slot not yet begun (or today before its first quarter) is not a gap, with or without a row: Media could not have
+    // counted it yet.
+    const blank = slots.filter((s) => chartPace.visible(chartPace.bucket(s.day, { chartNow })) && (!s.row || unknown(s.row))).length;
+    const zeros = rows.some((r) => chartPace.visible(r.b) && (num(r.views) === 0 || num(r.watched) === 0));
     const plottedRows = rows.filter((r) => chartPace.visible(r.b));
     const H = 150;
     const max = Math.max(1, ...plottedRows.map((r) => Math.max(
         chartPace.plotted(num(r.views) || 0, r.b), chartPace.plotted(num(r.watched) || 0, r.b))));
-    const w = 100 / rows.length;
+    const w = 100 / slots.length;
     const label = (r) => {
         const counts = [[num(r.views), 'views'], [num(r.watched), 'watched']].filter(([n]) => n != null);
         if (!counts.length) return `${r.day}: counts unavailable`;
         const actual = `${r.day}: ${counts.map(([n, name]) => `${exact(n)} ${name}`).join(', ')}`;
         return r.b.state === 'pace' ? `${actual} so far; on pace for ${counts.map(([n, name]) => `${exact(chartPace.estimate(n, r.b))} ${name}`).join(', ')}` : actual;
     };
-    const cols = rows.map((r, i) => {
-        if (!chartPace.visible(r.b)) return '';
+    const cols = slots.map(({ row: r }, i) => {
+        if (!r || !chartPace.visible(r.b)) return '';
         const dashed = r.b.state === 'pace' ? ' rp-chart-pace' : '';
         const attrs = dashed ? ' stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
         const bar = (value, x, cls) => {
             const actual = num(value);
-            if (actual == null || actual < 0 || (!actual && !dashed)) return '';
+            if (actual == null || actual < 0) return '';
+            // A zero stays on the baseline, today's pace included: 0 so far is on pace for 0, never a sliver of a bar.
+            if (!actual) return `<line class="rp-vw-d-zero" x1="${x.toFixed(2)}%" x2="${(x + w * 0.36).toFixed(2)}%" y1="${H - 1}" y2="${H - 1}" stroke-dasharray="1 2" vector-effect="non-scaling-stroke"/>`;
             const height = Math.max(1.5, (chartPace.plotted(actual, r.b) / max) * (H - 6));
             return `<rect class="${cls}${dashed}"${attrs} x="${x.toFixed(2)}%" y="${(H - height).toFixed(1)}" width="${(w * 0.36).toFixed(2)}%" height="${height.toFixed(1)}" rx="1.5"/>`;
         };
@@ -198,22 +233,30 @@ function daily(doc, chartNow) {
         return bars ? `<g data-date="${esc(r.day)}"><title>${esc(label(r))}</title>${bars}</g>` : '';
     }).join('');
     const legend = chartPace.todayNote(rows.map((r) => r.b));
-    const words = plottedRows.map(label).join('; ');
+    const days = (n) => `${n} ${n === 1 ? 'day' : 'days'}`;
+    const gaps = [blank ? `Blank: ${days(blank)} with no count from Media.` : '',
+        zeros ? 'Dotted baseline: a count Media reported as 0.' : ''].filter(Boolean).join(' ');
+    const words = plottedRows.map(label).join('; ') + (gaps ? `. ${gaps}` : '');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-day-h"><h2 id="rp-vw-day-h">Day by day</h2>
 <figure class="rp-vw-days"><svg viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(`${words}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>
-<figcaption><span>${esc(rows[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(rows[rows.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure></section>`;
+<figcaption><span>${esc(slots[0].day)}</span><span class="rp-vw-key"><i class="is-all"></i>public views <i class="is-real"></i>watched</span><span>${esc(slots[slots.length - 1].day)}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}${gaps ? `<p class="rp-pace-note rp-vw-gaps">${esc(gaps)}</p>` : ''}</figure></section>`;
 }
+
+// A row's share of all public views; with no total from Media there is no share to draw, and it is not 0 %.
+const shareBar = (share) => `<span class="rp-vw-sbar">${share == null ? '' : `<span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span>`}</span>`;
+const shareText = (share) => `<span class="rp-vw-sp">${share == null ? '' : `${esc(share)}%`}</span>`;
 
 /** What kinds of things the views came from: each service+kind's share, its views and real watchers. */
 function byKind(doc) {
     const rows = (doc.by_kind || []).filter((r) => r && r.kind && num(r.views) > 0);
     if (!rows.length) return '';
-    // Media caps by_kind at 50 rows, so shares use the creator's full view total, not just the returned rows.
-    const total = num(doc.totals && doc.totals.views) || 0;
+    // Media caps by_kind at 50 rows, so shares use the creator's full view total, not just the returned rows. Without
+    // that total a row has no share, never 0 %.
+    const total = num(doc.totals && doc.totals.views);
     const list = rows.slice(0, 12).map((r) => {
-        const share = total > 0 ? Math.round(((num(r.views) || 0) / total) * 1000) / 10 : 0;
+        const share = total > 0 ? Math.round(((num(r.views) || 0) / total) * 1000) / 10 : null;
         const detail = [num(r.people) != null ? `${fmt(r.people)} people` : null, num(r.watched) != null ? `${fmt(r.watched)} watched` : null].filter(Boolean).join(' · ');
-        return `<li><span class="rp-vw-site">${esc(kindWord(r.kind))} <small>${esc(serviceWord(r.service))}</small></span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${detail ? ` · ${detail}` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
+        return `<li><span class="rp-vw-site">${esc(kindWord(r.kind))} <small>${esc(serviceWord(r.service))}</small></span>${shareBar(share)}<span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${detail ? ` · ${detail}` : ''}</span>${shareText(share)}</li>`;
     }).join('');
     return `<section class="rp-vw-sec rp-vw-kinds" aria-labelledby="rp-vw-kind-h"><h2 id="rp-vw-kind-h">By kind</h2><p class="rp-fine">Your public views and real watchers, split by what kind of thing they came from.</p><ul class="rp-vw-sites">${list}</ul></section>`;
 }
@@ -224,8 +267,8 @@ function bySite(doc) {
     if (!rows.length) return '';
     const list = rows.slice(0, 12).map((r) => {
         const site = String(r.site || r.id);
-        const share = num(r.share_pct) || 0;
-        return `<li><span class="rp-vw-site">${esc(site)}</span><span class="rp-vw-sbar"><span style="width:${Math.max(1, Math.min(100, share)).toFixed(1)}%"></span></span><span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${num(r.people) != null ? ` · ${fmt(r.people)} new viewers by item` : ''}</span><span class="rp-vw-sp">${esc(share)}%</span></li>`;
+        const share = num(r.share_pct);
+        return `<li><span class="rp-vw-site">${esc(site)}</span>${shareBar(share)}<span class="rp-vw-sn"><b>${fmt(r.views)}</b> views${num(r.people) != null ? ` · ${fmt(r.people)} new viewers by item` : ''}</span>${shareText(share)}</li>`;
     }).join('');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-site-h"><h2 id="rp-vw-site-h">Where people saw it</h2><p class="rp-fine">The same thing can show on many sites: a clip on Live, in the feed and on Video. Each site's share of your public views.</p><ul class="rp-vw-sites">${list}</ul></section>`;
 }
@@ -247,7 +290,7 @@ function last48(doc, chartNow) {
     const max = Math.max(1, ...rows.filter((h) => chartPace.visible(h.b)).map((h) => chartPace.plotted(num(h.views) || 0, h.b)));
     const label = (h) => {
         const engaged = num(h.engaged);
-        const actual = `${hourLabel(h.hour)}: ${exact(h.views)} views${engaged == null ? '' : `, ${exact(engaged)} engaged`}`;
+        const actual = `${hourLabel(h.hour)}: ${num(h.views) == null ? 'views not reported' : `${exact(h.views)} views`}${engaged == null ? '' : `, ${exact(engaged)} engaged`}`;
         return h.b.state === 'pace' ? `${actual} so far; on pace for ${exact(chartPace.estimate(num(h.views) || 0, h.b))} views` : actual;
     };
     const bars = rows.map((h) => {
@@ -259,7 +302,7 @@ function last48(doc, chartNow) {
     }).join('');
     const legend = chartPace.todayNote(rows.map((h) => h.b), 'hour');
     const words = rows.filter((h) => chartPace.visible(h.b)).map(label).join(', ');
-    const trs = rows.map((h) => `<tr><th scope="row">${esc(hourLabel(h.hour))}</th><td>${exact(h.views)}</td><td>${exact(h.engaged)}</td></tr>`).join('');
+    const trs = rows.map((h) => `<tr><th scope="row">${esc(hourLabel(h.hour))}</th><td>${exactOr(h.views)}</td><td>${exactOr(h.engaged)}</td></tr>`).join('');
     return `<section class="rp-vw-sec rp-vw-last48" aria-labelledby="rp-vw-hours-h"><h2 id="rp-vw-hours-h">Last 48 hours</h2>
 <figure class="rp-vw-hours"><div class="rp-vw-hbars" role="img" aria-label="${esc(`Views by hour (UTC), last 48 hours: ${words}${legend ? `. ${legend}` : ''}`)}">${bars}</div>
 <figcaption><span>${esc(hourLabel(rows[0].hour))}</span><span>UTC</span><span>${esc(hourLabel(rows[rows.length - 1].hour))}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>
@@ -291,7 +334,7 @@ function topItems(doc) {
         const id = r.item_id != null ? r.item_id : r.id;
         return `<li><a class="rp-vw-item" href="${esc(itemHref(r, doc.days))}"><span class="rp-vw-rank">${i + 1}</span><span class="rp-vw-what"><b>${esc(kindWord(r.kind))} ${esc(String(id).length > 14 ? `${String(id).slice(0, 12)}…` : id)}</b><small>${esc(serviceWord(r.service))}</small></span>
 <span class="rp-vw-ibar" aria-hidden="true"><span style="width:${(((num(r.views) || 0) / max) * 100).toFixed(1)}%"></span></span>
-<span class="rp-vw-inums"><span><b>${fmt(r.views)}</b> views</span><small>${fmt(r.people)} new viewers · ${fmt(r.watched)} watched</small></span></a></li>`;
+<span class="rp-vw-inums"><span><b>${fmtOr(r.views)}</b> views</span><small>${fmtOr(r.people)} new viewers · ${fmtOr(r.watched)} watched</small></span></a></li>`;
     }).join('');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-top-h"><h2 id="rp-vw-top-h">Your top things</h2><ol class="rp-vw-items">${body}</ol></section>`;
 }
@@ -357,6 +400,17 @@ function crawlers(doc, { daySpark = false, chartNow } = {}) {
         : 'Search engines and AI crawlers that fetched your pages, once an hour each at most.';
     const heading = shown.length ? 'Which crawlers looked' : 'Crawlers that looked';
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-bots-h"><h2 id="rp-vw-bots-h">${heading}</h2><p class="rp-fine">${lead}${shareText} They count in the public number and never as watched.</p>${body}</section>`;
+}
+
+/**
+ * When the numbers were read and what a missing one means. Report reads real counts from Media on every request and
+ * never keeps them, so the read time is how fresh they are; nothing is shown when Media did not answer.
+ */
+function freshness(doc, readAt, { span: withSpan = true } = {}) {
+    const at = num(readAt);
+    const when = at != null && at > 0 ? whenTag(new Date(at).toISOString()) : '';
+    const span = withSpan && doc && doc.from && doc.to ? ` They cover ${esc(doc.from)} to ${esc(doc.to)}, by UTC day.` : '';
+    return `<p class="rp-fine rp-vw-fresh">${when ? `Updated ${when} from OpenVibe.Media.` : 'From OpenVibe.Media.'}${span} ${NOT_REPORTED} means no number came back; 0 means none were counted.</p>`;
 }
 
 const fine = (json) => `<p class="rp-fine">How each number is counted: <a href="https://openvibe.media/docs/views">the views guide</a>. ${json ? `<a href="${esc(json)}">These numbers as JSON</a>.` : ''}</p>`;
@@ -445,20 +499,26 @@ function shareCard(doc, { name, days }) {
 <p class="rp-vw-csv"><button type="button" class="rp-btn" data-ov-share-sheet data-title="${esc(`${name}'s views on OpenVibe`)}" data-url="${esc(url)}" data-text="${esc(line)}">Share</button> <span class="rp-fine">Rounded down, with no viewer names. Nothing is sent until you press Share.</span></p></section>`;
 }
 
-function viewsPage({ chartNow = Date.now(), user, doc, days = 30, showReal = false, canShare = false, csv = false, card = false, error = '' } = {}) {
+function viewsPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30, showReal = false, canShare = false, csv = false, card = false, error = '' } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
     const username = String((user && user.username) || '');
     // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
-    const unavailable = !doc || !doc.totals;
+    const unavailable = !doc;
     const t = (doc && doc.totals) || {};
-    const empty = !unavailable && ![...COUNTS.map(([key]) => key), 'people', 'watch_seconds'].some((key) => num(t[key]) > 0);
+    const keys = [...COUNTS.map(([key]) => key), 'people', 'watch_seconds'];
+    // No totals is not a zero: the rows Media did measure still show, and the totals read Not reported.
+    const silent = !unavailable && !keys.some((key) => num(t[key]) != null);
+    // Nothing counted only when every count came back a real 0; a 0 beside a count Media did not send shows both.
+    const empty = !unavailable && keys.every((key) => num(t[key]) === 0);
     const windowText = doc && doc.from ? ` · ${esc(doc.from || '')} to ${esc(doc.to || '')}` : '';
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker">Your views${windowText}</p><h1>Who really watched, ${esc(name)}</h1>
-<p class="rp-lede">Compare public views with qualifying watches across your posts. Viewer counts are per item, not unique across your account.</p>${tabs('/views', days)}</div></header>
+<p class="rp-lede">Compare public views with qualifying watches across your posts. Viewer counts are per item, not unique across your account.</p>${unavailable ? '' : freshness(doc, readAt)}${tabs('/views', days)}</div></header>
 ${error ? kit.notice({ kind: 'error', text: error }) : ''}
 ${canShare ? showRealPanel({ username, showReal, days }) : ''}
 ${unavailable ? kit.notice({ kind: 'error', text: 'The view counts did not answer just now. Your Show my real numbers setting is still available above; try the numbers again in a minute.' }) : empty ? `${activeWatchers(doc, { scope: 'creator' })}
-${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}` : `${headline(doc)}
+${kit.notice({ kind: 'info', text: 'Nothing of yours was counted in this window yet. Views come from your streams, recordings, clips, posts and rooms across OpenVibe.' })}
+${daily(doc, chartNow)}` : `${silent ? kit.notice({ kind: 'info', text: 'OpenVibe.Media answered but sent no totals for this window. That is not the same as zero: the totals read Not reported, and anything it did measure is below.' }) : ''}
+${headline(doc)}
 ${activeWatchers(doc, { scope: 'creator' })}
 ${last48(doc, chartNow)}
 ${peopleSplit(doc)}
@@ -472,11 +532,11 @@ ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-function viewsItemPage({ chartNow = Date.now(), user, doc, days = 30, retention = null } = {}) {
+function viewsItemPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30, retention = null, csv = false } = {}) {
     const extra = `&service=${encodeURIComponent(doc.service)}&kind=${encodeURIComponent(doc.kind)}&id=${encodeURIComponent(doc.id)}`;
     const own = user && doc.creator && (user.subject_id === doc.creator || user.subject === doc.creator);
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
-<p class="rp-lede">${own ? 'Yours' : 'Seen as an admin'} · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p>${tabs('/views/i', days, extra)}</div></header>
+<p class="rp-lede">${own ? 'Yours' : 'Seen as an admin'} · ${esc(doc.from || '')} to ${esc(doc.to || '')}</p>${freshness(doc, readAt, { span: false })}${tabs('/views/i', days, extra)}</div></header>
 ${headline(doc, true)}
 ${activeWatchers(doc, { scope: 'item', admin: !own })}
 ${last48(doc, chartNow)}
@@ -486,6 +546,7 @@ ${curve(retention)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true, chartNow })}</div>
+${csv ? `<p class="rp-vw-csv"><a class="rp-btn is-quiet" href="${esc(`/views/i.csv?service=${encodeURIComponent(doc.service)}&kind=${encodeURIComponent(doc.kind)}&id=${encodeURIComponent(doc.id)}&days=${days}`)}" download>Download CSV</a> <span class="rp-fine">This item's counts day by day. Private to you: no viewer names or ids.</span></p>` : ''}
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });
 }

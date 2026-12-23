@@ -408,6 +408,50 @@ function streamCard(s) {
     return imgFallback.card({ href: `/rundown/e/${encodeURIComponent(s.stream_id)}`, title: ep ? ep.title : s.title || 'Stream', peek: ep ? (ep.logline || s.title || '') : '', type: 'stream', live: !!s.live, corner: n(s.minutes) ? `${s.minutes} min` : '', who: who(s.user), avatar: s.user && s.user.avatar_url, when: s.started_at ? ts(s.started_at) : null, image: s.thumbnail_url, count: n(s.takes_total) ? [s.takes_total, Number(s.takes_total) === 1 ? 'take' : 'takes'] : null });
 }
 
+// ── What it costs (plan 336): free here, free to run yourself, and where your data goes ──
+// The licences are read from the installed packages, so the block cannot name a licence the code does not carry.
+const REPO = 'https://github.com/OpenVibers/OpenVibe.Report';
+const ACCOUNT_DATA = 'https://openvibe.network/my#accounts';
+const accountData = require('../identity/account-data');
+const spdx = (manifest) => {
+    try { return String(require(manifest).license || '').replace(/-only$/, ''); } catch { return ''; }
+};
+function libraryLicences() {
+    const byLicence = new Map();
+    for (const lib of ['openvibe-shared', 'openvibe-sdk', 'openvibe-contracts']) {
+        const lic = spdx(`${lib}/package.json`);
+        if (lic) byLicence.set(lic, [...(byLicence.get(lic) || []), lib]);
+    }
+    return [...byLicence].map(([lic, libs]) => `${libs.join(' and ')} (${lic})`).join(', ');
+}
+function costsBlock() {
+    const own = spdx('../../package.json');
+    const libs = libraryLicences();
+    const section = sc.pricing({
+        title: 'What it costs',
+        lede: 'Nothing. Report is free to read here and free to run on your own server.',
+        tiers: [
+            { name: 'Here, on openvibe.report', price: 0, highlight: true, items: [
+                'The public numbers, the Rundown and the open API, no account needed',
+                'We run the server, keep it up to date and read the other OpenVibe sites for you',
+                'Sign in for your own stats, views and session reports, and to open a report someone shared only with chosen people',
+                'Staff pages need a staff account',
+            ], action: { href: '/stats', label: 'See the numbers' } },
+            { name: 'On your own server', price: 0, items: [
+                own ? `Report's code is open under ${own}` : 'Report\'s code is open',
+                libs ? `Built on ${libs}` : '',
+                'Node 22 and PostgreSQL; PGlite to try it on a laptop',
+                'You run it and keep it up yourself',
+            ].filter(Boolean), action: { href: REPO, label: 'Get the code' } },
+        ],
+    });
+    // What Report adds to the copy comes from its account-data table map, the code that builds the export.
+    const data = `<p class="sc-note rp-costs-note">Your data: download a copy or delete your account in <a href="${esc(ACCOUNT_DATA)}">your OpenVibe account</a>. `
+        + `Report adds ${esc(accountData.exportedList())} to the copy. ${esc(accountData.NOT_EXPORTED)}. `
+        + 'Deleting the account erases all of it here, the sharing of your reports included.</p>';
+    return section.replace(/<\/section>$/, `${data}</section>`);
+}
+
 // ── Pages ──
 function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
     const T = (stats && stats.totals) || {};
@@ -453,7 +497,7 @@ function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
         rails: streams.length ? [{ id: 'episodes', title: 'Latest episodes', more: { href: '/rundown', label: 'The Rundown' }, items: streams }] : [],
         html: leadHTML + topicsBlock + promptBlock([
             askPrompt('Summarize the latest OpenVibe numbers and what streamers talked about this week, with dates and sources.', '/'),
-        ]),
+        ]) + costsBlock(),
         scenes: [numbersScene].filter(Boolean),
         explore: { title: 'More on Report', items: [
             { title: 'Every site\'s numbers', text: 'Page views, people, streams and how fast each service answers', href: '/stats', icon: 'ov:gauge' },
@@ -474,6 +518,7 @@ function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
     });
     // The numbers, the code samples and the questions are the parts a reader rarely needs on a phone.
     let out = foldAround(body, '>Every number says what it counts</h2>', 'numbers', '<h2 id="rp-numbers-h">Every number says what it counts</h2>');
+    out = foldAround(out, '>What it costs</h2>', 'costs', '<h2 id="rp-costs-h">What it costs</h2>');
     out = foldAround(out, '>For developers</h2>', 'dev', '<h2 id="rp-dev-h">For developers</h2>');
     out = foldAround(out, '>Questions</h2>', 'faq', '<h2 id="rp-faq-h">Questions</h2>');
     return layout({
@@ -1027,6 +1072,34 @@ function youSignedOut() {
     return layout({ title: 'Your numbers', description: 'Sign in to see your own numbers across OpenVibe.', body, active: '/you', robots: 'noindex, nofollow' });
 }
 
+function transparency({ data = {}, readAt = null } = {}) {
+    const months = Array.isArray(data.months) ? data.months : [];
+    const value = (v) => (v == null ? 'a few' : exact(v));
+    const reasonLabel = (k) => String(k == null ? '' : k).replace(/_/g, ' ');
+    const monthLabel = (m) => {
+        const match = /^(\d{4})-(\d{2})$/.exec(String(m || ''));
+        if (!match) return String(m || '');
+        const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
+        return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    };
+    const rows = months.map((row) => {
+        const reasons = row && row.by_reason && typeof row.by_reason === 'object' ? Object.entries(row.by_reason) : [];
+        return `<article class="rp-card"><h2>${esc(monthLabel(row && row.month))}</h2>`
+            + `<p><strong>Reports received:</strong> <span>${esc(value(row && row.received))}</span></p>`
+            + (reasons.length ? `<ul class="rp-transparency-reasons">${reasons.map(([k, v]) => `<li><span>${esc(reasonLabel(k))}</span> <span>${esc(value(v))}</span></li>`).join('')}</ul>` : '')
+            + '</article>';
+    }).join('');
+    const when = readAt ? ts(readAt) : null;
+    const read = when == null ? '<p class="rp-meta">Read time not given</p>'
+        : `<p class="rp-meta"><time datetime="${esc(new Date(when).toISOString())}">Read ${esc(dayTime(readAt))}</time></p>`;
+    const body = `<header class="rp-page-h"><p class="rp-kicker">Public safety counts</p><h1>Transparency</h1>`
+        + `<p class="rp-lede">How many reports people filed about other people, by finished month, from OpenVibe.Network.</p>${read}</header>`
+        + `<section aria-labelledby="rp-tr-h"><h2 id="rp-tr-h" class="rp-sr-only">Monthly report counts</h2>`
+        + (rows || '<p class="rp-meta">No monthly counts are available yet.</p>')
+        + `<p class="rp-meta">A few means fewer than ${esc(data.min_count || 5)}, or hidden so a small count cannot be worked out. No case details are published.</p></section>`;
+    return layout({ title: 'Transparency', description: 'Public counts of reports by month; a few means a small count, never zero.', body, active: '/', path: '/transparency' });
+}
+
 function developers() {
     const rows = [
         ['GET /api/v1/stats?days=30', 'The network\'s open numbers over 7, 30 or 90 days: page views, accounts, Live, OpenCoins and every site.'],
@@ -1434,4 +1507,4 @@ function notFound() {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p></header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };
