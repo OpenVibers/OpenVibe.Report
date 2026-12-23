@@ -59,12 +59,23 @@ function createLiveClient({ config = {}, fetchImpl = globalThis.fetch, log = con
         return load(key, path, ttl, label);
     }
 
+    /**
+     * The Rundown pages carry episode titles, takes and streamer data whose audience Live can tighten at any moment.
+     * Live answers every Rundown read with no-store and evaluates the sharing row for that reader, so Report asks
+     * Live on every read and never keeps a copy: a 404 or a failed read is empty at once (no stale or cached public
+     * copy left behind). Only the non-personal speed summary below uses the timed cache.
+     */
+    async function freshRead(path, label) {
+        const res = await requestJsonMeta(`${baseUrl}${path}`, { fetchImpl, log, timeoutMs, label });
+        return res.status === 404 ? null : (res.data || null);
+    }
+
     function rundown() {
-        return cached('rundown:home', '/api/rundown/', TTL.rundown, 'live rundown');
+        return freshRead('/api/rundown/', 'live rundown');
     }
 
     function topics() {
-        return cached('rundown:topics', '/api/rundown/topics', TTL.topics, 'live topics');
+        return freshRead('/api/rundown/topics', 'live topics');
     }
 
     /** What real visitors felt on Live (GET /api/rum/summary): p75s per page kind and device, numbers only. */
@@ -80,20 +91,18 @@ function createLiveClient({ config = {}, fetchImpl = globalThis.fetch, log = con
 
     function topic(slug) {
         if (!isSlug(slug)) return null;
-        return cached(`rundown:topic:${slug}`, `/api/rundown/t/${encodeURIComponent(slug)}`, TTL.topic, 'live topic');
+        return freshRead(`/api/rundown/t/${encodeURIComponent(slug)}`, 'live topic');
     }
 
-    /** Live's episode route is named by the stream id (a positive integer). */
     function episode(streamId) {
         const id = streamIdOf(streamId);
         if (!id) return null;
-        return cached(`rundown:episode:${id}`, `/api/rundown/e/${id}`, TTL.episode, 'live episode');
+        return freshRead(`/api/rundown/e/${id}`, 'live episode');
     }
 
     function speaker(username) {
         if (!isUsername(username)) return null;
-        const key = username.toLowerCase();
-        return cached(`rundown:speaker:${key}`, `/api/rundown/s/${encodeURIComponent(username)}`, TTL.speaker, 'live speaker');
+        return freshRead(`/api/rundown/s/${encodeURIComponent(username)}`, 'live speaker');
     }
 
     /**
