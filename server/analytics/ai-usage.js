@@ -36,8 +36,13 @@ const q = String.fromCharCode(39);
  * What a raw record says about its own evidence (plan 107). A call whose price_source is empty, 'unknown' (OpenVibe.AI
  * had no rate card) or 'unpriced' came with zeros for money it never knew: its $0 is not a verified $0. A call with no
  * token, image or media count at all came with no usage count: its 0 is not a verified zero.
+ * OpenVibe.AI labels a call with no rate card at all 'no cache price' too (pricesOf(null): every price 0), the same
+ * label as a call whose in/out prices were typed and only the cache price was not. The record tells them apart: tokens
+ * counted and a list cost of exactly 0 under that label is a price it never had.
  */
-const UNPRICED_SQL = 'price_source IN (' + SQL_EMPTY + ', ' + q + 'unknown' + q + ', ' + q + 'unpriced' + q + ')';
+const UNPRICED_SQL = '(price_source IN (' + SQL_EMPTY + ', ' + q + 'unknown' + q + ', ' + q + 'unpriced' + q + ')'
+    + ' OR (price_source = ' + q + 'no cache price' + q + ' AND list_cost_usd = 0'
+    + ' AND (tokens_input + tokens_output + tokens_cache_read + tokens_cache_write) > 0))';
 const UNTOKENED_SQL = '(tokens_input + tokens_output + tokens_reasoning + tokens_cache_read + tokens_cache_write + images) = 0'
     + ' AND audio_seconds = 0 AND video_seconds = 0';
 const EVIDENCE_RAW = 'SUM(CASE WHEN ' + UNPRICED_SQL + ' THEN 1 ELSE 0 END)::bigint AS unpriced,'

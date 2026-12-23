@@ -199,6 +199,42 @@ function delivery(event) {
             assert.strictEqual(legacy.evidence.totals.unpriced_calls, 3, 'no evidence kept: every call counts as unpriced, never as priced');
             assert.strictEqual(legacy.evidence.totals.untokened_calls, 1, 'the row with no count at all');
         });
+
+        await check('no-rate-card: a call OpenVibe.AI priced with no rate card at all is unpriced, never a verified $0', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            const views = require('../server/views');
+            const store = t.ctx.store;
+            const WHO = 'usr_01J0000000000000000000000F';
+            // OpenVibe.AI's publishUsage with no rate card: pricesOf(null) answers in = out = 0 and source
+            // 'no cache price', so moneyOf sends zeros it never knew for tokens it did count.
+            const base = { system: 'ai', subject: WHO, attribution: 'site:design', surface: 'ai.generate', provider: 'newco', outcome: 'succeeded', at: '2026-10-30T10:00:00.000Z' };
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_nc_1', model: 'newco-1', paid_by: 'openvibe_key', input: 1200, output: 300, list_cost_usd: 0, charged_usd: 0, fee_usd: 0, cache_saved_usd: 0, price_source: 'no cache price' }));
+            // The same label with real in/out prices (only the cache price was not typed) is a priced call.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_nc_2', model: 'gpt-5', paid_by: 'openvibe_key', input: 1000, output: 100, list_cost_usd: 0.02, charged_usd: 0.02, fee_usd: 0, price_source: 'no cache price' }));
+            // No tokens at all: nothing to price, so the label says nothing about the price.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_nc_3', model: 'gpt-5', paid_by: 'own_key', input: 0, output: 0, price_source: 'no cache price' }));
+            const day = await t.ctx.aiUsage.forPerson({ subject: WHO, from: '2026-10-24', to: '2026-10-30', group: 'day' });
+            assert.strictEqual(day.evidence.totals.unpriced_calls, 1, 'only the call with tokens and no price at all is unpriced');
+            assert.strictEqual(day.evidence.by_paid_by.openvibe_key.unpriced_calls, 1);
+            assert.ok(!day.insights.includes('Your calls cost $0.02, with no fee.'), 'not a whole charge');
+            assert.ok(day.insights.includes('Your priced calls cost $0.02; 1 call OpenVibe pays for had no price, so the whole charge is not known.'), day.insights.join(' | '));
+            const model = await t.ctx.aiUsage.forPerson({ subject: WHO, from: '2026-10-24', to: '2026-10-30', group: 'model' });
+            assert.deepStrictEqual(model.evidence.rows['newco-1'], { unpriced_calls: 1, untokened_calls: 0 });
+            assert.strictEqual(model.evidence.rows['gpt-5'].unpriced_calls, 0, 'a call with real in/out prices stays priced');
+            const html = views.you({ user: { username: 'f', display_name: 'F' }, days: 7, ai: day, aiModels: model, aiRead: { from: '2026-10-24', to: '2026-10-30', at: day.read_at } });
+            assert.ok(html.includes('data-label="Cost">No price<'), 'the model without a rate card reads "No price", not $0');
+            // Alone, on the OpenVibe key, it is never "OpenVibe charged you nothing".
+            const ALONE = 'usr_01J0000000000000000000000G';
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, subject: ALONE, run_id: 'run_nc_4', model: 'newco-1', paid_by: 'openvibe_key', input: 500, output: 50, price_source: 'no cache price' }));
+            const alone = await t.ctx.aiUsage.forPerson({ subject: ALONE, from: '2026-10-24', to: '2026-10-30', group: 'day' });
+            assert.ok(!alone.insights.includes('OpenVibe charged you nothing for these calls.'), alone.insights.join(' | '));
+            assert.ok(alone.insights.includes('What OpenVibe charged is not known: 1 call it pays for had no price.'));
+            // The roll-ups keep the same evidence.
+            await ledger.rollupDay(store, '2026-10-30');
+            const rolled = await ledger.personUsage(store, { subject: WHO, from: '2026-10-24', to: '2026-10-30', group: 'day', now: Date.parse('2027-03-01T12:00:00.000Z') });
+            assert.strictEqual(rolled.source, 'rollups');
+            assert.strictEqual(rolled.evidence.totals.unpriced_calls, 1, 'rolled up the same');
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
