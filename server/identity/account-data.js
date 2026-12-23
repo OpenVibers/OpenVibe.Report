@@ -7,6 +7,7 @@
  * the Rundown pages are not a person's rows. The database stores bare usr_ ids.
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
+const { eraseChannelDays } = require('../analytics/channel-days');
 
 const SERVICE = 'report';
 // `says` is how a person reads the file: the export note and the home page's "Your data" line are built from it, so
@@ -35,7 +36,14 @@ function create({ db, log = console } = {}) {
         tables: TABLES,
         // A share row names its owner and members by canonical subject: the person's own reports' shares go, and so
         // does every place they are named on someone else's. Children first: members, transfers and requests.
-        extraErase: async (t, subjects) => {
+        extraErase: async (t, subjects, counts) => {
+            // The creator's per-channel day counts are stored under their usernames, not their id: they go first,
+            // while the stream rows that say which names and days were theirs are still here.
+            const days = await eraseChannelDays(t, subjects);
+            if (counts) {
+                counts.add(counts.erased, 'channel_days', days.erased);
+                counts.add(counts.retained, 'channel_days_shared', days.retained);
+            }
             for (const subject of subjects) {
                 const id = String(subject).replace(/^user:/, '');
                 await t.exec(`DELETE FROM share_members WHERE service='${SERVICE}' AND subject->>'id' = $1`, [id]);
