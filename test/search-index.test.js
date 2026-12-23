@@ -7,7 +7,7 @@
  */
 const assert = require('assert');
 const contracts = require('openvibe-contracts');
-const { boot } = require('./helpers/boot');
+const { boot, check, done } = require('./helpers/boot');
 const { createSearchIndex, describeTopic } = require('../server/search-index');
 
 const TOPICS = [
@@ -15,11 +15,6 @@ const TOPICS = [
     { slug: 'seattle', title: 'Seattle', kind: 'life', headline: 'A headline', summary: 'A summary.', takes: 3, streamers: 1, first_seen_at: '2026-10-20 10:00:00', last_seen_at: '2026-10-27 10:00:00' },
     { slug: 'ai-progress', title: 'AI progress', kind: 'tech', headline: 'Models got better', summary: 'Two streamers on new models.', takes: 0, streamers: 0, first_seen_at: '2026-10-21 10:00:00', last_seen_at: '2026-10-21 10:00:00' },
 ];
-
-let failures = 0;
-async function check(name, fn) {
-    try { await fn(); process.stdout.write(`  ✓ ${name}\n`); } catch (e) { failures++; process.stdout.write(`  ✗ ${name}\n      ${(e.stack || String(e)).split('\n').slice(0, 8).join('\n      ')}\n`); }
-}
 
 (async () => {
     const t = await boot({ db: true });
@@ -74,7 +69,6 @@ async function check(name, fn) {
         });
     } finally {
         await t.close();
-        process.stdout.write(failures ? `\n${failures} failed\n` : '\nall passed\n');
-        process.exit(failures ? 1 : 0);
     }
-})();
+    done();
+})().catch((e) => { console.error(e); process.exit(1); });
