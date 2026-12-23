@@ -19,6 +19,7 @@
  *     before the update takes its locks wins;
  *   - merged with main: every migration has its own NNNN slot and this one runs after DESK-04's unread column, and on
  *     that combined schema an updated report still opens by its session id (/s/<source>/<task id>) with its revisions.
+ *   - a stream that ends while the tool writes: Live's stream-only stand-in meets the tool's report and never revises it.
  */
 const assert = require('assert');
 const crypto = require('crypto');
@@ -307,6 +308,44 @@ function body(over = {}) {
                 db.tx = origTx;
                 db.prepare = origPrepare;
             }
+        });
+
+        await check('a stream that ends while the tool writes never replaces the tool report with the stream stand-in', async () => {
+            const ref = { title: 'Ship the race page', ref: 'tsk_stream_race' };
+            const made = await write({
+                task: ref, visibility: 'public', outcome: 'failed', summary: 'What the tool really did.',
+                proof: { tests: { passed: 3, failed: 1 }, screenshots: ['race.png'], review: { verdict: 'changes', notes: 'Fix the total.' } },
+            });
+            const rid = made.json().id;
+            const before = await db.maybe('SELECT summary, outcome, timeline, outputs, proof, cost_usd, models FROM report_sessions WHERE id = $1', [rid]);
+            const origPrepare = db.prepare;
+            let armed = true;
+            // Live's attachStream ran before the tool's insert was visible (two connections): its UPDATE found no row,
+            // so writeStream goes on to write the stand-in, which then meets the tool's report.
+            db.prepare = (text) => {
+                const st = origPrepare(text);
+                if (armed && /UPDATE report_sessions SET stream/.test(String(text))) {
+                    armed = false;
+                    return { run: async () => ({ rows: [], rowCount: 0 }), get: async () => undefined, all: async () => [] };
+                }
+                return st;
+            };
+            try {
+                const r = await t.get('/internal/session-reports/stream', {
+                    json: { source: 'codes', task_ref: ref.ref, ags_id: 'ags_race', owner: OWNER, task: ref, started_at: '2026-11-06T18:00:00.000Z', ended_at: '2026-11-06T19:30:00.000Z', worked_seconds: 5400, visibility: 'public' },
+                    headers: { authorization: 'Bearer good' },
+                });
+                assert.ok(r.status < 300, r.text.slice(0, 200));
+                assert.strictEqual(r.json().id, rid);
+                assert.strictEqual(r.json().revision, undefined, 'the stand-in is not a newer version');
+            } finally {
+                db.prepare = origPrepare;
+            }
+            assert.ok(!armed, 'the race was taken');
+            const after = await db.maybe('SELECT summary, outcome, timeline, outputs, proof, cost_usd, models FROM report_sessions WHERE id = $1', [rid]);
+            assert.deepStrictEqual(after, before, 'the tool report is untouched');
+            assert.strictEqual((await revisionsOf(rid)).length, 0);
+            assert.strictEqual(await audienceOf(rid), 'public');
         });
     } finally {
         await t.close();

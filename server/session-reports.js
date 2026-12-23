@@ -195,8 +195,11 @@ function createSessionReports({ store, config, log = console, sharing = null, on
      * Store the report. Idempotent per (source, task ref): a repeat answers the report that is already there.
      * The share row is registered in the same request as the write, with the audience the report starts with; a
      * report that already has one keeps it (the owner's choice in the sheet is never overruled by a repeat write).
+     *
+     * `refresh: false` (writeStream's stream-only stand-in) never revises a report that is there: that body is not a
+     * newer version of anything, only Live's placeholder for a session no tool finished.
      */
-    async function write(body) {
+    async function write(body, { refresh = true } = {}) {
         if (!db) throw new Error('no database');
         const clean = cleanBody(body);
         const audience = await startingAudience(clean.owner, body && body.visibility);
@@ -226,7 +229,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             const again = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ?')
                 .get(clean.source, clean.task_ref);
             if (!again) throw err;
-            const revision = await revise(again.id, clean, body);
+            const revision = refresh ? await revise(again.id, clean, body) : null;
             return { id: again.id, url: urlFor(again.id), created: false, ...(revision ? { revision } : {}) };
         }
     }
@@ -381,6 +384,8 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         if (!owner) throw new Error('the owner is missing');
         const title = (task && task.title) || 'An agent session';
         const ref = taskRef || agsId;
+        // The tool's own report can land between attachStream and this insert (the session and its stream end
+        // together). The stand-in then meets that report and must never replace it as if it were a newer version.
         return write({
             owner,
             source: source || 'desk',
@@ -399,7 +404,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             stream: { ags_id: agsId, vod_id: vodId || null },
             visibility,
             stream_only: true,
-        });
+        }, { refresh: false });
     }
 
     /**
