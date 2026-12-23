@@ -34,6 +34,14 @@ function recapResponse(body, cacheControl = 'public, max-age=60') {
 
 function defaults() {
     return {
+        transparency: {
+            about: 'Reports per finished month.',
+            min_count: 5,
+            months: [
+                { month: '2026-10', received: 12, by_reason: { harassment: 7, spam: null, other: 0 } },
+                { month: '2026-09', received: null, by_reason: { harassment: null, spam: null, other: null } },
+            ],
+        },
         stats: {
             generated_at: '2026-10-28T12:00:00.000Z',
             window_days: 7,
@@ -130,6 +138,9 @@ function stubFetch(data = {}, { health = { network: true, live: true } } = {}) {
 
         if (p.endsWith('/api/v1/stats')) {
             return answers.stats == null ? jsonResponse({ error: 'unavailable' }, 404) : jsonResponse(answers.stats);
+        }
+        if (p.replace(/\/$/, '').endsWith('/api/v1/transparency/reports')) {
+            return answers.transparency == null ? jsonResponse({ error: 'not found' }, 404) : jsonResponse(answers.transparency);
         }
         if (p.endsWith('/api/history')) {
             return answers.history == null ? jsonResponse({ error: 'unavailable' }, 404) : jsonResponse(answers.history);
