@@ -132,6 +132,18 @@ const textOf = (card) => {
             assert.ok(shareCard({ totals: { views: 1, watched: 0 } }, { name: 'Maker', days: 30 }).includes('rp-vw-card'), 'one positive count is enough');
         });
 
+        await check('no name in the session: the card names nobody, never "you" (it is read by someone else)', async () => {
+            const nameless = token({ sub: '8', subject_id: CREATOR });
+            const page = await on.get('/views?days=7', as(nameless));
+            assert.strictEqual(page.status, 200);
+            const card = cardOf(page.text);
+            assert.ok(card, 'the card is on the page');
+            assert.strictEqual(textOf(card), 'Last 7 days on OpenVibe: 12K+ public views, 300+ watched, 2+ hours watched.');
+            assert.ok(card.includes('data-title="Views on OpenVibe"'));
+            assert.ok(!/\byou\b/i.test(card.replace(/Nothing is sent until you press Share\./, '')), 'no "you" in what is shared');
+            assert.strictEqual(textOf(shareCard({ totals: { views: 50 } }, { name: '  ', days: 30 })), 'Last 30 days on OpenVibe: 50+ public views.');
+        });
+
         await check('signed out: no card', async () => {
             const r = await on.get('/views');
             assert.strictEqual(r.status, 200);

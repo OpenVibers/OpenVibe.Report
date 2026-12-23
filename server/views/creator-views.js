@@ -479,8 +479,11 @@ function roughHours(seconds) {
 /** The share card (REPORT_VIEWS_SHARE_CARD, off by default): the creator's own totals rounded down, with no viewer, item
  * or site in it. Public views and watches keep their own labels, so nobody mistakes one for the other. Nothing leaves
  * the page until the creator presses Share; the link it sends is the signed-out /views, never this private page. */
-function shareCard(doc, { name, days }) {
+function shareCard(doc, { name = '', days }) {
     const t = (doc && doc.totals) || {};
+    // The card is sent to other people, so a session with no name says no name: the page's "you" would read as the
+    // person receiving it.
+    const who = String(name || '').trim();
     // Only the counts the card shares decide whether it shows: impressions or people alone make /views non-empty, but a
     // card of three zeros ("Under 10", "Under 1") would share nothing. No card until one of them is above zero.
     if (!['views', 'watched', 'watch_seconds'].some((key) => num(t[key]) > 0)) return '';
@@ -491,12 +494,12 @@ function shareCard(doc, { name, days }) {
     ].filter(([, v]) => v);
     const period = `Last ${Number(days)} days on OpenVibe`;
     const said = ([, v, words]) => `${v.replace(/^Under/, 'under')} ${v === 'Under 1' ? 'hour watched' : words}`;
-    const line = `${name}, last ${Number(days)} days on OpenVibe: ${figures.map(said).join(', ')}.`;
+    const line = `${who ? `${who}, last` : 'Last'} ${Number(days)} days on OpenVibe: ${figures.map(said).join(', ')}.`;
     const url = require('./index').canon('/views');
     return `<section class="rp-vw-sec" aria-labelledby="rp-vw-card-h"><h2 id="rp-vw-card-h">Share card</h2>
-<figure class="rp-vw-card"><figcaption><b>${esc(name)}</b><span>${esc(period)}</span></figcaption>
+<figure class="rp-vw-card"><figcaption><b>${esc(who || 'Views on OpenVibe')}</b><span>${esc(period)}</span></figcaption>
 <dl>${figures.map(([label, v]) => `<div><dt>${esc(label)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></figure>
-<p class="rp-vw-csv"><button type="button" class="rp-btn" data-ov-share-sheet data-title="${esc(`${name}'s views on OpenVibe`)}" data-url="${esc(url)}" data-text="${esc(line)}">Share</button> <span class="rp-fine">Rounded down, with no viewer names. Nothing is sent until you press Share.</span></p></section>`;
+<p class="rp-vw-csv"><button type="button" class="rp-btn" data-ov-share-sheet data-title="${esc(who ? `${who}'s views on OpenVibe` : 'Views on OpenVibe')}" data-url="${esc(url)}" data-text="${esc(line)}">Share</button> <span class="rp-fine">Rounded down, with no viewer names. Nothing is sent until you press Share.</span></p></section>`;
 }
 
 function viewsPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30, showReal = false, canShare = false, csv = false, card = false, error = '' } = {}) {
@@ -526,7 +529,7 @@ ${publicVsReal(doc)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
-${card && !unavailable && !empty ? shareCard(doc, { name, days }) : ''}
+${card && !unavailable && !empty ? shareCard(doc, { name: String((user && (user.display_name || user.username)) || ''), days }) : ''}
 ${csv && !unavailable ? `<p class="rp-vw-csv"><a class="rp-btn is-quiet" href="/views.csv?days=${esc(String(days))}" download>Download CSV</a> <span class="rp-fine">Your counts day by day. Private to you: no viewer names or ids.</span></p>` : ''}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
