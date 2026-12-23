@@ -276,6 +276,25 @@ function createPageRoutes(ctx) {
         const chartTime = chartNow();
         return send(req, res, trafficViews.siteView({ data, days, chartNow: chartTime }), 200, chartCache(chartTime));
     });
+    // Where arrivals land on one site (plan card 108): staff only (staff.site.view), behind REPORT_TRAFFIC_LANDINGS, never
+    // cached. Off, it is a 404 for everyone. A read that fails is a 503, never an empty list.
+    r.get('/traffic/sites/:host/arrivals', async (req, res) => {
+        if (!ctx.config.trafficLandings) return notFound(req, res);
+        const host = String(req.params.host || '').toLowerCase();
+        if (!/^[a-z0-9][a-z0-9.-]{0,252}$/.test(host)) return notFound(req, res);
+        res.set('X-Robots-Tag', 'noindex, nofollow');
+        const gate = { next: `/traffic/sites/${host}/arrivals`, reads: 'the landing pages of OpenVibe\'s sites' };
+        if (!req.user) return send(req, res, views.staffOnly({ ...gate, signedIn: false }), 401, 'private, no-store');
+        if (!contracts.staff.can(req.user, 'staff.site.view')) return send(req, res, views.staffOnly({ ...gate, signedIn: true }), 403, 'private, no-store');
+        if (!ctx.store) return contracts.http.sendProblem(res, 503, 'report.no_database', { detail: 'Report has no database in this process.', ctx: req.ov });
+        const days = traffic.normaliseDays(req.query.days);
+        let data;
+        try { data = await traffic.landings(ctx.store, host, { days }); } catch (err) {
+            ctx.log.error('[OpenVibe.Report] the landing pages read failed:', String((err && err.message) || err).slice(0, 200));
+            return contracts.http.sendProblem(res, 503, 'report.traffic_unavailable', { detail: 'The landing pages could not be read just now.', ctx: req.ov });
+        }
+        return send(req, res, trafficViews.arrivalsView({ data, days }), 200, 'private, no-store');
+    });
     r.get('/traffic/bots/:agent', async (req, res) => {
         const agent = String(req.params.agent || '').slice(0, 80);
         const days = traffic.normaliseDays(req.query.days);

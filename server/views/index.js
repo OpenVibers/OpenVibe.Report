@@ -1296,11 +1296,11 @@ ${daily.length > 1 ? `<section aria-labelledby="rp-ex-chart"><h2 id="rp-ex-chart
 }
 
 /** The page a person sees when the staff gate refuses them: signed out asks for a sign-in, signed in says why. */
-function staffOnly({ signedIn = false } = {}) {
+function staffOnly({ signedIn = false, next = '/ai/exchange', reads = 'the network\'s AI Exchange analytics' } = {}) {
     const text = signedIn
-        ? 'Your OpenVibe.Network account does not hold staff.site.view. This page reads the network\'s AI Exchange analytics; ask an admin if you need it.'
+        ? `Your OpenVibe.Network account does not hold staff.site.view. This page reads ${reads}; ask an admin if you need it.`
         : 'This page is for OpenVibe.Network staff. Sign in with an account that holds staff.site.view.';
-    const action = signedIn ? '' : '<p class="rp-meta"><a href="/auth/login?next=/ai/exchange">Sign in</a></p>';
+    const action = signedIn ? '' : `<p class="rp-meta"><a href="/auth/login?next=${esc(encodeURIComponent(next))}">Sign in</a></p>`;
     return layout({ title: 'Staff only', description: 'Staff only.', robots: 'noindex, nofollow', body: `<header class="rp-page-h"><p class="rp-kicker">OpenVibe.Report</p><h1>Staff only</h1><p class="rp-lede">${esc(text)}</p>${action}</header>` });
 }
 

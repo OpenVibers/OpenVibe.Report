@@ -261,4 +261,29 @@ async function aiTraffic(store, { days = 30 } = {}) {
     };
 }
 
-module.exports = { summary, site, bot, aiTraffic, normaliseDays, DAYS };
+/**
+ * Where arrivals land on one site (plan card 108, staff only): each page section people opened first on arriving from
+ * another site (or none), with the sources that sent them. → { host, days, total, pages: [{ path, arrivals, sources }] }.
+ * A failed read throws: the page answers 503 rather than show an empty list as "nobody arrived".
+ */
+async function landings(store, host, { days = 7 } = {}) {
+    const D = normaliseDays(days);
+    const h = String(host || '').toLowerCase();
+    const rows = await store.db.prepare(`SELECT path, source, SUM(requests) AS requests FROM report_traffic_landings WHERE ${SINCE} AND host = ?
+        GROUP BY path, source ORDER BY SUM(requests) DESC LIMIT 5000`).all(D, h);
+    const byPath = new Map();
+    let total = 0;
+    for (const r of rows) {
+        const n = num(r.requests);
+        const p = byPath.get(r.path) || { path: r.path, arrivals: 0, sources: [] };
+        p.arrivals += n;
+        p.sources.push({ source: r.source, requests: n });
+        byPath.set(r.path, p);
+        total += n;
+    }
+    const pages = [...byPath.values()].sort((a, b) => b.arrivals - a.arrivals || a.path.localeCompare(b.path)).slice(0, 40)
+        .map((p) => ({ ...p, sources: p.sources.sort((a, b) => b.requests - a.requests || a.source.localeCompare(b.source)).slice(0, 5) }));
+    return { host: h, days: D, total, pages };
+}
+
+module.exports = { summary, site, bot, aiTraffic, landings, normaliseDays, DAYS };

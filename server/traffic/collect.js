@@ -3,7 +3,7 @@
  * Report's traffic collector (plan AD.40): the host's nginx log of every request any OpenVibe site answered
  * (/var/log/nginx/ov-traffic.log: one JSON object a line, snippets/ov-traffic.conf) → report_traffic_days.
  *
- *   createTrafficCollector({ store, file, verify, log, maxBytes })
+ *   createTrafficCollector({ store, file, verify, log, maxBytes, landings })
  *     runOnce() → { lines, rows, skipped? }   read what is new since the saved place, count it, save the place
  *
  * The place is the file's inode and byte position, saved in the same transaction as the counts, so a pass that fails
@@ -56,7 +56,7 @@ function statusBucket(s) {
     return null;
 }
 
-function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared } = {}) {
+function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared, landings = false } = {}) {
     let running = false;
     const pagePaths = new Map();   // `${day}|${host}` → Set of page paths already kept
     const sourceNames = new Map(); // `${day}|${host}` → Set of sources already kept
@@ -125,6 +125,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                 if (!kept.has(path)) {
                     if (kept.size >= MAX_PAGE_PATHS) path = '/…'; else kept.add(path);
                 }
+                r.section = path;   // the same capped section the day's page row counts, for its landing below
             }
             const key = [r.day, r.host, r.who, r.agent, verified, r.kind, path].join('\u0001');
             let a = rows.get(key);
@@ -150,7 +151,8 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         }
         // v2: where people came from (a person opening a page), countries (people and bots apart), hours.
         // v3 (12-11): what people open the pages with (browser and version, system, device, an app's built-in browser).
-        const sources = new Map(), countries = new Map(), hours = new Map(), clients = new Map();
+        // Landings (plan card 108, only with `landings` on): each arrival by its source and the section it opened.
+        const sources = new Map(), countries = new Map(), hours = new Map(), clients = new Map(), landed = new Map();
         const bump = (map, key, base) => { const x = map.get(key) || { ...base, requests: 0 }; x.requests += 1; map.set(key, x); };
         for (const r of parsed) {
             if (r.who === 'person' && r.kind === 'page' && r.status < 400) {
@@ -159,6 +161,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                     const kept = await knownSources(r.day, r.host);
                     if (!kept.has(source)) { if (kept.size >= MAX_SOURCES) source = '(other)'; else kept.add(source); }
                     bump(sources, `${r.day}|${r.host}|${source}`, { day: r.day, host: r.host, source });
+                    if (landings && r.section) bump(landed, [r.day, r.host, source, r.section].join('\u0001'), { day: r.day, host: r.host, source, path: r.section });
                     if (AI_SOURCES.has(source)) bumpAi(r, 'referral', source);
                 }
             }
@@ -176,6 +179,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         out.countries = [...countries.values()];
         out.hours = [...hours.values()];
         out.clients = [...clients.values()];
+        out.landings = [...landed.values()];
         out.aiDays = [...aiDays.values()];
         return out;
     }
@@ -206,6 +210,10 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                 await store.db.prepare(`INSERT INTO report_traffic_clients (day, host, browser, version, os, device, app, requests) VALUES (?::date, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (day, host, browser, version, os, device, app) DO UPDATE SET requests = report_traffic_clients.requests + EXCLUDED.requests`)
                     .run(x.day, x.host, x.browser, x.version, x.os, x.device, x.app, x.requests);
+            }
+            for (const x of rows.landings || []) {
+                await store.db.prepare(`INSERT INTO report_traffic_landings (day, host, source, path, requests) VALUES (?::date, ?, ?, ?, ?)
+                    ON CONFLICT (day, host, source, path) DO UPDATE SET requests = report_traffic_landings.requests + EXCLUDED.requests`).run(x.day, x.host, x.source, x.path, x.requests);
             }
             for (const x of rows.aiDays || []) {
                 await store.db.prepare(`INSERT INTO report_traffic_ai_days (day, host, kind, name, requests) VALUES (?::date, ?, ?, ?, ?)
@@ -270,6 +278,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         await store.db.prepare("DELETE FROM report_traffic_ai_days WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_countries WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_clients WHERE day < (CURRENT_DATE - ?::int)").run(keep);
+        await store.db.prepare("DELETE FROM report_traffic_landings WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_hours WHERE hour < now() - (?::int * interval '1 day')").run(HOURS_KEPT_DAYS);
         return { pruned: r && r.changes != null ? r.changes : null };
     }

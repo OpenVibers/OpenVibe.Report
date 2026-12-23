@@ -158,6 +158,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 /* 6 touch targets (2026-10-29): chips are 44 px tall; the two headlines and section link gain vertical-only hit areas. */
 @media (pointer: coarse) {
   .rp-chips a { min-height: 44px; }
+  .rp-tabs a { display: inline-flex; align-items: center; min-height: 44px; }
   .rp-lead h2 a { position: relative; }
   .rp-lead h2 a::after { content: ''; position: absolute; left: 0; right: 0; top: -11px; bottom: -11px; }
   .rp-more { position: relative; }
