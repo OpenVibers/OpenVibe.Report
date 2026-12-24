@@ -157,7 +157,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 
 /* 6 touch targets (2026-10-29): chips are 44 px tall; the two headlines and section link gain vertical-only hit areas. */
 @media (pointer: coarse) {
-  .rp-chips a { min-height: 44px; }
+  .rp-chips a, .rp-act .rp-btn { min-height: 44px; }
   .rp-lead h2 a { position: relative; }
   .rp-lead h2 a::after { content: ''; position: absolute; left: 0; right: 0; top: -11px; bottom: -11px; }
   .rp-more { position: relative; }
@@ -448,6 +448,12 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .rp-share-card { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border, rgba(255,255,255,.1)); }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
 /* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
+
+/* Transparency inputs (/staff/transparency, plan new 112): one card per source, its state as a pill. Text wraps. */
+.rp-ti-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+.rp-ti-list li { min-width: 0; padding: 10px 14px; border-radius: 12px; background: var(--bg-secondary, #101828); border: 1px solid var(--border, #1f2d47); overflow-wrap: anywhere; }
+.rp-ti-list h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 1rem; }
+.rp-ti-list p { margin: 2px 0; }
 
 /* What people search for (/searches, §AD.13 (1)): the trending list, numbered, its count and "rising" on the right. */
 .rp-trend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

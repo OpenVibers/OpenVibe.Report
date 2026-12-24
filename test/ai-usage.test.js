@@ -227,6 +227,25 @@ function delivery(event) {
                 if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
             }
         });
+
+        await check("a 30-day retention: the person's AI accounts and largest jobs read from the same cutoff, before any cleanup", async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const store = t.ctx.store;
+            const S = 'usr_01J0000000000000000000000C';
+            const RET = 30;
+            const ledger = aiUsage.createAiUsage({ store, now: () => NOW, retentionDays: RET });
+            const rec = (run, at, cost) => store.tx((tx) => aiUsage.recordUsage(tx, { subject: S, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', paid_by_detail: 'anthropic ...c0c0', input: 1, output: 1, list_cost_usd: cost, price_source: 'models', at }));
+            await rec('run_c_cutoff_day', '2026-10-01T00:00:30.000Z', 0.25);
+            await rec('run_c_expired', '2026-09-30T23:59:30.000Z', 0.75);
+            const largest = await ledger.largestForPerson({ subject: S, from: '2026-01-01' });
+            assert.strictEqual(largest.from, aiUsage.rawFloor(NOW, RET), 'the answer starts at the cutoff');
+            assert.deepStrictEqual(largest.calls.map((c) => c.cost_usd), [0.25], 'an expired, not yet pruned call is not listed');
+            await assert.rejects(() => ledger.largestForPerson({ subject: S, from: '2026-09-01', to: '2026-09-30' }), /kept 30 days/);
+            const accounts = await ledger.accountsForPerson({ subject: S, from: '2026-01-01' });
+            assert.strictEqual(accounts.from, aiUsage.rawFloor(NOW, RET));
+            assert.deepStrictEqual(accounts.accounts.map((a) => [a.calls, a.value_usd]), [[1, 0.25]], 'the expired call is not counted');
+            await aiUsage.eraseFor(store, S);
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
