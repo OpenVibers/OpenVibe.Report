@@ -94,7 +94,7 @@ async function recordUsage(t, payload, { occurredAt = null, source = 'events' } 
             p.cache_hit === true ? true : p.cache_hit === false ? false : null, p.tool_calls == null ? null : int(p.tool_calls),
             p.region == null ? null : text(p.region, 40), at, day, String(source || 'events'));
     if (!Number(r && r.changes)) {
-        // An erased person's call delivered late is not written (migrations/0021, server/identity/erased.js).
+        // An erased person's call delivered late is not written (migrations/0022, server/identity/erased.js).
         if (p.subject && await isErased(t, p.subject)) return 'usage:erased';
         return 'usage:duplicate';
     }

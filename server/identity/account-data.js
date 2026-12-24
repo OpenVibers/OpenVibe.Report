@@ -32,7 +32,7 @@ const SERVICE = 'report';
 const ROW_LIMIT = 5000;
 /** The raw AI records' export file: written by extraExport below, with the retention's cutoff. */
 const AI_USAGE_FILE = 'ai_usage.json';
-// Every table here carries the report_refuse_erased trigger (migrations/0021, 0022); the account-data test checks it.
+// Every table here carries the report_refuse_erased trigger (migrations/0022); the account-data test checks it.
 // `says` is how a person reads the file: the export note and the home page's "Your data" line are built from it, so
 // neither can name something the copy does not carry. report_ai_usage has no file of its own: extraExport writes
 // ai_usage.json from it with the retention's cutoff.
