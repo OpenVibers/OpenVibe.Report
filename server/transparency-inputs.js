@@ -35,7 +35,10 @@ function finishedMonth(value, at) {
 /** The first and last day (YYYY-MM-DD) and the day count of a month. */
 function monthDays(month) {
     const [y, m] = month.split('-').map(Number);
-    const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    // setUTCFullYear, not Date.UTC: Date.UTC reads a year 0-99 as 1900-1999.
+    const end = new Date(0);
+    end.setUTCFullYear(y, m, 0);
+    const days = end.getUTCDate();
     return { from: `${month}-01`, to: `${month}-${String(days).padStart(2, '0')}`, days };
 }
 
@@ -58,8 +61,10 @@ async function moderationInput(network, month) {
     const row = data.months.find((m) => m && m.month === month);
     if (!row || !('received' in row)) return { ...base, state: 'no_row', detail: 'Network has no count for this month.' };
     if (row.received === null) return { ...base, state: 'hidden', detail: `A few: fewer than ${Number(data.min_count) || 5}, hidden by Network.` };
-    const n = Number(row.received);
-    if (!Number.isInteger(n) || n < 0) return { ...base, state: 'no_answer', detail: 'Network answered a count that is not a whole number.' };
+    // Only a JSON number is a count: Number(''), Number(false) and Number([]) are 0, which would turn an answer that
+    // is not a count into a known zero.
+    const n = row.received;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return { ...base, state: 'no_answer', detail: 'Network answered a count that is not a whole number.' };
     return { ...base, state: n === 0 ? 'known_zero' : 'counted', value: n, detail: n === 0 ? 'Network counted none.' : `${n} reports received.` };
 }
 

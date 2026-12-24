@@ -8,7 +8,8 @@ const assert = require('assert');
 const crypto = require('crypto');
 const { createSsoClient } = require('openvibe-sdk/sso');
 const { boot, check, done } = require('./helpers/boot');
-const { finishedMonth, checkInputs } = require('../server/transparency-inputs');
+const { finishedMonth, checkInputs, monthDays } = require('../server/transparency-inputs');
+const views = require('../server/views');
 
 const ISSUER = 'https://openvibe.network';
 const NOW = Date.parse('2026-12-23T09:00:00.000Z');
@@ -69,6 +70,27 @@ const stateOf = (html, key) => {
         assert.strictEqual(r.approved, false);
     });
 
+    await check('a Network count that is not a JSON number is no answer: an empty string, false or [] is never a known zero', async () => {
+        for (const received of ['', ' ', false, [], true, {}]) {
+            const network = { transparency: async () => ({ min_count: 5, months: [{ month: '2026-11', received }] }) };
+            const [moderation] = (await checkInputs({ month: '2026-11', network, now: () => NOW })).inputs;
+            assert.strictEqual(moderation.state, 'no_answer', JSON.stringify(received));
+            assert.ok(!('value' in moderation), JSON.stringify(received));
+        }
+        const zero = { transparency: async () => ({ months: [{ month: '2026-11', received: 0 }] }) };
+        assert.strictEqual((await checkInputs({ month: '2026-11', network: zero, now: () => NOW })).inputs[0].state, 'known_zero');
+    });
+
+    await check('a year below 100 keeps its own month name, days and month before (Date.UTC reads 0050 as 1950)', async () => {
+        assert.strictEqual(monthDays('0000-02').days, 29, 'year 0000 is a leap year; 1900 is not');
+        const html = views.transparencyInputs({ month: '0050-06', inputs: [] });
+        assert.match(html, /Transparency inputs, June 0050</);
+        assert.ok(html.includes('href="/staff/transparency?month=0050-05"'), 'the month before is 0050-05, not 1950-05');
+        assert.ok(views.transparencyInputs({ month: '2026-01', inputs: [] }).includes('href="/staff/transparency?month=2025-12"'));
+        assert.ok(!views.transparencyInputs({ month: '0000-01', inputs: [] }).includes('The month before'), 'no month before 0000-01');
+        assert.match(views.transparency({ data: { months: [{ month: '0050-06', received: 7 }] } }), /<h2>June 0050<\/h2>/, 'the public page names the month the same way');
+    });
+
     const off = await boot({ sso, now: () => NOW, data: { transparency: TRANSPARENCY } });
     try {
         await check('off by default: the page does not exist, even for staff', async () => {
@@ -119,6 +141,14 @@ const stateOf = (html, key) => {
             assert.strictEqual(stateOf(sep.text, 'moderation'), 'hidden');
             const aug = await t.get('/staff/transparency?month=2026-08', { headers: { cookie: STAFF } });
             assert.strictEqual(stateOf(aug.text, 'moderation'), 'no_row');
+        });
+
+        await check('the page names an early month as asked and links the month before it', async () => {
+            const r = await t.get('/staff/transparency?month=0050-06', { headers: { cookie: STAFF } });
+            assert.strictEqual(r.status, 200, r.text.slice(0, 300));
+            assert.match(r.text, /Transparency inputs, June 0050</);
+            assert.ok(r.text.includes('href="/staff/transparency?month=0050-05"'));
+            assert.strictEqual(stateOf(r.text, 'moderation'), 'no_row');
         });
 
         await check('the month in progress or a malformed month is refused', async () => {

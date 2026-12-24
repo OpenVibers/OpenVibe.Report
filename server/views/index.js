@@ -1072,16 +1072,27 @@ function youSignedOut() {
     return layout({ title: 'Your numbers', description: 'Sign in to see your own numbers across OpenVibe.', body, active: '/you', robots: 'noindex, nofollow' });
 }
 
+/** 'YYYY-MM' as "November 2026", with the year as written (Date.UTC would read 0050 as 1950); anything else as is. */
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function monthName(month) {
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(month || ''));
+    return match ? `${MONTH_NAMES[Number(match[2]) - 1]} ${match[1]}` : String(month || '');
+}
+/** The 'YYYY-MM' before a 'YYYY-MM', or null before year 0000 or for anything else. */
+function monthBefore(month) {
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(month || ''));
+    if (!match) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    if (m > 1) return `${match[1]}-${String(m - 1).padStart(2, '0')}`;
+    return y > 0 ? `${String(y - 1).padStart(4, '0')}-12` : null;
+}
+
 function transparency({ data = {}, readAt = null } = {}) {
     const months = Array.isArray(data.months) ? data.months : [];
     const value = (v) => (v == null ? 'a few' : exact(v));
     const reasonLabel = (k) => String(k == null ? '' : k).replace(/_/g, ' ');
-    const monthLabel = (m) => {
-        const match = /^(\d{4})-(\d{2})$/.exec(String(m || ''));
-        if (!match) return String(m || '');
-        const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
-        return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-    };
+    const monthLabel = monthName;
     const rows = months.map((row) => {
         const reasons = row && row.by_reason && typeof row.by_reason === 'object' ? Object.entries(row.by_reason) : [];
         return `<article class="rp-card"><h2>${esc(monthLabel(row && row.month))}</h2>`
@@ -1306,10 +1317,8 @@ const INPUT_STATES = {
     not_connected: ['Not connected', 'is-down'],
 };
 function transparencyInputs({ month = '', checked_at: checkedAt = null, inputs = [] } = {}) {
-    const [y, m] = String(month).split('-').map(Number);
-    const label = Number.isFinite(y) && Number.isFinite(m)
-        ? new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : month;
-    const prev = Number.isFinite(y) && Number.isFinite(m) ? new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 7) : null;
+    const label = monthName(month);
+    const prev = monthBefore(month);
     const ok = inputs.filter((i) => i.state === 'counted' || i.state === 'known_zero').length;
     const cards = inputs.map((i) => {
         const [word, tone] = INPUT_STATES[i.state] || INPUT_STATES.no_answer;
