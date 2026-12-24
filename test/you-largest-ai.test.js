@@ -127,6 +127,34 @@ const largestPart = (html) => {
             assert.ok(quiet.includes('No AI calls in the last 7 days') && largestPart(quiet) === '', 'nothing at all says nothing twice');
         });
 
+        await check('zero-summary-valid-largest: a zero summary with a largest row never says "No AI calls" above it', async () => {
+            const user = { username: 'alice', display_name: 'Alice' };
+            const empty = { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [] };
+            const row = { day: '2026-10-30', model: 'gpt-5', site: 'codes', cost_usd: 0.42, charged_usd: 0 };
+            const html = views.you({ user, days: 7, ai: empty, largest: { from: '2026-10-25', to: '2026-10-31', calls: [row] } });
+            assert.ok(!html.includes('No AI calls'), 'no empty statement above a call');
+            assert.ok(html.includes('The summary of the last 7 days has not counted these calls yet'), 'it says the summary is out of step');
+            assert.ok(largestPart(html).includes('>gpt-5<') && largestPart(html).includes('$0.42'), 'the row is kept');
+            const noTotals = views.you({ user, days: 7, ai: null, largest: { from: '2026-10-25', to: '2026-10-31', calls: [row] } });
+            assert.ok(!noTotals.includes('No AI calls') && largestPart(noTotals).includes('>gpt-5<'), 'no totals at all is the same');
+            // Through the page: the summary read answered zero, the largest read after it found the calls.
+            const real = t.ctx.aiUsage.forPerson;
+            t.ctx.aiUsage.forPerson = async () => empty;
+            try {
+                const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
+                assert.strictEqual(r.status, 200, r.text);
+                assert.ok(!r.text.includes('No AI calls'), 'no contradictory empty statement');
+                assert.ok(largestPart(r.text).includes('>gpt-5<'), 'the returned row is kept');
+            } finally {
+                t.ctx.aiUsage.forPerson = real;
+            }
+            // Zero and no rows stays "No AI calls"; a failed largest read beside it says that read failed.
+            const quiet = views.you({ user, days: 7, ai: empty, largest: { from: '2026-10-25', to: '2026-10-31', calls: [] } });
+            assert.ok(quiet.includes('No AI calls in the last 7 days') && !quiet.includes('has not counted'));
+            const failedBig = views.you({ user, days: 7, ai: empty, largest: { failed: true } });
+            assert.ok(failedBig.includes('No AI calls in the last 7 days') && largestPart(failedBig).includes('did not load'));
+        });
+
         await check('a read that failed says so; no recorded cost says so', async () => {
             const ai = { totals: { calls: 2 }, rows: [], by_paid_by: {}, insights: [] };
             const failed = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai, largest: { failed: true } });

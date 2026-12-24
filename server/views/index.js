@@ -1042,6 +1042,11 @@ ${jobs}
     }
     const T = ai && ai.totals;
     if (!T || !n(T.calls)) {
+        // The summary and the largest jobs are two reads: a call recorded between them is in the largest rows but
+        // not in this summary. Then the summary is out of step, not empty; never "No AI calls" above a call.
+        if (largest && !largest.failed && Array.isArray(largest.calls) && largest.calls.length) {
+            return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">The summary of the last ${esc(days)} days has not counted these calls yet. The calls below were recorded as the page loaded; reload for the totals.</p>${jobs}</section>`;
+        }
         return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p>${jobs}</section>`;
     }
     const tokens = (n(T.input_tokens) || 0) + (n(T.output_tokens) || 0);
