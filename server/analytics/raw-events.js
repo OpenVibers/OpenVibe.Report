@@ -9,8 +9,10 @@
  * for a public stream, a report_public_live_streams row whose creator_key is the SHA-256 of that id (anyone who knows
  * the id can rebuild it). They are the creator's rows, so all three go with the account: every stream the account (or
  * an account merged into it) made, every live.stream.* copy that names it or is about one of those streams, and the
- * public rows by key or stream. Network-wide numbers come from Network's own stats and do not move. The channel/day
- * counts keyed by the username stay for now (a released username may belong to someone else by then).
+ * public rows by key or stream. The report_streams rows themselves are exported and erased by
+ * server/identity/creator-streams.js as the deletion's last step; eraseCreator runs just before it, so it still finds
+ * the streams it fences and whose copies it erases. Network-wide numbers come from Network's own stats and do not move.
+ * The channel/day counts keyed by the username stay for now (a released username may belong to someone else by then).
  *
  * The erasure stays. The deletion records each subject it erased (the account and its aliases) in
  * report_erased_subjects as the SHA-256 of the bare usr_ id, never the id itself (the same table and key as the AI
@@ -49,10 +51,13 @@ const creatorKeyOf = (id) => crypto.createHash('sha256').update(`subject:${id}`)
 /** The tombstone key: the SHA-256 (hex) of the bare usr_ id. */
 const erasedKey = (id) => crypto.createHash('sha256').update(bare(id), 'utf8').digest('hex');
 
-/** Inside the deletion's transaction: the creator's streams, their raw copies and their public rows. */
+/**
+ * Inside the deletion's transaction, before the creator's report_streams rows are erased (creator-streams.eraseStreams):
+ * the fences, the raw copies and the public rows of those streams.
+ */
 async function eraseCreator(t, subjects) {
     const { ids, forms } = subjectForms(subjects);
-    if (!ids.length) return { report_streams: 0, report_events: 0, report_public_live_streams: 0 };
+    if (!ids.length) return { report_events: 0, report_public_live_streams: 0 };
     // Exclusive for the rest of the transaction: a stream event naming one of these ids waits, then sees the tombstone.
     await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
     for (const id of ids) {
@@ -68,8 +73,7 @@ async function eraseCreator(t, subjects) {
         AND (payload->'channel'->'subject'->>'id' = ANY($2::text[]) OR payload->>'stream_id' = ANY($3::text[]))`, [STREAM_TOPICS, forms, streamIds]);
     const publicRows = await t.exec('DELETE FROM report_public_live_streams WHERE creator_key = ANY($1::text[]) OR stream_id::text = ANY($2::text[])',
         [ids.map(creatorKeyOf), streamIds]);
-    const streams = await t.exec('DELETE FROM report_streams WHERE creator_subject = ANY($1::text[])', [forms]);
-    return { report_streams: Number(streams) || 0, report_events: Number(events) || 0, report_public_live_streams: Number(publicRows) || 0 };
+    return { report_events: Number(events) || 0, report_public_live_streams: Number(publicRows) || 0 };
 }
 
 /**

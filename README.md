@@ -290,7 +290,7 @@ HMAC. See [SECURITY.md](SECURITY.md).
 <!-- versions:start -->
 - openvibe-contracts: v0.494.0
 - openvibe-sdk: v0.243.0
-- openvibe-shared: v4.507.0
+- openvibe-shared: v4.511.0
 - openvibe-publishing: v1.16.0
 <!-- versions:end -->
 

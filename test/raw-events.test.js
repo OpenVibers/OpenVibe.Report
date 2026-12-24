@@ -1,8 +1,9 @@
 'use strict';
 /**
  * Plan 109: what an account deletion does to a creator's stream facts, and the raw event log's time limit.
- *  - network.account.deleted erases A's report_streams rows, the raw live.stream.* copies that name A or A's streams,
- *    and A's public dataset rows; B's stay, and the confirmation counts them.
+ *  - network.account.deleted erases A's report_streams rows (creator-streams, the rows A's export carries), the raw
+ *    live.stream.* copies that name A or A's streams, and A's public dataset rows; B's stay, and the confirmation
+ *    counts them.
  *  - REPORT_EVENTS_RETENTION_DAYS is off by default; set, every topic's raw copy older than it goes, a newer one stays.
  *   node test/raw-events.test.js
  */
@@ -93,12 +94,15 @@ async function startNetworkStub() {
             assert.match(text, /"report_public_live_streams":2/, text);
         });
 
-        await check('the export note and the home page say the stream numbers are not in the copy and are erased', async () => {
-            const { NOTE, STREAMS_NOT_EXPORTED } = require('../server/identity/account-data');
-            assert.ok(NOTE.includes(`${STREAMS_NOT_EXPORTED}; they are erased too.`), NOTE);
+        await check('the export note and the home page name the streams as in the copy (main #521), never as left out', async () => {
+            const { NOTE, EXTRA } = require('../server/identity/account-data');
+            assert.ok(EXTRA.some((x) => x.file === 'streams.json'), 'the streams are a file of the copy');
+            assert.ok(NOTE.includes('the numbers of your ended streams'), NOTE);
+            assert.ok(!/streams are not in the copy/i.test(NOTE), NOTE);
             assert.ok(NOTE.length <= 500, 'the note fits the export part');
             const home = await t.get('/');
-            assert.ok(home.text.includes('The numbers of your streams are not in the copy either.'), 'the home page says it too');
+            assert.ok(home.text.includes('the numbers of your ended streams to the copy'), 'the home page names them');
+            assert.ok(!/streams are not in the copy/i.test(home.text), 'the home page does not say they are left out');
         });
 
         await check('the time limit is off by default: the config is 0 and the job prunes nothing', async () => {
