@@ -254,7 +254,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         });
     });
 
-    // Traffic (plan AD.40): people and bots on every site, counts only. ?days=1|7|30|90 (7 by default).
+    // Traffic (plan AD.40): people and bots on every site, counts only. ?days=1|7|30|90 (7 by default), ?sort=requests|bytes.
     const trafficQuery = require('../traffic/query');
     const trafficAnswer = (fn) => async (req, res) => {
         if (!trafficStore) return res.status(503).json({ error: 'traffic.unavailable', detail: 'no database here' });
@@ -264,7 +264,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!out) return res.status(404).json({ error: 'traffic.not_found', detail: 'nothing counted for this in the window' });
         res.set('Cache-Control', 'public, max-age=60').set('Access-Control-Allow-Origin', '*').json(out);
     };
-    r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days })));
+    // ?sort=bytes ranks the bot list by bandwidth before its limit (requests otherwise); bots_sort and bots_count say how.
+    r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days, sort: req.query.sort })));
     // The last ten minutes of bots, busiest first (server/traffic/now.js): what /traffic's "Right now" shows.
     r.get('/traffic/now', (req, res) => {
         const recent = require('../traffic/now').shared;
