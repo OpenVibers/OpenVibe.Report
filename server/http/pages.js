@@ -30,6 +30,7 @@ const viewsDocs = require('../views-docs');
 const trafficViews = require('../views/traffic');
 const traffic = require('../traffic/query');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
+const { isEveryoneEpisode } = require('../data/live');
 const { twinPath } = require('../agent-pages');
 const designViews = require('../views/design');
 const designHealth = require('../data/design-health');
@@ -233,9 +234,13 @@ function createPageRoutes(ctx) {
             .filter(Boolean).join(' ').toLowerCase();
         return !/\b(prefetch|prerender|preview)\b/.test(purpose);
     }
-    function notFound(req, res) {
-        return send(req, res, views.notFound(), 404, res.get('Cache-Control') || CACHE);
+    function notFound(req, res, opts) {
+        return send(req, res, views.notFound(opts), 404, res.get('Cache-Control') || CACHE);
     }
+    // An episode or after-show report shared with Specific people or Only me is a 404 here, the same as one that does
+    // not exist (Report reads Live as nobody, so nobody learns which). Its people read it on OpenVibe.Live, where they
+    // are signed in and the episode's share row decides: every 404 on these two routes says so, whatever the id.
+    const onLive = (path) => ({ elsewhere: { href: `https://openvibe.live${path}`, text: 'Shared with you? Open it on OpenVibe.Live' } });
 
     r.get('/', async (req, res) => {
         const page = await publicPages.home();
@@ -393,9 +398,14 @@ function createPageRoutes(ctx) {
 
     r.get('/rundown/e/:streamId', async (req, res) => {
         if (!isStreamId(req.params.streamId)) return notFound(req, res);
-        const episode = await live.episode(streamIdOf(req.params.streamId));
-        if (!episode) return notFound(req, res);
-        return send(req, res, views.episode({ episode }));
+        const id = streamIdOf(req.params.streamId);
+        const episode = await live.episode(id);
+        if (!episode) return notFound(req, res, onLive(`/rundown/e/${id}`));
+        // Anyone with the link: shown to the reader who has it, never as a public copy a shared cache or a crawler
+        // keeps after the streamer narrows it (Cloudflare on our zones keeps what a public header lets it keep).
+        const everyone = isEveryoneEpisode(episode);
+        if (!everyone) res.set('X-Robots-Tag', 'noindex, nofollow');
+        return send(req, res, views.episode({ episode, everyone }), 200, everyone ? CACHE : 'private, no-store');
     });
 
     async function currentChannel(req, res, username, prefix) {
@@ -422,8 +432,9 @@ function createPageRoutes(ctx) {
 
     r.get('/after-show/:streamId', async (req, res) => {
         if (!isStreamId(req.params.streamId)) return notFound(req, res);
-        const recap = await live.recap(streamIdOf(req.params.streamId));
-        if (!recap) return notFound(req, res);
+        const id = streamIdOf(req.params.streamId);
+        const recap = await live.recap(id);
+        if (!recap) return notFound(req, res, onLive(`/recap/${id}`));
         return send(req, res, views.recap({ recap }));
     });
 
@@ -460,7 +471,8 @@ function createPageRoutes(ctx) {
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
         const csv = Boolean(ctx.config.viewsCsv);
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+        const card = Boolean(ctx.config.viewsShareCard);
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, card, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
     });
 
     // The same numbers as a download (REPORT_VIEWS_CSV, off by default): only the signed-in creator's own days, private
@@ -512,7 +524,7 @@ function createPageRoutes(ctx) {
         if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
         const readAt = out.doc.read_at;
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
-        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv), card: Boolean(ctx.config.viewsShareCard) }), 200, 'private, no-store');
     });
 
     // The network-wide views suite for admins and owners (views plan step 4): the same aggregates as
@@ -608,7 +620,7 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         // Your AI (plan L40/L41): the ledger's own rows for this person, read in-process, never by a query value.
         const subject = typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
-        // One fixed window for both meter reads and the JSON links (plan 107): the days are fixed once, here, and the
+        // One fixed window for every meter read and the JSON links (plan 107): the days are fixed once, here, and the
         // meter is told both ends and the clock, so a read that crosses UTC midnight answers the same days.
         const clock = () => (ctx.now ? ctx.now() : Date.now());
         const fixedAt = clock();
@@ -616,7 +628,9 @@ function createPageRoutes(ctx) {
         const from = new Date(fixedAt - (days - 1) * 86400000).toISOString().slice(0, 10);
         // A read that failed is marked so, never null: null reads as "no calls", and a failed read is not an empty one.
         const unavailable = () => ({ unavailable: true });
-        const [stats, recaps, speaker, ai, reports, aiModels] = await Promise.all([
+        // Your AI accounts (plan 107): a failed read is { failed: true }, never an empty list; not wired is null.
+        const accountsRead = subject && ctx.aiUsage && typeof ctx.aiUsage.accountsForPerson === 'function';
+        const [stats, recaps, speaker, ai, reports, aiModels, aiAccounts] = await Promise.all([
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
@@ -624,6 +638,7 @@ function createPageRoutes(ctx) {
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
             // The same ledger by model, same subject and window: a row the meter has, never one worked out here.
             subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, to, now: fixedAt, group: 'model' }).catch(unavailable) : null,
+            accountsRead ? ctx.aiUsage.accountsForPerson({ subject, from, to, now: fixedAt }).catch(() => ({ failed: true })) : null,
         ]);
         // Where the numbers come from: the window the meter answered for, and when it answered (its own read time, else
         // the moment the reads came back), never the moment the page fixed its window.
@@ -635,7 +650,7 @@ function createPageRoutes(ctx) {
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {

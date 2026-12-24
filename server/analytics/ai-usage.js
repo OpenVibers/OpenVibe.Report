@@ -23,6 +23,8 @@ const GROUPS = { day: 'day', site: 'attribution', model: 'model', system: 'syste
 /** The groups a person may ask for their own rows. */
 const PERSON_GROUPS = Object.freeze(['day', 'week', 'month', 'provider', 'model', 'surface', 'paid_by']);
 const RAW_RETENTION_DAYS = 90;
+/** The price sources that name a typed price, so a $0 under them is a price (ai.call.recorded@1 price_source). */
+const TYPED_PRICE_SOURCES = Object.freeze(['models', 'pricing', 'flat']);
 const DEFAULT_RANGE_DAYS = 30;
 const MAX_RANGE_DAYS = 400;
 const DAY_MS = 86400000;
@@ -33,16 +35,14 @@ const SQL_EMPTY = String.fromCharCode(39, 39);
 const q = String.fromCharCode(39);
 
 /**
- * What a raw record says about its own evidence (plan 107). A call whose price_source is empty, 'unknown' (OpenVibe.AI
- * had no rate card) or 'unpriced' came with zeros for money it never knew: its $0 is not a verified $0. A call with no
- * token, image or media count at all came with no usage count: its 0 is not a verified zero.
- * OpenVibe.AI labels a call with no rate card at all 'no cache price' too (pricesOf(null): every price 0), the same
- * label as a call whose in/out prices were typed and only the cache price was not. The record tells them apart: tokens
- * counted and a list cost of exactly 0 under that label is a price it never had.
+ * What a raw record says about its own evidence (plan 107), by the same rule as the accounts table: a call is priced
+ * only under a typed price source (models, pricing, flat: a $0 there is a typed price) or with a recorded list cost.
+ * Any other call came with zeros for money it never knew, whatever source it names (empty, 'unknown', 'unpriced', or
+ * 'no cache price', which OpenVibe.AI's pricesOf() also answers when it had no rate card at all): its $0 is not a
+ * verified $0. A call with no token, image or media count at all came with no usage count: its 0 is not a verified zero.
  */
-const UNPRICED_SQL = '(price_source IN (' + SQL_EMPTY + ', ' + q + 'unknown' + q + ', ' + q + 'unpriced' + q + ')'
-    + ' OR (price_source = ' + q + 'no cache price' + q + ' AND list_cost_usd = 0'
-    + ' AND (tokens_input + tokens_output + tokens_cache_read + tokens_cache_write) > 0))';
+const PRICED_SQL = '(price_source IN (' + TYPED_PRICE_SOURCES.map((s) => q + s + q).join(', ') + ') OR list_cost_usd > 0)';
+const UNPRICED_SQL = '(NOT ' + PRICED_SQL + ')';
 const UNTOKENED_SQL = '(tokens_input + tokens_output + tokens_reasoning + tokens_cache_read + tokens_cache_write + images) = 0'
     + ' AND audio_seconds = 0 AND video_seconds = 0';
 const EVIDENCE_RAW = 'SUM(CASE WHEN ' + UNPRICED_SQL + ' THEN 1 ELSE 0 END)::bigint AS unpriced,'
@@ -543,6 +543,58 @@ function contractBody(result) {
     return body;
 }
 
+/**
+ * One person's AI accounts (plan 107): each way of paying and the key or plan behind it (`paid_by_detail`, for
+ * example 'claude-max' or 'anthropic ...a1b2'), what its calls were worth at the list prices each call was priced
+ * with (`list_cost_usd`), what the meter says the payer was charged, and where the prices came from (`price_source`,
+ * `price_date`). Only the raw records name the key or plan, so the range starts no earlier than the 90-day retention
+ * and `from` says where it really starts. A call with no price source and no list cost has no price: it is counted
+ * in `unpriced_calls`, never as a $0 value (so is a $0 call under 'no cache price' or 'unpriced', which
+ * OpenVibe.AI answers when it had no rate card or an unpriced one), and an account with no priced call has `value_usd: null`.
+ * The subject comes from the caller's session, never from a query.
+ */
+async function personAccounts(store, { subject, from = null, to = null, now = Date.now() } = {}) {
+    if (!subject) throw new TypeError('personAccounts needs a subject');
+    const range = personRange({ from, to, now });
+    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const start = range.from > floor ? range.from : floor;
+    const out = { source: 'raw', from: start, to: range.to, read_at: new Date(now).toISOString(), accounts: [] };
+    if (range.to < floor) return out;
+    // Priced: the evidence rule above (PRICED_SQL), so this table and the meter's evidence agree on every call.
+    const pricedSql = PRICED_SQL;
+    const rows = await store.db.prepare('SELECT paid_by, COALESCE(paid_by_detail, ' + SQL_EMPTY + ') AS detail, price_source,'
+        + ' ' + pricedSql + ' AS priced, COUNT(*)::bigint AS calls,'
+        + ' SUM(list_cost_usd) AS value, SUM(charged_usd) AS charged, SUM(fee_usd) AS fee,'
+        + ' MIN(price_date) AS first_price, MAX(price_date) AS last_price FROM report_ai_usage'
+        + ' WHERE subject = ? AND day >= ?::date AND day <= ?::date GROUP BY paid_by, detail, price_source, ' + pricedSql).all(subject, start, range.to);
+    const map = new Map();
+    for (const r of rows) {
+        const paidBy = String(r.paid_by || EMPTY) || 'unknown';
+        const detail = String(r.detail || EMPTY).slice(0, 80);
+        const key = `${paidBy}|${detail}`;
+        let a = map.get(key);
+        if (!a) { a = { paid_by: paidBy, detail: detail || null, calls: 0, priced_calls: 0, unpriced_calls: 0, value_usd: 0, charged_usd: 0, fee_usd: 0, prices: [] }; map.set(key, a); }
+        const calls = int(r.calls);
+        const source = String(r.price_source || EMPTY);
+        const priced = r.priced === true || r.priced === 't' || r.priced === 1 ? calls : 0;
+        a.calls += calls;
+        a.priced_calls += priced;
+        a.unpriced_calls += calls - priced;
+        a.value_usd += num(r.value);
+        a.charged_usd += num(r.charged);
+        a.fee_usd += num(r.fee);
+        if (priced) a.prices.push({ source: source || null, calls: priced, first_day: r.first_price || null, last_day: r.last_price || null });
+    }
+    out.accounts = [...map.values()].map((a) => ({
+        ...a,
+        value_usd: a.priced_calls ? money(a.value_usd) : null,
+        charged_usd: money(a.charged_usd),
+        fee_usd: money(a.fee_usd),
+        prices: a.prices.sort((x, y) => y.calls - x.calls || String(x.source).localeCompare(String(y.source))),
+    })).sort((x, y) => (y.value_usd || 0) - (x.value_usd || 0) || y.calls - x.calls || `${x.paid_by}|${x.detail}`.localeCompare(`${y.paid_by}|${y.detail}`));
+    return out;
+}
+
 /** The ledger as one object: the routes, the job and the account tools share it. */
 function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
     if (!store) return null;
@@ -552,6 +604,10 @@ function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
         // read_at is when the meter answered: the moment the rows were read, not when the caller fixed its window.
         forPerson: async (opts = {}) => {
             const out = await personUsage(store, { now: now(), ...opts });
+            return { ...out, read_at: new Date(now()).toISOString() };
+        },
+        accountsForPerson: async (opts = {}) => {
+            const out = await personAccounts(store, { now: now(), ...opts });
             return { ...out, read_at: new Date(now()).toISOString() };
         },
         usage: (opts = {}) => usage(store, opts),
@@ -567,6 +623,6 @@ function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personRange, contractBody, totalsOf, daily, openTotals,
+    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personRange, contractBody, totalsOf, daily, openTotals,
     performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, periodText, personInsights,
 };
