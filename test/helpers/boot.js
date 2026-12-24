@@ -71,7 +71,7 @@ function defaults() {
             related: [{ slug: 'ai-progress', title: 'AI progress', kind: 'tech' }],
         },
         episode: {
-            episode: { stream_id: 7, title: 'A written-up stream', logline: 'The logline.', minutes: 34, aired_at: '2026-10-27 10:00:00' },
+            episode: { stream_id: 7, title: 'A written-up stream', logline: 'The logline.', minutes: 34, aired_at: '2026-10-27 10:00:00', audience: 'public' },
             stream: { id: 7, title: 'Seattle', is_live: false, user: { username: 'goosely', display_name: 'goosely' } },
             segments: [{ title: 'A segment', user: { username: 'goosely', display_name: 'goosely' }, topic: { slug: 'seattle', title: 'Seattle' } }],
             more: [{ stream_id: 6, title: 'An older episode', aired_at: '2026-10-26 10:00:00' }],
