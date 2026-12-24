@@ -9,12 +9,12 @@
   "port": "5080",
   "domain": "openvibe.report",
   "contracts": "openvibe-contracts v0.493.0",
-  "sdk": "openvibe-sdk v0.240.0",
+  "sdk": "openvibe-sdk v0.242.0",
   "shared": "openvibe-shared v4.500.0",
   "packages": [
     "openvibe-contracts v0.493.0",
     "openvibe-publishing v1.12.3",
-    "openvibe-sdk v0.240.0",
+    "openvibe-sdk v0.242.0",
     "openvibe-shared v4.500.0",
     "pg v8.23.1",
     "pglite v0.5.13 (dev)"
