@@ -513,7 +513,7 @@ function createPageRoutes(ctx) {
         if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
         const readAt = out.doc.read_at;
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
-        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv), card: Boolean(ctx.config.viewsShareCard) }), 200, 'private, no-store');
     });
 
     // The network-wide views suite for admins and owners (views plan step 4): the same aggregates as
