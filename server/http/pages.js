@@ -31,6 +31,7 @@ const trafficViews = require('../views/traffic');
 const traffic = require('../traffic/query');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
 const { hideSmallCounts } = require('../analytics/small-counts');
+const { isEveryoneEpisode } = require('../data/live');
 const { twinPath } = require('../agent-pages');
 const designViews = require('../views/design');
 const designHealth = require('../data/design-health');
@@ -235,9 +236,13 @@ function createPageRoutes(ctx) {
             .filter(Boolean).join(' ').toLowerCase();
         return !/\b(prefetch|prerender|preview)\b/.test(purpose);
     }
-    function notFound(req, res) {
-        return send(req, res, views.notFound(), 404, res.get('Cache-Control') || CACHE);
+    function notFound(req, res, opts) {
+        return send(req, res, views.notFound(opts), 404, res.get('Cache-Control') || CACHE);
     }
+    // An episode or after-show report shared with Specific people or Only me is a 404 here, the same as one that does
+    // not exist (Report reads Live as nobody, so nobody learns which). Its people read it on OpenVibe.Live, where they
+    // are signed in and the episode's share row decides: every 404 on these two routes says so, whatever the id.
+    const onLive = (path) => ({ elsewhere: { href: `https://openvibe.live${path}`, text: 'Shared with you? Open it on OpenVibe.Live' } });
 
     r.get('/', async (req, res) => {
         const page = await publicPages.home();
@@ -395,9 +400,14 @@ function createPageRoutes(ctx) {
 
     r.get('/rundown/e/:streamId', async (req, res) => {
         if (!isStreamId(req.params.streamId)) return notFound(req, res);
-        const episode = await live.episode(streamIdOf(req.params.streamId));
-        if (!episode) return notFound(req, res);
-        return send(req, res, views.episode({ episode }));
+        const id = streamIdOf(req.params.streamId);
+        const episode = await live.episode(id);
+        if (!episode) return notFound(req, res, onLive(`/rundown/e/${id}`));
+        // Anyone with the link: shown to the reader who has it, never as a public copy a shared cache or a crawler
+        // keeps after the streamer narrows it (Cloudflare on our zones keeps what a public header lets it keep).
+        const everyone = isEveryoneEpisode(episode);
+        if (!everyone) res.set('X-Robots-Tag', 'noindex, nofollow');
+        return send(req, res, views.episode({ episode, everyone }), 200, everyone ? CACHE : 'private, no-store');
     });
 
     async function currentChannel(req, res, username, prefix) {
@@ -424,8 +434,9 @@ function createPageRoutes(ctx) {
 
     r.get('/after-show/:streamId', async (req, res) => {
         if (!isStreamId(req.params.streamId)) return notFound(req, res);
-        const recap = await live.recap(streamIdOf(req.params.streamId));
-        if (!recap) return notFound(req, res);
+        const id = streamIdOf(req.params.streamId);
+        const recap = await live.recap(id);
+        if (!recap) return notFound(req, res, onLive(`/recap/${id}`));
         return send(req, res, views.recap({ recap }));
     });
 
@@ -462,7 +473,8 @@ function createPageRoutes(ctx) {
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
         const csv = Boolean(ctx.config.viewsCsv);
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+        const card = Boolean(ctx.config.viewsShareCard);
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, card, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
     });
 
     // The same numbers as a download (REPORT_VIEWS_CSV, off by default): only the signed-in creator's own days, private
@@ -514,7 +526,7 @@ function createPageRoutes(ctx) {
         if (out.status !== 'ok') return send(req, res, creatorViews.viewsProblem({ text: 'The view counts did not answer just now. Try again in a minute.' }), 503, 'private, no-store');
         const readAt = out.doc.read_at;
         const retention = typeof viewsData.retention === 'function' ? await Promise.resolve(viewsData.retention(ref)).catch(() => null) : null;
-        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv) }), 200, 'private, no-store');
+        return send(req, res, creatorViews.viewsItemPage({ user, doc: out.doc, days, readAt, retention, chartNow: chartNow(), csv: Boolean(ctx.config.viewsCsv), card: Boolean(ctx.config.viewsShareCard) }), 200, 'private, no-store');
     });
 
     // The network-wide views suite for admins and owners (views plan step 4): the same aggregates as
