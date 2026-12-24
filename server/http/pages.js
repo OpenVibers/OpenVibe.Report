@@ -627,7 +627,8 @@ function createPageRoutes(ctx) {
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
-            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : null,
+            // Your AI's summary: a failed read is { failed: true } and says so, never "No AI calls"; not wired is null.
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => ({ failed: true })) : null,
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
             accountsRead ? ctx.aiUsage.accountsForPerson({ subject, from }).catch(() => ({ failed: true })) : null,
             // Your largest AI jobs (plan 107): the costliest calls of the same window, from the raw records.

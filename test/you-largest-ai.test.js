@@ -51,7 +51,7 @@ const largestPart = (html) => {
     try {
         await addCall({ at: '2026-10-30T09:00:00.000Z', attribution: 'site:codes', model: 'gpt-5', provider: 'openai', input: 40000, output: 12000, list_cost_usd: 0.42 });
         await addCall({ at: '2026-10-29T09:00:00.000Z', list_cost_usd: 0.0021 });
-        await addCall({ at: '2026-10-28T09:00:00.000Z', attribution: '', model: null, provider: null, list_cost_usd: 0.05 });
+        await addCall({ at: '2026-10-28T09:00:00.000Z', attribution: '', model: null, provider: null, paid_by: 'openvibe_key', list_cost_usd: 0.05, charged_usd: 0.06, fee_usd: 0.01 });
         await addCall({ at: '2026-10-27T09:00:00.000Z', model: 'free-model', list_cost_usd: 0 });
         await addCall({ at: '2026-10-10T09:00:00.000Z', model: 'old-in-30-days', list_cost_usd: 0.9 });
         await addCall({ subject: B, at: '2026-10-31T11:00:00.000Z', model: 'gemini-bob', attribution: 'site:bobsite', list_cost_usd: 9 });
@@ -87,6 +87,44 @@ const largestPart = (html) => {
             assert.ok(part.includes('from Oct 25 to Oct 31 (UTC)'), 'the window it read');
             assert.ok(!part.includes('free-model') && !part.includes('old-in-30-days'), 'no zero-cost call and nothing outside the days');
             assert.ok(!r.text.includes('gemini-bob') && !r.text.includes('bobsite'), 'a subject in the address changes nothing');
+        });
+
+        await check('list cost and the actual charge are two labelled columns, as the meter recorded each', async () => {
+            const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
+            const part = largestPart(r.text);
+            assert.ok(part.includes('>List cost</th>') && part.includes('>Charged</th>'), 'both columns are named');
+            assert.ok(!part.includes('>Cost</th>'), 'no bare "Cost" that could be either');
+            assert.ok(part.includes('data-label="List cost">$0.05<') && part.includes('data-label="Charged">$0.06<'), 'the OpenVibe-key call: worth $0.05, charged $0.06');
+            assert.ok(part.includes('data-label="List cost">$0.42<') && /data-label="Charged">\$0</.test(part), 'an own-key call: worth $0.42, charged $0');
+            assert.ok(part.includes('List cost is what the call was worth') && part.includes('Charged is what the meter recorded as charged'), 'the words say which is which');
+        });
+
+        await check('summary-unavailable-largest-present: a failed summary says so and keeps the largest jobs', async () => {
+            const real = t.ctx.aiUsage.forPerson;
+            t.ctx.aiUsage.forPerson = async () => { throw new Error('database gone'); };
+            try {
+                const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
+                assert.strictEqual(r.status, 200, r.text);
+                assert.ok(!r.text.includes('No AI calls'), 'a failed read is not "none"');
+                assert.ok(r.text.includes('Your AI summary did not load. Nothing is shown as a zero'), 'it says the summary did not load');
+                const part = largestPart(r.text);
+                assert.ok(part.includes('$0.42') && part.includes('>gpt-5<'), 'the largest jobs it did read are still shown');
+            } finally {
+                t.ctx.aiUsage.forPerson = real;
+            }
+            // The same in the view: summary failed, largest jobs answered.
+            const html = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { failed: true }, largest: { from: '2026-10-25', to: '2026-10-31', calls: [{ day: '2026-10-30', model: 'gpt-5', site: 'codes', cost_usd: 0.42, charged_usd: 0 }] } });
+            assert.ok(!html.includes('No AI calls') && largestPart(html).includes('>gpt-5<'));
+            // Both failed: each says so; neither is a zero.
+            const both = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { failed: true }, largest: { failed: true } });
+            assert.ok(both.includes('Your AI summary did not load') && largestPart(both).includes('Your largest jobs did not load'));
+        });
+
+        await check('a summary with no calls still shows jobs the raw records answered', async () => {
+            const html = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { totals: { calls: 0 }, rows: [] }, largest: { from: '2026-10-25', to: '2026-10-31', calls: [{ day: '2026-10-30', model: 'gpt-5', site: 'codes', cost_usd: 0.42, charged_usd: 0 }] } });
+            assert.ok(largestPart(html).includes('>gpt-5<'), 'the returned row is not dropped');
+            const quiet = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { totals: { calls: 0 }, rows: [] }, largest: { from: '2026-10-25', to: '2026-10-31', calls: [] } });
+            assert.ok(quiet.includes('No AI calls in the last 7 days') && largestPart(quiet) === '', 'nothing at all says nothing twice');
         });
 
         await check('a read that failed says so; no recorded cost says so', async () => {

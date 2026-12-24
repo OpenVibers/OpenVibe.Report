@@ -1010,6 +1010,7 @@ function youLargest(largest) {
     const none = 'Not named';
     const rows = largest.calls.map((c) => ({
         cost: esc(jobUsd(c.cost_usd)),
+        charged: esc(n(c.charged_usd) ? jobUsd(c.charged_usd) : '$0'),
         model: c.model || none,
         site: c.site || none,
         day: jobDay(c.day),
@@ -1018,20 +1019,30 @@ function youLargest(largest) {
     return `${head}${kit.table({
         label: 'Your largest AI jobs',
         columns: [
-            { key: 'cost', label: 'Cost', primary: true, html: true },
+            { key: 'cost', label: 'List cost', primary: true, html: true },
+            { key: 'charged', label: 'Charged', num: true, html: true },
             { key: 'model', label: 'Model' },
             { key: 'site', label: 'Site' },
             { key: 'day', label: 'Day' },
             { key: 'tokens', label: 'Tokens', num: true, html: true },
         ],
         rows,
-    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. "${none}" means the call did not say.</p>`;
+    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. List cost is what the call was worth at its provider's list prices; Charged is what the meter recorded as charged for it, fees included; $0 means it recorded no charge. "${none}" means the call did not say.</p>`;
 }
 
 function youAi(ai, days, chartNow, largest) {
+    // A summary read that failed is { failed: true }: it says so and is never "No AI calls"; the largest jobs are a
+    // read of their own and stay whatever they answered. So do jobs the raw records hold while the summary has none.
+    const jobs = largest && (largest.failed || (Array.isArray(largest.calls) && largest.calls.length)) ? youLargest(largest) : '';
+    if (ai && ai.failed) {
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">Your AI summary did not load. Nothing is shown as a zero; try again in a minute.</p>
+${jobs}
+<p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a></p>
+</section>`;
+    }
     const T = ai && ai.totals;
     if (!T || !n(T.calls)) {
-        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p>${jobs}</section>`;
     }
     const tokens = (n(T.input_tokens) || 0) + (n(T.output_tokens) || 0);
     const cacheShare = (n(T.cached_tokens) || 0) / Math.max(1, (n(T.input_tokens) || 0) + (n(T.cached_tokens) || 0));
