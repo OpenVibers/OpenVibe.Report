@@ -6,6 +6,7 @@
  *   GET /                       stats 7 days + the Rundown + topics
  *   GET /stats?days=            7 | 30 | 90 (anything else is 30)
  *   GET /transparency           public user-report counts from Network, with the read time
+ *   GET /staff/transparency     staff: the monthly transparency report's inputs (REPORT_TRANSPARENCY_INPUTS)
  *   GET /rundown                the Rundown + topics
  *   GET /rundown/t/:slug        one topic
  *   GET /rundown/e/:streamId    one stream as an episode
@@ -341,6 +342,20 @@ function createPageRoutes(ctx) {
         }
     });
 
+    // The monthly transparency report's inputs (plan new 112), staff-only, behind REPORT_TRANSPARENCY_INPUTS. The same
+    // staff gate as /ai/exchange; the page checks each source for one finished month and publishes nothing.
+    r.get('/staff/transparency', async (req, res) => {
+        if (!ctx.config.transparencyInputs) return notFound(req, res);
+        const gate = { what: 'the inputs of the monthly transparency report', next: '/staff/transparency' };
+        if (!req.user) return send(req, res, views.staffOnly({ signedIn: false, ...gate }), 401, 'private, no-store');
+        if (!contracts.staff.can(req.user, 'staff.site.view')) return send(req, res, views.staffOnly({ signedIn: true, ...gate }), 403, 'private, no-store');
+        const inputs = require('../transparency-inputs');
+        const month = inputs.finishedMonth(req.query.month, ctx.now());
+        if (!month) return contracts.http.sendProblem(res, 422, 'report.month_invalid', { detail: 'month must be a finished month, YYYY-MM.', ctx: req.ov });
+        const body = await inputs.checkInputs({ month, network: ctx.network, aiUsage: ctx.aiUsage, now: ctx.now });
+        return send(req, res, views.transparencyInputs(body), 200, 'private, no-store');
+    });
+
     r.get('/rundown', async (req, res) => {
         const [rundown, topics, reports] = await Promise.all([
             live.rundown(), live.topics(),
@@ -626,23 +641,27 @@ function createPageRoutes(ctx) {
         const fixedAt = clock();
         const to = new Date(fixedAt).toISOString().slice(0, 10);
         const from = new Date(fixedAt - (days - 1) * 86400000).toISOString().slice(0, 10);
-        // A read that failed is marked so, never null: null reads as "no calls", and a failed read is not an empty one.
-        const unavailable = () => ({ unavailable: true });
+        // A read that failed is { failed: true }, never null: null reads as "no calls", and a failed read is not an empty one.
+        const failed = () => ({ failed: true });
         // Your AI accounts (plan 107): a failed read is { failed: true }, never an empty list; not wired is null.
         const accountsRead = subject && ctx.aiUsage && typeof ctx.aiUsage.accountsForPerson === 'function';
-        const [stats, recaps, speaker, ai, reports, aiModels, aiAccounts] = await Promise.all([
+        const [stats, recaps, speaker, ai, reports, aiModels, aiAccounts, largest] = await Promise.all([
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
-            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, to, now: fixedAt, group: 'day' }).catch(unavailable) : null,
+            // Your AI's summary: a failed read is { failed: true } and says so, never "No AI calls"; not wired is null.
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, to, now: fixedAt, group: 'day' }).catch(failed) : null,
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
             // The same ledger by model, same subject and window: a row the meter has, never one worked out here.
-            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, to, now: fixedAt, group: 'model' }).catch(unavailable) : null,
-            accountsRead ? ctx.aiUsage.accountsForPerson({ subject, from, to, now: fixedAt }).catch(() => ({ failed: true })) : null,
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, to, now: fixedAt, group: 'model' }).catch(failed) : null,
+            accountsRead ? ctx.aiUsage.accountsForPerson({ subject, from, to, now: fixedAt }).catch(failed) : null,
+            // Your largest AI jobs (plan 107): the costliest calls of the same fixed window, from the raw records.
+            subject && ctx.aiUsage && typeof ctx.aiUsage.largestForPerson === 'function'
+                ? ctx.aiUsage.largestForPerson({ subject, from, to, now: fixedAt, limit: 5 }).catch(failed) : null,
         ]);
         // Where the numbers come from: the window the meter answered for, and when it answered (its own read time, else
         // the moment the reads came back), never the moment the page fixed its window.
-        const answered = [ai, aiModels].filter((x) => x && !x.unavailable);
+        const answered = [ai, aiModels].filter((x) => x && !x.failed);
         const range = (answered.find((x) => x.range && x.range.from && x.range.to) || {}).range || { from, to };
         const readTimes = answered.map((x) => Date.parse(x.read_at)).filter(Number.isFinite);
         const rollupsAt = (answered.find((x) => x.rollups_at) || {}).rollups_at || null;
@@ -650,7 +669,7 @@ function createPageRoutes(ctx) {
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {

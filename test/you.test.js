@@ -127,7 +127,7 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
         await check('by model: a failed read says so, never an empty table; past twelve models, a counted More', async () => {
             const views = require('../server/views');
             const ai = { totals: { calls: 20, input_tokens: 100, output_tokens: 100 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' };
-            const failed = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai, aiModels: { unavailable: true } });
+            const failed = views.you({ user: { username: 'ai', display_name: 'Ai' }, days: 30, ai, aiModels: { failed: true } });
             assert.ok(failed.includes('Your AI by model did not load this time. Nothing is shown as a zero.'));
             assert.ok(!failed.includes('By model</h3>'), 'no table when the read failed');
             const rows = Array.from({ length: 14 }, (_, i) => ({ key: `model-${String(i).padStart(2, '0')}`, calls: 100 - i, input_tokens: 1, output_tokens: 1, cost_usd: 0 }));
@@ -155,31 +155,59 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
                 const r = await t.get('/you?days=30', { headers: { cookie: `ov_token=${goosely}` } });
                 assert.strictEqual(r.status, 200);
                 assert.ok(!r.text.includes('No AI calls in the last'), 'a failed read never says there were no calls');
-                assert.ok(r.text.includes('Your AI totals, the calls a day and who paid did not load this time. Nothing is shown as a zero.'), 'the failed read is marked');
+                assert.ok(r.text.includes('Your AI summary did not load. Nothing is shown as a zero; try again in a minute.'), 'the failed read is marked');
                 assert.ok(r.text.includes('>gpt-5<') && r.text.includes('<h3 class="rp-you-sub">By model</h3>'), 'the read that answered is shown');
                 // Both fail: said so, never 'no calls'.
                 aiUsage.forPerson = async () => { throw new Error('meter down'); };
                 const both = await t.get('/you?days=30', { headers: { cookie: `ov_token=${goosely}` } });
-                assert.ok(both.text.includes('Your AI did not load this time.') && !both.text.includes('No AI calls in the last'));
+                assert.ok(both.text.includes('Your AI summary did not load.') && !both.text.includes('No AI calls in the last'));
             } finally { aiUsage.forPerson = real; }
-            // The model read fails, the day read answers: the totals are shown and the table is marked unavailable.
+            // The model read fails, the day read answers: the totals are shown and the table is marked as not loaded.
             const ai = { totals: { calls: 4, input_tokens: 400, output_tokens: 40 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' };
-            const modelsDown = views.you({ user, days: 30, ai, aiModels: { unavailable: true } });
+            const modelsDown = views.you({ user, days: 30, ai, aiModels: { failed: true } });
             assert.ok(modelsDown.includes('>Calls<') && modelsDown.includes('Your AI by model did not load this time. Nothing is shown as a zero.'));
             // Both answered, the model read had no rows: that is said, apart from a failure.
             const emptyModels = views.you({ user, days: 30, ai, aiModels: { source: 'raw', rows: [] } });
             assert.ok(emptyModels.includes('By model, the meter has no calls for these days.') && !emptyModels.includes('did not load'));
             // The day read failed and the model read answered with no rows: a verified empty sibling, the failure marked.
-            const dayDownEmpty = views.you({ user, days: 30, ai: { unavailable: true }, aiModels: { source: 'raw', rows: [] } });
-            assert.ok(dayDownEmpty.includes('did not load this time') && dayDownEmpty.includes('By model, the meter has no calls for these days.'));
+            const dayDownEmpty = views.you({ user, days: 30, ai: { failed: true }, aiModels: { source: 'raw', rows: [] } });
+            assert.ok(dayDownEmpty.includes('Your AI summary did not load.') && dayDownEmpty.includes('By model, the meter has no calls for these days.'));
             assert.ok(!dayDownEmpty.includes('No AI calls in the last'));
             // The day read answered with no calls and the model read failed: no calls, and the failed read still marked.
-            const dayEmptyModelsDown = views.you({ user, days: 30, ai: { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' }, aiModels: { unavailable: true } });
+            const dayEmptyModelsDown = views.you({ user, days: 30, ai: { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' }, aiModels: { failed: true } });
             assert.ok(dayEmptyModelsDown.includes('No AI calls in the last 30 days.'), 'the day read that answered is shown');
             assert.ok(dayEmptyModelsDown.includes('Your AI by model did not load this time. Nothing is shown as a zero.'), 'the failed model read is marked');
             // Both answered empty: the plain sentence, no warning.
             const bothEmpty = views.you({ user, days: 30, ai: { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' }, aiModels: { source: 'raw', rows: [] } });
             assert.ok(bothEmpty.includes('No AI calls in the last 30 days.') && !bothEmpty.includes('did not load'));
+            // Main's rule for a summary out of step with a sibling read: the day read answered none, the model read found
+            // calls a moment later. It says the summary has not counted them, never "No AI calls" above a model row.
+            const empty = { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [], source: 'raw' };
+            const behind = views.you({ user, days: 30, ai: empty, aiModels: byModel });
+            assert.ok(behind.includes('The summary of the last 30 days has not counted these calls yet.') && !behind.includes('No AI calls in the last'));
+            assert.ok(behind.includes('>gpt-5<'), 'the model row is kept');
+            // By model and the largest jobs are two reads of their own: both show beside the totals, each failure said.
+            const big = { from: '2026-12-01', to: '2026-12-30', calls: [{ day: '2026-12-20', model: 'gpt-5', site: 'codes', cost_usd: 0.42, charged_usd: 0 }] };
+            const both2 = views.you({ user, days: 30, ai, aiModels: byModel, largest: big });
+            assert.ok(both2.includes('<h3 class="rp-you-sub">By model</h3>') && both2.includes('id="rp-you-big"'), 'both tables');
+            assert.ok(both2.indexOf('By model</h3>') < both2.indexOf('id="rp-you-big"'), 'by model first, then the largest jobs');
+            const bothDown = views.you({ user, days: 30, ai, aiModels: { failed: true }, largest: { failed: true } });
+            assert.ok(bothDown.includes('Your AI by model did not load this time.') && bothDown.includes('Your largest jobs did not load.'));
+        });
+
+        await check('largest jobs read the page\'s fixed window: both ends and the clock, like the other meter reads', async () => {
+            const asked = [];
+            const realLargest = aiUsage.largestForPerson;
+            aiUsage.largestForPerson = async (opts) => { asked.push({ ...opts }); return { from: opts.from, to: opts.to, calls: [] }; };
+            try {
+                const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${goosely}` } });
+                assert.strictEqual(r.status, 200);
+                assert.strictEqual(asked.length, 1, 'one largest read');
+                assert.strictEqual(asked[0].subject, 'usr_01JTESTGOOSELY0000000000000', 'the session\'s subject');
+                assert.strictEqual(asked[0].to, new Date().toISOString().slice(0, 10), 'the page\'s last day');
+                assert.strictEqual(asked[0].from, new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10), 'the page\'s first day');
+                assert.ok(Number.isFinite(asked[0].now), 'the page\'s clock, fixed once');
+            } finally { if (realLargest) aiUsage.largestForPerson = realLargest; else delete aiUsage.largestForPerson; }
         });
 
         await check('window-provenance: 7/30/90 page and its JSON keep one fixed window across UTC midnight, read time from the meter', async () => {
