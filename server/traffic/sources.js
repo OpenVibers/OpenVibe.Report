@@ -7,11 +7,13 @@
  *   (query, when the log carries it: utm_source=chatgpt.com counts as ChatGPT, referrer or not — 12-17, M17)
  */
 const NAMED = [
+    // Gemini first: its address ends in google.com, so after Google it was never reached (12-23).
+    [/(^|\.)gemini\.google\.com$/, 'Gemini'],
     [/(^|\.)google\.[a-z.]+$/, 'Google'], [/(^|\.)bing\.com$/, 'Bing'], [/(^|\.)duckduckgo\.com$/, 'DuckDuckGo'],
     [/(^|\.)search\.yahoo\.com$|(^|\.)yahoo\.co(m|\.jp)$/, 'Yahoo'], [/(^|\.)yandex\.[a-z]+$/, 'Yandex'], [/(^|\.)baidu\.com$/, 'Baidu'],
     [/(^|\.)ecosia\.org$/, 'Ecosia'], [/(^|\.)search\.brave\.com$/, 'Brave Search'], [/(^|\.)qwant\.com$/, 'Qwant'], [/(^|\.)kagi\.com$/, 'Kagi'],
     [/(^|\.)chatgpt\.com$|(^|\.)chat\.openai\.com$/, 'ChatGPT'], [/(^|\.)perplexity\.ai$/, 'Perplexity'], [/(^|\.)claude\.ai$/, 'Claude'],
-    [/(^|\.)gemini\.google\.com$/, 'Gemini'], [/(^|\.)copilot\.microsoft\.com$/, 'Copilot'], [/(^|\.)chat\.deepseek\.com$/, 'DeepSeek'],
+    [/(^|\.)copilot\.microsoft\.com$/, 'Copilot'], [/(^|\.)chat\.deepseek\.com$/, 'DeepSeek'],
     [/(^|\.)you\.com$/, 'You.com'], [/(^|\.)phind\.com$/, 'Phind'],
     [/(^|\.)t\.co$|(^|\.)x\.com$|(^|\.)twitter\.com$/, 'X'], [/(^|\.)facebook\.com$|(^|\.)fb\.com$|(^|\.)l\.facebook\.com$/, 'Facebook'],
     [/(^|\.)instagram\.com$/, 'Instagram'], [/(^|\.)reddit\.com$/, 'Reddit'], [/(^|\.)youtube\.com$|(^|\.)youtu\.be$/, 'YouTube'],
@@ -47,4 +49,7 @@ function countryOf(cc) {
     return /^[A-Z][A-Z0-9]$/.test(c) && c !== 'XX' ? c : '';
 }
 
-module.exports = { sourceOf, countryOf, AI_SOURCES };
+/** Every name sourceOf can give a known site (companies.js names its products by these). */
+const SOURCE_NAMES = new Set(NAMED.map(([, name]) => name));
+
+module.exports = { sourceOf, countryOf, AI_SOURCES, SOURCE_NAMES };

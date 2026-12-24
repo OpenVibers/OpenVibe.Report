@@ -98,6 +98,9 @@ const largestPart = (html) => {
             assert.ok(largestPart(none).includes('No call from Oct 25 to Oct 31 (UTC) has a cost recorded yet.'));
             const unwired = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai });
             assert.strictEqual(largestPart(unwired), '', 'not read, not shown');
+            // Main's /you rule (Your AI accounts): a part that is not wired is null and shows nothing.
+            const unread = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai, largest: null });
+            assert.strictEqual(largestPart(unread), '', 'null is not wired, not a failed read');
         });
     } finally {
         await t.close();

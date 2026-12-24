@@ -34,6 +34,14 @@ function recapResponse(body, cacheControl = 'public, max-age=60') {
 
 function defaults() {
     return {
+        transparency: {
+            about: 'Reports per finished month.',
+            min_count: 5,
+            months: [
+                { month: '2026-10', received: 12, by_reason: { harassment: 7, spam: null, other: 0 } },
+                { month: '2026-09', received: null, by_reason: { harassment: null, spam: null, other: null } },
+            ],
+        },
         stats: {
             generated_at: '2026-10-28T12:00:00.000Z',
             window_days: 7,
@@ -63,7 +71,7 @@ function defaults() {
             related: [{ slug: 'ai-progress', title: 'AI progress', kind: 'tech' }],
         },
         episode: {
-            episode: { stream_id: 7, title: 'A written-up stream', logline: 'The logline.', minutes: 34, aired_at: '2026-10-27 10:00:00' },
+            episode: { stream_id: 7, title: 'A written-up stream', logline: 'The logline.', minutes: 34, aired_at: '2026-10-27 10:00:00', audience: 'public' },
             stream: { id: 7, title: 'Seattle', is_live: false, user: { username: 'goosely', display_name: 'goosely' } },
             segments: [{ title: 'A segment', user: { username: 'goosely', display_name: 'goosely' }, topic: { slug: 'seattle', title: 'Seattle' } }],
             more: [{ stream_id: 6, title: 'An older episode', aired_at: '2026-10-26 10:00:00' }],
@@ -130,6 +138,9 @@ function stubFetch(data = {}, { health = { network: true, live: true } } = {}) {
 
         if (p.endsWith('/api/v1/stats')) {
             return answers.stats == null ? jsonResponse({ error: 'unavailable' }, 404) : jsonResponse(answers.stats);
+        }
+        if (p.replace(/\/$/, '').endsWith('/api/v1/transparency/reports')) {
+            return answers.transparency == null ? jsonResponse({ error: 'not found' }, 404) : jsonResponse(answers.transparency);
         }
         if (p.endsWith('/api/history')) {
             return answers.history == null ? jsonResponse({ error: 'unavailable' }, 404) : jsonResponse(answers.history);
@@ -239,9 +250,22 @@ async function boot(opts = {}) {
 }
 
 let failures = 0;
+// An assertion that fails outside a check() is counted too, even when something swallows it: a stub whose assertion
+// the app reads as "the source is down", a stub server that answers 500, a test's own catch, or a done() called from
+// a finally. Node builds an AssertionError's stack as it creates it, so this hook sees every one; a check's own
+// failures run inside `inCheck` and are counted by check() as before.
+const { AsyncLocalStorage } = require('async_hooks');
+const inCheck = new AsyncLocalStorage();
+const stray = [];
+const formatStack = Error.prepareStackTrace;
+Error.prepareStackTrace = function prepareStackTrace(err, frames) {
+    const stack = formatStack ? formatStack(err, frames) : [String(err), ...frames.map((f) => `    at ${f}`)].join('\n');
+    if (err && err.code === 'ERR_ASSERTION' && !inCheck.getStore()) stray.push(stack);
+    return stack;
+};
 async function check(name, fn) {
     try {
-        await fn();
+        await inCheck.run(name, fn);
         process.stdout.write(`  ✓ ${name}\n`);
     } catch (e) {
         failures++;
@@ -249,6 +273,10 @@ async function check(name, fn) {
     }
 }
 function done() {
+    for (const stack of stray.splice(0)) {
+        failures++;
+        process.stdout.write(`  ✗ an assertion failed outside check(...)\n      ${stack.split('\n').slice(0, 12).join('\n      ')}\n`);
+    }
     process.stdout.write(failures ? `\n${failures} failed\n` : '\nall passed\n');
     process.exit(failures ? 1 : 0);
 }

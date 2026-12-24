@@ -9,6 +9,7 @@
  * Every answer is counts: no address, no person.
  */
 const { WHO } = require('./agents');
+const { COMPANIES } = require('./companies');
 const { BROWSERS, SYSTEMS, DEVICES, APPS } = require('openvibe-shared/analytics/clients');
 
 const DAYS = [1, 7, 30, 90];
@@ -154,6 +155,8 @@ async function summary(store, { days = 7 } = {}) {
         totals: { ...W, ai: W.by_who.ai_crawler + W.by_who.ai_assistant, bot_share: W.total ? W.bots / W.total : null },
         daily: byDay(daily, D),
         ...(await extras(store, D)),
+        // Absent when it could not be read, never zeros (a failed read is not "sent nobody").
+        returns: await returns(store, { days: D }).then((x) => x.companies).catch(() => null),
         kinds: kinds.map((k) => ({ kind: k.kind, requests: num(k.requests), people: num(k.people) })).sort((a, b) => b.requests - a.requests),
         bots: bots.map((b) => ({ agent: b.agent, who: b.who, sites: num(b.sites), files: num(b.files), verified_yes: num(b.verified_yes), verified_no: num(b.verified_no), ...counts(b) })),
         files: files.map((f) => ({ path: f.path, sites: num(f.sites), people: num(f.people), readers: topReaders.get(f.path) || [], ...counts(f) })),
@@ -221,6 +224,40 @@ async function bot(store, agent, { days = 7 } = {}) {
     };
 }
 
+/**
+ * What crawlers bring back (12-23): per company (companies.js), what its bots read in the window beside the visits
+ * its products sent (people opening a page with that product as the referrer; the same person twice is two visits,
+ * nobody is kept). Requests that used the company's bot name from an address proven not to be theirs are left out of
+ * its reads and counted apart. Throws when a read fails: the caller decides what a failure shows.
+ *   → { days, companies: [{ company, pages, requests, bytes, pages_proven, claimed_elsewhere, sent, pages_per_visit, bots, sources }] }
+ */
+async function returns(store, { days = 7 } = {}) {
+    const D = normaliseDays(days);
+    const agents = COMPANIES.flatMap((c) => c.agents);
+    const sources = COMPANIES.flatMap((c) => c.sources);
+    const marks = (list) => list.map(() => '?').join(', ');
+    const [read, sent] = await Promise.all([
+        store.db.prepare(`SELECT agent, SUM(CASE WHEN kind = 'page' AND verified <> 'no' THEN requests ELSE 0 END) AS pages,
+             SUM(CASE WHEN verified <> 'no' THEN requests ELSE 0 END) AS requests, SUM(CASE WHEN verified <> 'no' THEN bytes ELSE 0 END) AS bytes,
+             SUM(CASE WHEN kind = 'page' AND verified = 'yes' THEN requests ELSE 0 END) AS pages_proven, SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS claimed_elsewhere
+           FROM report_traffic_days WHERE ${SINCE} AND who <> 'person' AND agent IN (${marks(agents)}) GROUP BY agent`).all(D, ...agents),
+        store.db.prepare(`SELECT source, SUM(requests) AS requests FROM report_traffic_sources WHERE ${SINCE} AND source IN (${marks(sources)}) GROUP BY source`).all(D, ...sources),
+    ]);
+    const byAgent = new Map(read.map((r) => [r.agent, r]));
+    const bySource = new Map(sent.map((r) => [r.source, num(r.requests)]));
+    const companies = COMPANIES.map((c) => {
+        const sum = (k) => c.agents.reduce((a, n) => a + num(byAgent.has(n) ? byAgent.get(n)[k] : 0), 0);
+        const visits = c.sources.reduce((a, n) => a + (bySource.get(n) || 0), 0);
+        const pages = sum('pages');
+        return {
+            company: c.company, pages, requests: sum('requests'), bytes: sum('bytes'), pages_proven: sum('pages_proven'), claimed_elsewhere: sum('claimed_elsewhere'),
+            sent: visits, pages_per_visit: visits ? Math.round(pages / visits) : null,
+            bots: c.agents.filter((n) => byAgent.has(n) && num(byAgent.get(n).requests) > 0), sources: c.sources.filter((n) => bySource.get(n) > 0),
+        };
+    }).filter((c) => c.requests > 0 || c.sent > 0).sort((a, b) => b.pages - a.pages || b.sent - a.sent || a.company.localeCompare(b.company));
+    return { days: D, companies };
+}
+
 /** AI and agents (12-17, M17; plan-seo-agents): daily counts per site and kind — AI referrals,
  * Markdown twins, llms.txt fetches, MCP discovery, and crawlers proven by their published addresses.
  * Series are zero-filled over the window; counts only, never an address or a user agent. */
@@ -261,4 +298,4 @@ async function aiTraffic(store, { days = 30 } = {}) {
     };
 }
 
-module.exports = { summary, site, bot, aiTraffic, normaliseDays, DAYS };
+module.exports = { summary, site, bot, aiTraffic, returns, normaliseDays, DAYS };
