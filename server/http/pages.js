@@ -623,18 +623,22 @@ function createPageRoutes(ctx) {
         const from = new Date((ctx.now ? ctx.now() : Date.now()) - (days - 1) * 86400000).toISOString().slice(0, 10);
         // Your AI accounts (plan 107): a failed read is { failed: true }, never an empty list; not wired is null.
         const accountsRead = subject && ctx.aiUsage && typeof ctx.aiUsage.accountsForPerson === 'function';
-        const [stats, recaps, speaker, ai, reports, aiAccounts] = await Promise.all([
+        const [stats, recaps, speaker, ai, reports, aiAccounts, largest] = await Promise.all([
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
-            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : null,
+            // Your AI's summary: a failed read is { failed: true } and says so, never "No AI calls"; not wired is null.
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => ({ failed: true })) : null,
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
             accountsRead ? ctx.aiUsage.accountsForPerson({ subject, from }).catch(() => ({ failed: true })) : null,
+            // Your largest AI jobs (plan 107): the costliest calls of the same window, from the raw records.
+            subject && ctx.aiUsage && typeof ctx.aiUsage.largestForPerson === 'function'
+                ? ctx.aiUsage.largestForPerson({ subject, from, limit: 5 }).catch(() => ({ failed: true })) : null,
         ]);
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiAccounts, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiAccounts, largest, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {

@@ -995,10 +995,59 @@ const PAID_BY = { own_key: 'Your own keys', openvibe_key: 'The OpenVibe key', pl
 const aiUsd = (v) => { const x = n(v); if (x == null) return '\u2014'; if (x === 0) return '$0'; return x < 0.01 ? 'under $0.01' : `$${x.toFixed(x < 10 ? 2 : 0)}`; };
 const bigNum = (v) => { const x = n(v) || 0; return x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e4 ? `${Math.round(x / 1e3)}k` : exact(x); };
 
-function youAi(ai, days, chartNow) {
+// Your largest AI jobs (plan 107): one row per call, as the meter recorded it. A model or site the call did not name
+// says so; nothing is filled in. Small costs keep four places so they do not all read the same.
+const jobUsd = (v) => { const x = n(v) || 0; return x >= 0.01 ? `$${x.toFixed(2)}` : x >= 0.0001 ? `$${x.toFixed(4)}` : 'under $0.0001'; };
+const jobDay = (d) => { const t = Date.parse(`${String(d).slice(0, 10)}T00:00:00Z`); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : String(d || ''); };
+
+function youLargest(largest) {
+    // As with Your AI accounts: not wired is null and shows nothing; a failed read is { failed: true } and says so.
+    if (!largest) return '';
+    const head = '<h3 class="rp-you-sub" id="rp-you-big">Your largest AI jobs</h3>';
+    if (largest.failed || !Array.isArray(largest.calls)) return `${head}<p class="rp-fine">Your largest jobs did not load. Nothing is shown as a zero; try again in a minute.</p>`;
+    const where = largest.from && largest.to ? ` from ${esc(jobDay(largest.from))} to ${esc(jobDay(largest.to))} (UTC)` : '';
+    if (!largest.calls.length) return `${head}<p class="rp-fine">No call${where} has a cost recorded yet.</p>`;
+    const none = 'Not named';
+    const rows = largest.calls.map((c) => ({
+        cost: esc(jobUsd(c.cost_usd)),
+        charged: esc(n(c.charged_usd) ? jobUsd(c.charged_usd) : '$0'),
+        model: c.model || none,
+        site: c.site || none,
+        day: jobDay(c.day),
+        tokens: esc(bigNum((n(c.input_tokens) || 0) + (n(c.output_tokens) || 0))),
+    }));
+    return `${head}${kit.table({
+        label: 'Your largest AI jobs',
+        columns: [
+            { key: 'cost', label: 'List cost', primary: true, html: true },
+            { key: 'charged', label: 'Charged', num: true, html: true },
+            { key: 'model', label: 'Model' },
+            { key: 'site', label: 'Site' },
+            { key: 'day', label: 'Day' },
+            { key: 'tokens', label: 'Tokens', num: true, html: true },
+        ],
+        rows,
+    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. List cost is what the call was worth at its provider's list prices; Charged is what the meter recorded as charged for it, fees included; $0 means it recorded no charge. "${none}" means the call did not say.</p>`;
+}
+
+function youAi(ai, days, chartNow, largest) {
+    // A summary read that failed is { failed: true }: it says so and is never "No AI calls"; the largest jobs are a
+    // read of their own and stay whatever they answered. So do jobs the raw records hold while the summary has none.
+    const jobs = largest && (largest.failed || (Array.isArray(largest.calls) && largest.calls.length)) ? youLargest(largest) : '';
+    if (ai && ai.failed) {
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">Your AI summary did not load. Nothing is shown as a zero; try again in a minute.</p>
+${jobs}
+<p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a></p>
+</section>`;
+    }
     const T = ai && ai.totals;
     if (!T || !n(T.calls)) {
-        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;
+        // The summary and the largest jobs are two reads: a call recorded between them is in the largest rows but
+        // not in this summary. Then the summary is out of step, not empty; never "No AI calls" above a call.
+        if (largest && !largest.failed && Array.isArray(largest.calls) && largest.calls.length) {
+            return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">The summary of the last ${esc(days)} days has not counted these calls yet. The calls below were recorded as the page loaded; reload for the totals.</p>${jobs}</section>`;
+        }
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p>${jobs}</section>`;
     }
     const tokens = (n(T.input_tokens) || 0) + (n(T.output_tokens) || 0);
     const cacheShare = (n(T.cached_tokens) || 0) / Math.max(1, (n(T.input_tokens) || 0) + (n(T.cached_tokens) || 0));
@@ -1011,6 +1060,7 @@ ${lines.length ? `<p class="rp-lede">${esc(lines[0])}</p>` : ''}
 <div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(T.calls))}${tile('Tokens', esc(bigNum(tokens)))}${tile('From cache', `${Math.round(cacheShare * 100)}%`)}${tile('Cost', esc(aiUsd(T.cost_usd)), n(T.saved_usd) ? `cache saved ${esc(aiUsd(T.saved_usd))}` : '')}${tile('Fees', esc(aiUsd(T.fee_usd)))}</div>
 ${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100, pace: { chartNow } }) : ''}
 ${chips ? `<h3 class="rp-you-sub">Who paid</h3><ul class="rp-chips rp-paid">${chips}</ul>` : ''}
+${youLargest(largest)}
 ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
 <p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a> \u00b7 <a href="/api/v1/me/ai/usage">As JSON</a></p>
 </section>`;
@@ -1057,7 +1107,7 @@ function youAiAccounts(read) {
 </section>`;
 }
 
-function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, aiAccounts = null, reports = null, defaultAudience = 'private' } = {}) {
+function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, aiAccounts = null, largest = null, reports = null, defaultAudience = 'private' } = {}) {
     const name = String(user.display_name || user.username || 'you');
     const username = String(user.username || '');
     const T = (stats && stats.totals) || {};
@@ -1080,7 +1130,7 @@ ${(sp.episodes || []).length ? `<p class="rp-meta">${plural(sp.episodes.length, 
 </section>` : '';
     const body = `<header class="rp-page-h rp-person">${imgFallback.mark({ name, src: user.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your numbers</p><h1${nameAttr(user)}>${esc(name)}</h1>
 <p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
-${streams}${money}${youAi(ai, days, chartNow)}${youAiAccounts(aiAccounts)}${youReports(reports, defaultAudience)}${rundown}
+${streams}${money}${youAi(ai, days, chartNow, largest)}${youAiAccounts(aiAccounts)}${youReports(reports, defaultAudience)}${rundown}
 <section aria-labelledby="rp-you-next" class="rp-you-next"><h2 id="rp-you-next">Coming here</h2><p class="rp-fine">Your agents' work and what your computers ran. Only you see this page.</p></section>`;
     return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams, money and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
 }
