@@ -17,6 +17,8 @@ const KIND = 'report-view';
 const ID_RE = /^rpv_[0-9A-HJKMNP-TV-Z]{26}$/;
 const WINDOWS = [7, 30, 90];
 const MAX_PER_PERSON = 50;
+/** The new-view form's one-time key (a ULID the page draws), so the same form sent twice makes one view. */
+const KEY_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /** The stats sections a view can hold, in page order: key → label. */
 const SECTIONS = { visits: 'Page views by day', accounts: 'New accounts by day', sites: 'Page views by site' };
 
@@ -74,17 +76,35 @@ function createReportViews({ store = null, numbers, config = {}, log = console }
         return (await db.prepare('SELECT * FROM report_views WHERE owner = ? ORDER BY updated_at DESC LIMIT ?').all(String(owner), MAX_PER_PERSON)).map(rowOut);
     }
 
-    /** Make a view for its owner and register its share row as Only me. Answers the new view. */
+    /** The view this owner already made with this form key, or null. */
+    async function byKey(owner, key) {
+        if (!key) return null;
+        return rowOut(await db.prepare('SELECT * FROM report_views WHERE owner = ? AND request_key = ?').get(String(owner), key));
+    }
+
+    /**
+     * Make a view for its owner and register its share row as Only me. Answers the new view. The same form sent again
+     * (its key) answers the view it made the first time: a double click or a retry never makes a second one.
+     */
     async function create(owner, input) {
         if (!db) throw new Error('Report has no database in this process.');
         const v = clean(input);
+        let key = KEY_RE.test(String(input.key || '')) ? String(input.key) : null;
+        const again = await byKey(owner, key);
+        if (again && again.name === v.name && again.days === v.days && again.sections.join(',') === v.sections.join(',')) return again;
+        // The key with other choices is an old form filled in anew (the back button): a new view, its own.
+        if (again) key = null;
         const have = await db.prepare('SELECT count(*)::int AS n FROM report_views WHERE owner = ?').get(String(owner));
         if (have && Number(have.n) >= MAX_PER_PERSON) throw new ViewError(`You can keep up to ${MAX_PER_PERSON} views.`);
         const id = 'rpv_' + contracts.ids.ulid();
-        await db.prepare('INSERT INTO report_views (id, owner, name, sections, days, created_at, updated_at) VALUES (?, ?, ?, ?, ?, now(), now())')
-            .run(id, String(owner), v.name, v.sections.join(','), v.days);
+        await db.prepare(`INSERT INTO report_views (id, owner, name, sections, days, request_key, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, now(), now()) ON CONFLICT (owner, request_key) DO NOTHING`)
+            .run(id, String(owner), v.name, v.sections.join(','), v.days, key);
+        const made = await get(id);
+        // Two sends at once: the other one's insert won, and its view is the answer.
+        if (!made) return byKey(owner, key);
         await sharing.register(id, owner, 'private', KIND);
-        return get(id);
+        return made;
     }
 
     /**
@@ -133,4 +153,4 @@ function createReportViews({ store = null, numbers, config = {}, log = console }
     return { available: Boolean(db), get, list, create, update, ensureShared, build, csv };
 }
 
-module.exports = { createReportViews, clean, ViewError, sectionRows, SECTIONS, WINDOWS, KIND, ID_RE, MAX_PER_PERSON };
+module.exports = { createReportViews, clean, ViewError, sectionRows, SECTIONS, WINDOWS, KIND, ID_RE, KEY_RE, MAX_PER_PERSON };

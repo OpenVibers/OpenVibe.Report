@@ -15,7 +15,7 @@ const express = require('express');
 const views = require('../views');
 const page = require('../views/report-views');
 const sharing = require('../sharing');
-const { ID_RE, ViewError } = require('../report-views');
+const { ID_RE, KEY_RE, ViewError } = require('../report-views');
 
 const PRIVATE = 'private, no-store';
 const ONE = new RegExp(`^/reports/(${ID_RE.source.slice(1, -1)})(?:\\.(csv|json))?$`);
@@ -49,16 +49,17 @@ function createReportViewRoutes({ config, reportViews, log = console }) {
         return (await sharing.canView(sharing.viewerOf(req.user), view, sharing.VIEW_KIND)) ? { view, isOwner: false } : null;
     }
 
-    async function listPage(res, owner, status = 200, error = '') {
+    async function listPage(res, owner, status = 200, error = '', key = '') {
         const list = await reportViews.list(owner);
         const audiences = {};
-        for (const v of list) audiences[v.id] = await sharing.audienceOf(v, sharing.VIEW_KIND);
-        return html(res, status, page.list({ views: list, audiences, error }));
+        for (const v of list) audiences[v.id] = await sharing.audienceOf(v, sharing.VIEW_KIND, { strict: true });
+        return html(res, status, page.list({ views: list, audiences, error, key }));
     }
 
     async function showPage(res, found, status = 200, error = '') {
         const doc = await reportViews.build(found.view);
-        const audience = found.isOwner ? await sharing.audienceOf(found.view, sharing.VIEW_KIND) : null;
+        // A lookup that failed is null, said as not known, never as Only me.
+        const audience = found.isOwner ? await sharing.audienceOf(found.view, sharing.VIEW_KIND, { strict: true }) : null;
         const members = found.isOwner ? await sharing.memberSubjects(found.view.id, sharing.VIEW_KIND) : [];
         return html(res, status, page.viewPage({ doc, view: found.view, isOwner: found.isOwner, audience, members, error }));
     }
@@ -79,7 +80,10 @@ function createReportViewRoutes({ config, reportViews, log = console }) {
             return res.redirect(303, `/reports/${made.id}`);
         } catch (err) {
             const said = refusal(err, 'saving a view');
-            return listPage(res, owner, said.status, said.text);
+            // The form comes back with the key it was sent with: if the failed save did land, sending it again
+            // answers that view rather than a second one.
+            const sent = req.body && KEY_RE.test(String(req.body.key || '')) ? String(req.body.key) : '';
+            return listPage(res, owner, said.status, said.text, sent);
         }
     });
 

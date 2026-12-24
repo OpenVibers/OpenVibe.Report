@@ -197,21 +197,28 @@ async function canView(viewer, report, kind = KIND) {
     return Boolean(id && id === report.owner);
 }
 
-/** The audience a report has now: the share row's, else the column's. */
-async function audienceOf(report, kind = KIND) {
+/**
+ * The audience a report has now: the share row's, else the column's. With `strict`, a lookup that failed answers null
+ * instead of the column's word: a Report view has no column, and "Only you" there would be a guess said as a fact.
+ */
+async function audienceOf(report, kind = KIND, { strict = false } = {}) {
     if (!report) return 'private';
-    const row = await shareRow(report.id, kind);
+    let row = null;
+    try { row = await readShareRow(report.id, kind); } catch { if (strict) return null; }
     if (row && AUDIENCES.includes(row.audience)) return row.audience;
     return audienceFor(report.visibility);
 }
 
+/** The share row, or null when there is none; a failed lookup throws. */
+async function readShareRow(id, kind) {
+    if (!state.store || !state.store.db) return null;
+    return state.store.db.maybe('SELECT audience, revision FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3',
+        [SERVICE, kind, String(id)]);
+}
+
 /** The raw share row (audience and revision), or null when the report has none. */
 async function shareRow(id, kind = KIND) {
-    if (!state.store || !state.store.db) return null;
-    try {
-        return await state.store.db.maybe('SELECT audience, revision FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3',
-            [SERVICE, kind, String(id)]);
-    } catch { return null; }
+    try { return await readShareRow(id, kind); } catch { return null; }
 }
 
 /** The people a report is shared with, as subject ids (the count the owner's chip shows). */

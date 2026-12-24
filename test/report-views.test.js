@@ -11,7 +11,9 @@
  *     the same 404 as a missing view, on the page and both downloads;
  *   - each section names its source and read time, and a section the source did not answer is left out, not a zero;
  *   - a cross-site form changes nothing, a shared reader cannot edit, and the owner's edits are saved;
- *   - Specific people and Anyone with the link open the view for exactly who they say.
+ *   - Specific people and Anyone with the link open the view for exactly who they say;
+ *   - a share lookup that failed is said as not known, never as Only me;
+ *   - the same new-view form sent twice makes one view.
  */
 const assert = require('assert');
 const crypto = require('crypto');
@@ -182,6 +184,28 @@ const formBody = (fields) => {
             assert.strictEqual((await t.get('/reports/' + id)).status, 404, 'and back to Only me closes it at once');
         });
 
+        await check('a share lookup that failed says who can open it is not known, never Only me', async () => {
+            assert.strictEqual((await share(id, { audience: 'link' })).status, 200);
+            // The sharing system's row read fails (a timeout, a database hiccup); the row itself still says link.
+            const maybe = db.maybe;
+            db.maybe = function (sql, ...rest) {
+                if (/SELECT audience, revision FROM shares/.test(String(sql))) return Promise.reject(new Error('statement timeout'));
+                return maybe.call(this, sql, ...rest);
+            };
+            try {
+                const page = await t.get('/reports/' + id, { headers: asOwner });
+                assert.strictEqual(page.status, 200);
+                assert.ok(!page.text.includes('Only you can open this view'), 'a failed lookup is not said as Only me');
+                assert.ok(page.text.includes('Who can open it is not known just now'));
+                const list = await t.get('/reports', { headers: asOwner });
+                assert.ok(list.text.includes('Who can open it is not known just now') && !list.text.includes('Only you'), 'nor on the list');
+            } finally {
+                db.maybe = maybe;
+            }
+            assert.ok((await t.get('/reports/' + id, { headers: asOwner })).text.includes('Anyone with the link can open this view'), 'and the row read again says link');
+            assert.strictEqual((await share(id, { audience: 'private' })).status, 200);
+        });
+
         await check('the owner changes the name, sections and window', async () => {
             const r = await post('/reports/' + id, { name: 'Last week by site', sections: 'sites', days: '7' });
             assert.strictEqual(r.status, 303);
@@ -241,6 +265,28 @@ const formBody = (fields) => {
             assert.strictEqual((await rowOf()).audience, 'private', 'the owner opening it made the row, as Only me');
             assert.strictEqual((await share(made, { audience: 'link' })).status, 200, 'and its Share sheet works');
             assert.strictEqual((await t.get('/reports/' + made)).status, 200);
+        });
+
+        await check('the same form sent twice (a double click, a retry after a timeout) makes one view', async () => {
+            const form = await t.get('/reports', { headers: asOwner });
+            const key = (form.text.match(/name="key" value="([0-9A-Z]{26})"/) || [])[1];
+            assert.ok(key, 'the new-view form carries a one-time key');
+            const fields = { key, name: 'Sent twice', sections: ['visits', 'sites'], days: '90' };
+            const first = await post('/reports', fields);
+            const [second, third] = await Promise.all([post('/reports', fields), post('/reports', fields)]);
+            assert.deepStrictEqual([first.status, second.status, third.status], [303, 303, 303]);
+            assert.strictEqual(second.headers.get('location'), first.headers.get('location'), 'the repeat answers the view the first send made');
+            assert.strictEqual(third.headers.get('location'), first.headers.get('location'));
+            assert.strictEqual((await db.many("SELECT id FROM report_views WHERE name = 'Sent twice'")).length, 1, 'one view, not three');
+            // The same key with other choices is an old form filled in anew (the back button): its own new view.
+            const other = await post('/reports', { ...fields, name: 'Filled in anew' });
+            assert.strictEqual(other.status, 303);
+            assert.notStrictEqual(other.headers.get('location'), first.headers.get('location'));
+            assert.strictEqual((await db.many("SELECT id FROM report_views WHERE name = 'Filled in anew'")).length, 1);
+            // A refused form comes back with the key it was sent with.
+            const refused = await post('/reports', { key, name: 'No sections', days: '7' });
+            assert.strictEqual(refused.status, 422);
+            assert.ok(refused.text.includes(`name="key" value="${key}"`));
         });
     } finally {
         await t.close();

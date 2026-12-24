@@ -10,8 +10,12 @@ CREATE TABLE IF NOT EXISTS report_views (
     name        text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 80),
     sections    text COLLATE "C" NOT NULL,
     days        integer NOT NULL CHECK (days IN (7, 30, 90)),
+    -- The new-view form's one-time key: the same form sent twice (a double click, a retry after a timeout) answers the
+    -- view it already made instead of a second one. Null when the caller sent none.
+    request_key text COLLATE "C",
     created_at  timestamptz NOT NULL DEFAULT now(),
-    updated_at  timestamptz NOT NULL DEFAULT now()
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (owner, request_key)
 );
 -- A person's own list, newest first.
 CREATE INDEX IF NOT EXISTS report_views_owner ON report_views (owner, updated_at DESC);
