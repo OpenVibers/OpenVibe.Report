@@ -1018,7 +1018,7 @@ ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
 
 // Your AI accounts (plan 107): what each key or plan's calls were worth at the prices they were priced with, and
 // where those prices came from. A call without a price is counted apart, never shown as $0.
-const PRICE_FROM = { models: 'Typed model prices', pricing: 'AI\u2019s price list', flat: 'Flat rates', 'no cache price': 'Typed prices, cache at the input price' };
+const PRICE_FROM = { models: 'Typed model prices', pricing: 'AI\u2019s price list', flat: 'Flat rates', 'no cache price': 'Prices without a typed cache price' };
 const ACCOUNT_ROWS = 12;
 
 function youAiAccounts(read) {

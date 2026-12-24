@@ -105,6 +105,31 @@ const rowsOf = (html) => [...html.matchAll(/<tr><th scope="row"[^>]*>([^<]*)<\/t
             assert.strictEqual(rowsOf(section(ra.text)).length, 4);
         });
 
+        await check('a call OpenVibe.AI could not price is not priced, whatever price_source it carries', async () => {
+            // OpenVibe.AI's pricesOf() answers 'no cache price' whenever a cache card is not typed, also when there is
+            // no rate card at all (a free provider, an own key with no AI_PRICING_JSON): the tokens are then $0.
+            // A card whose own source is unverified:unpriced answers 'unpriced'. Neither is a $0 price.
+            const D = 'usr_01JTESTPERSOND0000000000000';
+            await addCall({ subject: D, paid_by: 'own_key', paid_by_detail: 'openai ...c3d4', list_cost_usd: 0, price_source: 'no cache price', price_date: '2026-10-25' });
+            await addCall({ subject: D, paid_by: 'own_key', paid_by_detail: 'openai ...c3d4', list_cost_usd: 0, price_source: 'unpriced', price_date: null });
+            await addCall({ subject: D, paid_by: 'own_key', paid_by_detail: 'openai ...c3d4', list_cost_usd: 0.04, price_source: 'no cache price', price_date: '2026-10-21' });
+            await addCall({ subject: D, paid_by: 'free_tier', paid_by_detail: 'gemini <b>free</b>', list_cost_usd: 0, price_source: 'no cache price', price_date: null });
+            // A typed $0 price is a price.
+            await addCall({ subject: D, paid_by: 'plan', paid_by_detail: 'claude-max', list_cost_usd: 0, price_source: 'models', price_date: '2026-10-19' });
+            const read = await t.ctx.aiUsage.accountsForPerson({ subject: D });
+            const by = Object.fromEntries(read.accounts.map((a) => [a.paid_by, a]));
+            assert.deepStrictEqual([by.own_key.calls, by.own_key.priced_calls, by.own_key.unpriced_calls, by.own_key.value_usd], [3, 1, 2, 0.04]);
+            assert.deepStrictEqual(by.own_key.prices, [{ source: 'no cache price', calls: 1, first_day: '2026-10-21', last_day: '2026-10-21' }], 'the dates are the priced calls\u2019 own');
+            assert.deepStrictEqual([by.free_tier.priced_calls, by.free_tier.unpriced_calls, by.free_tier.value_usd, by.free_tier.prices], [0, 1, null, []]);
+            assert.deepStrictEqual([by.plan.priced_calls, by.plan.value_usd], [1, 0]);
+            const dave = token({ sub: '4', subject_id: D, username: 'dave', display_name: 'Dave' });
+            const html = section((await t.get('/you', { headers: { cookie: `ov_token=${dave}` } })).text);
+            const rows = Object.fromEntries(rowsOf(html).map((x) => [x[0], x]));
+            assert.deepStrictEqual(rows['Your own keys · openai ...c3d4'].slice(2), ['$0.04 (2 calls not priced)', '$0', 'Prices without a typed cache price (2026-10-21)']);
+            assert.deepStrictEqual(rows['Free tiers · gemini &lt;b&gt;free&lt;/b&gt;'].slice(2), ['No price', '$0', 'No price']);
+            assert.ok(!html.includes('<b>free'), 'a key name is text, never markup');
+        });
+
         await check('no calls in the window: no accounts section', async () => {
             const carol = token({ sub: '3', subject_id: 'usr_01JTESTPERSONC0000000000000', username: 'carol', display_name: 'Carol' });
             const r = await t.get('/you', { headers: { cookie: `ov_token=${carol}` } });

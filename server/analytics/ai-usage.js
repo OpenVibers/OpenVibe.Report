@@ -23,6 +23,8 @@ const GROUPS = { day: 'day', site: 'attribution', model: 'model', system: 'syste
 /** The groups a person may ask for their own rows. */
 const PERSON_GROUPS = Object.freeze(['day', 'week', 'month', 'provider', 'model', 'surface', 'paid_by']);
 const RAW_RETENTION_DAYS = 90;
+/** The price sources that name a typed price, so a $0 under them is a price (ai.call.recorded@1 price_source). */
+const TYPED_PRICE_SOURCES = Object.freeze(['models', 'pricing', 'flat']);
 const DEFAULT_RANGE_DAYS = 30;
 const MAX_RANGE_DAYS = 400;
 const DAY_MS = 86400000;
@@ -467,7 +469,8 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
  * with (`list_cost_usd`), what the meter says the payer was charged, and where the prices came from (`price_source`,
  * `price_date`). Only the raw records name the key or plan, so the range starts no earlier than the 90-day retention
  * and `from` says where it really starts. A call with no price source and no list cost has no price: it is counted
- * in `unpriced_calls`, never as a $0 value, and an account with no priced call has `value_usd: null`.
+ * in `unpriced_calls`, never as a $0 value (so is a $0 call under 'no cache price' or 'unpriced', which
+ * OpenVibe.AI answers when it had no rate card or an unpriced one), and an account with no priced call has `value_usd: null`.
  * The subject comes from the caller's session, never from a query.
  */
 async function personAccounts(store, { subject, from = null, to = null, now = Date.now() } = {}) {
@@ -477,11 +480,15 @@ async function personAccounts(store, { subject, from = null, to = null, now = Da
     const start = range.from > floor ? range.from : floor;
     const out = { source: 'raw', from: start, to: range.to, read_at: new Date(now).toISOString(), accounts: [] };
     if (range.to < floor) return out;
+    // Priced: a typed source (a $0 typed price is a price) or a recorded cost. OpenVibe.AI also names 'no cache
+    // price' and 'unpriced' when it had no rate card or an unpriced one; those calls are only priced by a cost.
+    const typed = TYPED_PRICE_SOURCES.map((s) => q + s + q).join(', ');
+    const pricedSql = '(price_source IN (' + typed + ') OR list_cost_usd > 0)';
     const rows = await store.db.prepare('SELECT paid_by, COALESCE(paid_by_detail, ' + SQL_EMPTY + ') AS detail, price_source,'
-        + ' COUNT(*)::bigint AS calls, SUM(CASE WHEN list_cost_usd > 0 THEN 1 ELSE 0 END)::bigint AS costed,'
+        + ' ' + pricedSql + ' AS priced, COUNT(*)::bigint AS calls,'
         + ' SUM(list_cost_usd) AS value, SUM(charged_usd) AS charged, SUM(fee_usd) AS fee,'
         + ' MIN(price_date) AS first_price, MAX(price_date) AS last_price FROM report_ai_usage'
-        + ' WHERE subject = ? AND day >= ?::date AND day <= ?::date GROUP BY paid_by, detail, price_source').all(subject, start, range.to);
+        + ' WHERE subject = ? AND day >= ?::date AND day <= ?::date GROUP BY paid_by, detail, price_source, ' + pricedSql).all(subject, start, range.to);
     const map = new Map();
     for (const r of rows) {
         const paidBy = String(r.paid_by || EMPTY) || 'unknown';
@@ -491,8 +498,7 @@ async function personAccounts(store, { subject, from = null, to = null, now = Da
         if (!a) { a = { paid_by: paidBy, detail: detail || null, calls: 0, priced_calls: 0, unpriced_calls: 0, value_usd: 0, charged_usd: 0, fee_usd: 0, prices: [] }; map.set(key, a); }
         const calls = int(r.calls);
         const source = String(r.price_source || EMPTY);
-        // A named price source priced every call in it, a $0 included; without one only a recorded cost is a price.
-        const priced = source ? calls : int(r.costed);
+        const priced = r.priced === true || r.priced === 't' || r.priced === 1 ? calls : 0;
         a.calls += calls;
         a.priced_calls += priced;
         a.unpriced_calls += calls - priced;
