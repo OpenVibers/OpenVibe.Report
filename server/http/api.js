@@ -20,9 +20,10 @@
  * that answered nothing. Every /api/v1 answer is CORS-open and public for two minutes; the app mounts the 120/min
  * per-address limit in front of this router.
  *
- * GET /api/v1/me/ai/usage and GET /api/v1/me/stats answer only the person their session names, so they are private,
- * never cached, and have their own tighter per-address limit. PUT /api/v1/me/stats/published is the one write; GET
- * /api/v1/u/:name/stats is public and carries only the sections that person published.
+ * GET /api/v1/me/ai/usage, GET /api/v1/me/ai/largest and GET /api/v1/me/stats answer only the person their session
+ * names, so they are private, never cached, and have their own tighter per-address limit. PUT
+ * /api/v1/me/stats/published is the one write; GET /api/v1/u/:name/stats is public and carries only the sections that
+ * person published.
  */
 const express = require('express');
 const { findCatalogModel, makerOf } = require('../data/ai-join');
@@ -253,7 +254,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         });
     });
 
-    // Traffic (plan AD.40): people and bots on every site, counts only. ?days=1|7|30|90 (7 by default).
+    // Traffic (plan AD.40): people and bots on every site, counts only. ?days=1|7|30|90 (7 by default), ?sort=requests|bytes.
     const trafficQuery = require('../traffic/query');
     const trafficAnswer = (fn) => async (req, res) => {
         if (!trafficStore) return res.status(503).json({ error: 'traffic.unavailable', detail: 'no database here' });
@@ -263,7 +264,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!out) return res.status(404).json({ error: 'traffic.not_found', detail: 'nothing counted for this in the window' });
         res.set('Cache-Control', 'public, max-age=60').set('Access-Control-Allow-Origin', '*').json(out);
     };
-    r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days })));
+    // ?sort=bytes ranks the bot list by bandwidth before its limit (requests otherwise); bots_sort and bots_count say how.
+    r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days, sort: req.query.sort })));
     // The last ten minutes of bots, busiest first (server/traffic/now.js): what /traffic's "Right now" shows.
     r.get('/traffic/now', (req, res) => {
         const recent = require('../traffic/now').shared;
@@ -714,6 +716,27 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
             if (err instanceof RangeError) return problem(req, res, 422, 'ai.invalid', err.message);
             log.error('[OpenVibe.Report] the personal AI usage rows failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.ai_usage_failed', 'Your AI usage could not be read.');
+        }
+    });
+
+    // Your largest AI jobs as JSON (plan 107): the same read as the /you table, the costliest single calls from the
+    // raw records, for the person the session names and never the query. `from`/`to` as on /me/ai/usage (the raw
+    // records reach back 90 days and the answer says where it starts); `limit` 1 to 10, 5 by default as on the page.
+    // A failed read is a 500, never an empty list.
+    r.get('/me/ai/largest', async (req, res) => {
+        const user = req.user;
+        const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
+        if (!subject) return problem(req, res, 401, 'auth.sign_in_required', 'Sign in to see your own AI jobs.');
+        if (!aiUsage || typeof aiUsage.largestForPerson !== 'function') return problem(req, res, 503, 'report.no_database', 'Report has no database in this process.');
+        const rawLimit = req.query.limit == null ? '5' : String(req.query.limit);
+        if (!/^(10|[1-9])$/.test(rawLimit)) return problem(req, res, 422, 'ai.invalid', 'limit must be a whole number from 1 to 10');
+        try {
+            const body = await aiUsage.largestForPerson({ from: req.query.from || null, to: req.query.to || null, limit: Number(rawLimit), subject, now: now() });
+            return res.json(body);
+        } catch (err) {
+            if (err instanceof RangeError) return problem(req, res, 422, 'ai.invalid', err.message);
+            log.error('[OpenVibe.Report] the personal largest AI jobs failed:', err && err.message ? String(err.message).slice(0, 200) : err);
+            return problem(req, res, 500, 'report.ai_usage_failed', 'Your largest AI jobs could not be read.');
         }
     });
 
