@@ -259,7 +259,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     const trafficAnswer = (fn) => async (req, res) => {
         if (!trafficStore) return res.status(503).json({ error: 'traffic.unavailable', detail: 'no database here' });
         const days = trafficQuery.normaliseDays(req.query.days);
-        const out = await fn(req, days);
+        let out;
+        try { out = await fn(req, days); } catch { return res.status(503).json({ error: 'traffic.unavailable', detail: 'the counts could not be read' }); }
         if (!out) return res.status(404).json({ error: 'traffic.not_found', detail: 'nothing counted for this in the window' });
         res.set('Cache-Control', 'public, max-age=60').set('Access-Control-Allow-Origin', '*').json(out);
     };
@@ -281,6 +282,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     });
     r.get('/traffic/sites/:host', trafficAnswer((req, days) => trafficQuery.site(trafficStore, String(req.params.host || '').toLowerCase(), { days })));
     r.get('/traffic/bots/:agent', trafficAnswer((req, days) => trafficQuery.bot(trafficStore, String(req.params.agent || '').slice(0, 80), { days })));
+    // What crawlers bring back (12-23): per company, pages its bots read beside the visits its products sent.
+    r.get('/traffic/returns', trafficAnswer((req, days) => trafficQuery.returns(trafficStore, { days })));
     // AI and agents daily per site (12-17, M17): referrals, twins, llms.txt, MCP discovery, proven crawlers.
     r.get('/ai-traffic', trafficAnswer((req, days) => trafficQuery.aiTraffic(trafficStore, { days })));
 

@@ -5,6 +5,7 @@
  *
  *   GET /                       stats 7 days + the Rundown + topics
  *   GET /stats?days=            7 | 30 | 90 (anything else is 30)
+ *   GET /transparency           public user-report counts from Network, with the read time
  *   GET /rundown                the Rundown + topics
  *   GET /rundown/t/:slug        one topic
  *   GET /rundown/e/:streamId    one stream as an episode
@@ -88,6 +89,11 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: views.datasets({ dataset, live: liveDataset, days: windowDays }) };
     }
 
+    async function transparency() {
+        const data = network && typeof network.transparency === 'function' ? await network.transparency() : null;
+        return data ? { html: views.transparency({ data, readAt: data.read_at }) } : null;
+    }
+
     function developers() {
         return { html: views.developers() };
     }
@@ -108,7 +114,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: trafficViews.overview({ data, days, chartNow: now(), now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, state, datasets, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -291,6 +297,12 @@ function createPageRoutes(ctx) {
         return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
     });
 
+    r.get('/transparency', async (req, res) => {
+        const page = await publicPages.transparency();
+        if (!page) return notFound(req, res);
+        return send(req, res, page.html);
+    });
+
     r.get('/datasets', async (req, res) => {
         const page = await publicPages.datasets(normaliseDays(req.query.days));
         if (!page) return notFound(req, res);
@@ -448,7 +460,8 @@ function createPageRoutes(ctx) {
         const canShare = Boolean(ctx.viewVisibility && ctx.viewVisibility.available);
         // Media down still renders the page with the Show my real numbers switch, so consent can always be revoked.
         const csv = Boolean(ctx.config.viewsCsv);
-        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
+        const card = Boolean(ctx.config.viewsShareCard);
+        return send(req, res, creatorViews.viewsPage({ user, doc, days, readAt, showReal, error, canShare, csv, card, chartNow: chartNow() }), doc ? 200 : 503, 'private, no-store');
     });
 
     // The same numbers as a download (REPORT_VIEWS_CSV, off by default): only the signed-in creator's own days, private

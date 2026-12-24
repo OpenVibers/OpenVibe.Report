@@ -122,7 +122,7 @@ const quiet = () => ({ warn() {}, error() {} });
         assert.strictEqual(isUsername('goosely'), true);
     });
 
-    await check('live: each endpoint has its own TTL and its own URL', async () => {
+    await check('live: Rundown reads are checked every time; public after-show reports keep their own TTL', async () => {
         let now = 0;
         const urls = [];
         const client = createLiveClient({
@@ -134,12 +134,12 @@ const quiet = () => ({ warn() {}, error() {} });
         await client.rundown();
         now += 2 * 60_000 + 1;
         await client.rundown();
-        assert.strictEqual(urls.filter((u) => u.endsWith('/api/rundown/')).length, 2, 'the home is held for two minutes');
+        assert.strictEqual(urls.filter((u) => u.endsWith('/api/rundown/')).length, 2, 'the Rundown home is read on every request, never a cached copy');
 
         await client.recap(7);
         now += 59_000;
         await client.recap(7);
-        assert.strictEqual(urls.filter((u) => u.endsWith('/api/recap/7')).length, 1, 'a recap is held for a minute');
+        assert.strictEqual(urls.filter((u) => u.endsWith('/api/recap/7')).length, 1, 'a public recap is held for a minute');
         now += 2_000;
         await client.recap(7);
         assert.strictEqual(urls.filter((u) => u.endsWith('/api/recap/7')).length, 2);
@@ -153,25 +153,46 @@ const quiet = () => ({ warn() {}, error() {} });
         assert.ok(urls.includes('http://live/api/rundown/s/Goosely'));
         assert.ok(urls.includes('http://live/api/recap/channel/goosely'));
 
-        // speaker is cached by the lower-cased name: the same person under another case is one fetch.
         const before = urls.filter((u) => u.includes('/api/rundown/s/')).length;
         await client.speaker('goosely');
-        assert.strictEqual(urls.filter((u) => u.includes('/api/rundown/s/')).length, before);
+        assert.strictEqual(urls.filter((u) => u.includes('/api/rundown/s/')).length, before + 1, 'speaker reads also check Live every time');
+        const topicsBefore = urls.filter((u) => u.endsWith('/api/rundown/topics')).length;
+        await client.topics();
+        await client.topics();
+        assert.strictEqual(urls.filter((u) => u.endsWith('/api/rundown/topics')).length, topicsBefore + 2, 'topics are not cached across reads');
     });
 
-    await check('live: an expired answer is served at once and refreshed behind the page, one refresh for three readers', async () => {
+    await check('live: an expired speed answer is served at once and refreshed behind the page, one refresh for three readers', async () => {
         let now = 0;
         let n = 0;
         const client = createLiveClient({ config: { liveUrl: 'http://live' }, fetchImpl: async () => jsonResponse({ n: ++n }), now: () => now, log: quiet() });
-        assert.strictEqual((await client.rundown()).n, 1);
-        now += 3 * 60_000;
-        const three = await Promise.all([client.rundown(), client.rundown(), client.rundown()]);
+        assert.strictEqual((await client.speed()).n, 1);
+        now += 5 * 60_000 + 1;
+        const three = await Promise.all([client.speed(), client.speed(), client.speed()]);
         assert.deepStrictEqual(three.map((x) => x.n), [1, 1, 1], 'the last answer at once');
         await client.settled();
         assert.strictEqual(n, 2, 'one refresh behind the page');
-        assert.strictEqual((await client.rundown()).n, 2, 'the refreshed answer on the next read');
+        assert.strictEqual((await client.speed()).n, 2, 'the refreshed answer on the next read');
         now += 60 * 60_000;
-        assert.strictEqual((await client.rundown()).n, 3, 'too old to serve: fetched while the visitor waits');
+        assert.strictEqual((await client.speed()).n, 3, 'too old to serve: fetched while the visitor waits');
+    });
+
+    await check('rundown episode: every read asks Live and a 404 never leaves a public copy behind', async () => {
+        let calls = 0;
+        let answer = () => new Response(JSON.stringify({ episode: { stream_id: 7, audience: 'public' } }), { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+        const client = createLiveClient({
+            config: { liveUrl: 'http://live' },
+            fetchImpl: async () => { calls++; return answer(); },
+            now: () => 0,
+            log: quiet(),
+        });
+        assert.strictEqual((await client.episode(7)).episode.stream_id, 7);
+        await client.episode(7);
+        assert.strictEqual(calls, 2, 'Live\'s no-store episode is read every time, never cached');
+        answer = () => jsonResponse({ error: 'No Such episode' }, 404);
+        assert.strictEqual(await client.episode(7), null);
+        assert.strictEqual(await client.episode(7), null);
+        assert.strictEqual(calls, 4, 'a 404 is asked again and no old copy is served');
     });
 
     await check('after-show: an answer Live did not mark public is not held, and a 404 is a miss that is asked again', async () => {
@@ -244,18 +265,18 @@ const quiet = () => ({ warn() {}, error() {} });
         let calls = 0;
         const client = createLiveClient({
             config: { liveUrl: 'http://live' },
-            fetchImpl: async () => { calls++; return jsonResponse({ topic: { slug: 'x' }, takes: [] }); },
+            fetchImpl: async () => { calls++; return recapResponse({ recap: { stream_id: calls } }); },
             now: () => 0,
             log: quiet(),
             cacheMax: 2,
         });
-        await client.topic('one');
-        await client.topic('two');
-        await client.topic('three');
+        await client.recap(1);
+        await client.recap(2);
+        await client.recap(3);
         assert.strictEqual(client.cache.size, 2);
-        assert.strictEqual(client.cache.get('rundown:topic:one'), undefined);
-        assert.notStrictEqual(client.cache.get('rundown:topic:two'), undefined);
-        assert.notStrictEqual(client.cache.get('rundown:topic:three'), undefined);
+        assert.strictEqual(client.cache.get('recap:1'), undefined);
+        assert.notStrictEqual(client.cache.get('recap:2'), undefined);
+        assert.notStrictEqual(client.cache.get('recap:3'), undefined);
         assert.strictEqual(calls, 3);
     });
 
