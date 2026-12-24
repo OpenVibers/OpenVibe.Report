@@ -4,8 +4,9 @@
  * Account export and deletion → Report (ADR-033; openvibe-sdk/account-data; plan 7.10, 12-09). The rows a person owns
  * here are their agent session reports (report_sessions.owner), their default audience for them
  * (report_session_defaults) and the share rows of their reports, their own AI meter records and day roll-ups
- * (report_ai_usage[_days]) and their private stats snapshot with its publish switches (report_me_stats). The
- * network's metrics and the Rundown pages are not a person's rows. The database stores bare usr_ ids.
+ * (report_ai_usage[_days]), their private stats snapshot with its publish switches (report_me_stats) and, for a
+ * creator, their ended streams (report_streams, read and erased by ./creator-streams). The network's metrics and the
+ * Rundown pages are not a person's rows. The database stores bare usr_ ids.
  *
  * The AI meter's raw copies: before 12-22 every ai.call.recorded payload was also kept in report_events, which names
  * the person. A deletion removes those copies too, so the export, the 90-day expiry and the erase all answer for the
@@ -22,11 +23,14 @@
  * transaction holds the erase lock from its first statement, so a write racing it either lands first and is erased,
  * or waits and is refused. The same trigger fences a report's share row and members and the raw AI call copy an older
  * release still writes, so neither the share half of a report write that finishes late nor an N-1 ingest brings the
- * person back; a session report's row and its share row commit in one transaction (server/session-reports.js).
+ * person back; a session report's row and its share row commit in one transaction (server/session-reports.js). A
+ * creator's ended streams carry it too (migrations/0023), so a late or corrected live.stream.ended naming an erased
+ * creator leaves no row.
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 const aiUsage = require('../analytics/ai-usage');
 const { ERASE_LOCK, subjectForms, markErased } = require('./erased');
+const creatorStreams = require('./creator-streams');
 
 const SERVICE = 'report';
 const ROW_LIMIT = 5000;
@@ -44,13 +48,17 @@ const TABLES = [
     { table: 'report_ai_usage_days', subject: 'subject', value: subjectForms, file: 'ai_usage_days.json', order: 'day', erase: 'delete', says: 'your AI usage day totals' },
     { table: 'report_me_stats', subject: 'subject', value: subjectForms, file: 'my_stats.json', order: 'updated_at', erase: 'delete', says: 'your own stats with what you chose to publish' },
 ];
+// Files the table map cannot read, in the order they follow TABLES in the copy and in the sentence that names them.
+const EXTRA = [
+    { file: creatorStreams.FILE, says: 'the numbers of your ended streams' },
+];
 // Who each report is shared with lives in the sharing system's rows (shares, share_members), which name other people:
 // those rows are erased with the account (extraErase below) but are not exported, so the copy must not claim them.
 const NOT_EXPORTED = 'Who each report is shared with is not in the copy';
 
-/** "a, b and c": what Report adds to a person's copy, in the order of TABLES. */
+/** "a, b and c": what Report adds to a person's copy, in the order of TABLES, then EXTRA. */
 function exportedList() {
-    const says = TABLES.map((t) => t.says);
+    const says = [...TABLES, ...EXTRA].map((t) => t.says);
     return says.length > 1 ? `${says.slice(0, -1).join(', ')} and ${says[says.length - 1]}` : says.join('');
 }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -75,18 +83,21 @@ function lockingDb(db) {
 }
 
 /** The person's raw AI records inside the retention, newest first, cut at the export's row limit. */
-async function exportAiUsage(db, subject, { now, retentionDays }) {
+async function exportAiUsage(db, subject, { now, retentionDays, rowLimit = ROW_LIMIT }) {
+    const limit = Math.max(1, Number(rowLimit) || ROW_LIMIT);
     const floor = aiUsage.rawFloor(now(), retentionDays);
-    const rows = await db.many(`SELECT * FROM report_ai_usage WHERE subject = ANY($1::text[]) AND day >= $2::date ORDER BY at DESC LIMIT ${ROW_LIMIT + 1}`,
+    const rows = await db.many(`SELECT * FROM report_ai_usage WHERE subject = ANY($1::text[]) AND day >= $2::date ORDER BY at DESC LIMIT ${limit + 1}`,
         [subjectForms(subject), floor]);
     if (!rows.length) return [];
-    const files = [{ name: AI_USAGE_FILE, content: rows.slice(0, ROW_LIMIT) }];
-    if (rows.length > ROW_LIMIT) files.push({ name: 'ai_usage_truncated.json', content: { file: AI_USAGE_FILE, rows: ROW_LIMIT, note: `Only the newest ${ROW_LIMIT} AI call records are in ${AI_USAGE_FILE}; the day totals in ai_usage_days.json cover every call.` } });
+    const cut = rows.length > limit;
+    const files = [{ name: AI_USAGE_FILE, content: rows.slice(0, limit), truncated: cut }];
+    if (cut) files.push({ name: 'ai_usage_truncated.json', content: { file: AI_USAGE_FILE, rows: limit, note: `Only the newest ${limit} AI call records are in ${AI_USAGE_FILE}; the day totals in ai_usage_days.json cover every call.` } });
     return files;
 }
 
 /**
- * Inside the deletion's transaction, after the table map: the tombstones, the raw AI call copies and the share rows.
+ * Inside the deletion's transaction, after the table map: the tombstones, the raw AI call copies, the share rows and,
+ * last, the creator's streams.
  * A share row names its owner and members by canonical subject: the person's own reports' shares go, and so does every
  * place they are named on someone else's. Children first: members, transfers and requests.
  */
@@ -109,11 +120,15 @@ async function eraseExtra(t, subjects, counts) {
             await t.exec(`DELETE FROM shares WHERE service='${SERVICE}' AND kind=$1 AND resource_id=$2`, [row.kind, row.resource_id]);
         }
     }
+    // Last, so any step above that reads the creator's streams still finds them. These are the rows the export carries.
+    // An earlier-release deletion (eraseEarlier) sends no confirmation, so it has no counts to add to.
+    await creatorStreams.eraseStreams(t, subjects, counts && typeof counts.add === 'function' ? counts : { erased: null, add: () => {} });
 }
 
 /**
  * Deletions an earlier release applied. Before this release a deletion erased the session reports only: the person's
- * AI meter records and day totals, the raw AI call copies and the stats snapshot stayed, and no tombstone was written.
+ * AI meter records and day totals, the raw AI call copies, the stats snapshot and a creator's ended
+ * streams stayed, and no tombstone was written.
  * That deletion is in account_data_events, so a redelivery answers "unchanged" and would never erase them. Every
  * deletion there without a tombstone is erased here the way a deletion is now (the table map in both forms, then
  * eraseExtra), each in its own transaction under the erase lock; the same catches a deletion an older release running
@@ -138,17 +153,21 @@ async function eraseEarlier(db, { limit = 200 } = {}) {
     return n;
 }
 
-function create({ db, log = console, now = () => Date.now(), retentionDays = aiUsage.RAW_RETENTION_DAYS } = {}) {
+function create({ db, log = console, now = () => Date.now(), retentionDays = aiUsage.RAW_RETENTION_DAYS, rowLimit = ROW_LIMIT } = {}) {
     return createAccountData({
         db: lockingDb(db),
         service: SERVICE,
         tables: TABLES,
-        rowLimit: ROW_LIMIT,
-        extraExport: (q, subject) => exportAiUsage(q, subject, { now, retentionDays }),
+        rowLimit,
+        // The raw AI records (from the retention's cutoff), then the creator's streams: the order the note names them.
+        extraExport: async (q, subject, opts) => [
+            ...await exportAiUsage(q, subject, { now, retentionDays, rowLimit: opts && opts.rowLimit }),
+            ...await creatorStreams.exportStreams(q, subject, opts),
+        ],
         extraErase: eraseExtra,
         note: NOTE,
         log,
     });
 }
 
-module.exports = { create, eraseEarlier, TABLES, EXEMPT, TOPICS, SERVICE, NOTE, NOT_EXPORTED, exportedList, lockingDb, AI_USAGE_FILE };
+module.exports = { create, eraseEarlier, TABLES, EXTRA, EXEMPT, TOPICS, SERVICE, NOTE, NOT_EXPORTED, exportedList, lockingDb, AI_USAGE_FILE };
