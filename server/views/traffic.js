@@ -203,6 +203,22 @@ function aiSection(ai, chartNow) {
 <div class="rp-table" role="table" aria-label="AI and agents per site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Referrals</span><span role="columnheader">Twins</span><span role="columnheader">llms.txt</span><span role="columnheader">MCP</span><span role="columnheader">Verified crawlers</span></div>${siteRows}</div></section>`;
 }
 
+const size = (b) => { const x = Number(b) || 0; return x >= 1e9 ? `${(x / 1e9).toFixed(1)} GB` : x >= 1e6 ? `${(x / 1e6).toFixed(1)} MB` : `${Math.round(x / 1e3)} kB`; };
+const many = (n, one, more) => `${exact(n)} ${n === 1 ? one : more}`;
+/** What crawlers bring back (12-23): per company, what its bots read beside the visits its products sent. Absent when
+ *  it could not be read (null), so a failed read never says a company sent nobody. */
+function returnsSection(list, days) {
+    if (!Array.isArray(list)) return '';
+    const rows = list.map((c) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site">${esc(c.company)}<small>${c.bots.map(esc).join(', ') || 'no bot this window'}</small></span>`
+        + `<span role="cell" data-l="Read">${many(c.pages, 'page', 'pages')}<small class="tf-muted"> · ${size(c.bytes)}${c.pages_proven ? ` · ${exact(c.pages_proven)} checked` : ''}${c.claimed_elsewhere ? ` · ${exact(c.claimed_elsewhere)} more used its name from elsewhere, left out` : ''}</small></span>`
+        + `<span role="cell" data-l="Sent">${many(c.sent, 'visit', 'visits')}${c.sources.length ? `<small class="tf-muted"> · from ${c.sources.map(esc).join(', ')}</small>` : ''}</span>`
+        + `<span role="cell" data-l="Pages per visit">${c.pages_per_visit == null ? '<span class="tf-muted">no visit yet</span>' : exact(c.pages_per_visit)}</span></div>`);
+    const table = rows.length ? folded(`<div class="rp-table is-4" role="table" aria-label="What crawlers bring back">`, '<div class="rp-tr rp-th" role="row"><span role="columnheader">Company</span><span role="columnheader">Read</span><span role="columnheader">Sent</span><span role="columnheader">Pages per visit</span></div>', rows)
+        : '<p class="rp-fine">No crawler of these companies read a page, and none of their products sent a visit, in this window.</p>';
+    return `<section aria-labelledby="tf-back-h"><h2 id="tf-back-h">${glyph('link')}What crawlers bring back</h2>
+<p class="rp-fine">For each company: the pages its bots read ${Number(days) === 1 ? 'today' : `in the last ${exact(days)} days`}, and the visits people made from its products (ChatGPT, Google, Bing …). A visit is a person opening a page with that product as the referrer: the same person twice counts twice, and nobody is kept. Requests that used a company's bot name from an address that is not theirs are left out. The same numbers: <a href="/api/v1/traffic/returns?days=${esc(days)}"><code>/api/v1/traffic/returns</code></a>.</p>${table}</section>`;
+}
+
 function overview({ chartNow = Date.now(), data: d = null, days = 7, now = [], pulse = [], ai = null } = {}) {
     const head = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Who visits OpenVibe</h1>
 <p class="rp-lede">Every request any OpenVibe site answered, people and bots apart: search engines, AI crawlers, the assistants fetching for someone, link previews and the rest, with the files sites publish for machines (llms.txt, robots.txt, sitemaps, agent cards) on their own.</p>${tabs('/traffic', days)}</header>`;
@@ -230,6 +246,7 @@ ${tilesOf(t, `${tile('Bots seen', exact(d.bots.filter((b) => b.who !== 'own').le
 ${arrivals(d)}
 <section aria-labelledby="tf-now-h"><h2 id="tf-now-h">${glyph('clock')}Right now</h2>${rightNow(now)}</section>
 <section aria-labelledby="tf-bots-h"><h2 id="tf-bots-h">${glyph('robot')}Bots</h2><p class="rp-fine">Every bot and program that asked for something, most requests first. Search engines that publish how to check are checked: "not really" counts requests that use a crawler's name from somewhere else.</p>${botsTable(d.bots.filter((b) => b.who !== 'own'))}</section>
+${returnsSection(d.returns, d.days || days)}
 ${aiSection(ai, chartNow)}
 <section aria-labelledby="tf-files-h"><h2 id="tf-files-h">${glyph('file')}Files for machines</h2><p class="rp-fine">What sites publish for search engines and AI: llms.txt and llms-full.txt, robots.txt, sitemaps, agent cards, the OpenAPI documents and each page's Markdown twin.</p>${files}</section>
 <section aria-labelledby="tf-sites-h"><h2 id="tf-sites-h">${glyph('globe')}Every site</h2>${sites}</section>

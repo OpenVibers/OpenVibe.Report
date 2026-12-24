@@ -154,4 +154,16 @@ function createLiveClient({ config = {}, fetchImpl = globalThis.fetch, log = con
     return { rundown, topics, speed, speedDay, topic, episode, speaker, recap, channelRecaps, channelBySubject, cache, baseUrl, ttlMs: TTL, settled: () => Promise.all([...refreshing.values()]) };
 }
 
-module.exports = { createLiveClient, TTL };
+/**
+ * Whether an episode Live answered is for Everyone (the sharing system's `public` audience, openvibe-sdk/share): Live
+ * names the episode's effective audience, the stricter of its own setting and its recording's. Only such an answer may
+ * leave Report as a public, cacheable, indexed copy. Live also answers an anonymous read of an episode shared with
+ * Anyone with the link; that one, and one naming no audience (an older Live, a missing field), is for the reader who
+ * holds the link: never stored downstream and never indexed. The lists (home, topics, voices) are Everyone-only at Live
+ * already, and an after-show report needs no such check: sharedRecap answers nothing unless Live called it public.
+ */
+function isEveryoneEpisode(answer) {
+    return Boolean(answer && answer.episode && answer.episode.audience === 'public');
+}
+
+module.exports = { createLiveClient, isEveryoneEpisode, TTL };
