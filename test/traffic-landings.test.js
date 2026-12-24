@@ -92,6 +92,7 @@ const quiet = { warn() {}, info() {}, log() {}, error() {} };
             assert.ok(out.text.includes('next=%2Ftraffic%2Fsites%2Fopenvibe.tv%2Farrivals'), 'sign-in comes back here');
             const plain = await t.get('/traffic/sites/openvibe.tv/arrivals', { headers: PLAIN });
             assert.strictEqual(plain.status, 403);
+            assert.ok(plain.text.includes('This page reads the landing pages of OpenVibe&#39;s sites'), plain.text.slice(0, 600));
             for (const r of [out, plain]) {
                 assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
                 assert.ok(!r.text.includes('/watch/*'), 'no landing page leaks to a non-staff answer');

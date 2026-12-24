@@ -450,6 +450,12 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
 /* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
 
+/* Transparency inputs (/staff/transparency, plan new 112): one card per source, its state as a pill. Text wraps. */
+.rp-ti-list { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+.rp-ti-list li { min-width: 0; padding: 10px 14px; border-radius: 12px; background: var(--bg-secondary, #101828); border: 1px solid var(--border, #1f2d47); overflow-wrap: anywhere; }
+.rp-ti-list h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 1rem; }
+.rp-ti-list p { margin: 2px 0; }
+
 /* What people search for (/searches, §AD.13 (1)): the trending list, numbered, its count and "rising" on the right. */
 .rp-trend { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .rp-trend li { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 44px; padding: 6px 14px; border-radius: 12px; background: var(--bg-secondary, #101828); border: 1px solid var(--border, #1f2d47); }

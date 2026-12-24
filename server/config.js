@@ -93,6 +93,10 @@ function load(env = process.env) {
         // REPORT_TRAFFIC_LANDINGS=1: off, nothing is counted and the page is a 404.
         trafficLandings: bool(env.REPORT_TRAFFIC_LANDINGS, false),
 
+        // The monthly transparency report's inputs, checked for staff (/staff/transparency, plan new 112): off until
+        // an operator sets REPORT_TRANSPARENCY_INPUTS=1. Private and never cached; it publishes nothing.
+        transparencyInputs: env.REPORT_TRANSPARENCY_INPUTS === '1',
+
         // Drill mode: the jobs that would change numbers stay off while a drill runs.
         drill: env.REPORT_DRILL === '1' || env.REPORT_DRILL === 'true',
 
