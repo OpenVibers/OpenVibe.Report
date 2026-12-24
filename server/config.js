@@ -84,8 +84,8 @@ function load(env = process.env) {
         // The creator's own views as a CSV download (/views.csv, plan card 56): off until an operator sets
         // REPORT_VIEWS_CSV=1. Their own day-by-day counts only, private and never cached; no item or viewer ids.
         viewsCsv: env.REPORT_VIEWS_CSV === '1',
-        // A share card on /views (plan card 56): the creator's own totals rounded down, no viewer names. Off until an
-        // operator sets REPORT_VIEWS_SHARE_CARD=1.
+        // A share card on /views and on one item's /views/i (plan card 56): the creator's own totals rounded down, no
+        // viewer names. Off until an operator sets REPORT_VIEWS_SHARE_CARD=1.
         viewsShareCard: env.REPORT_VIEWS_SHARE_CARD === '1',
 
         // Landing pages (plan card 108): which page section each arrival opened, by the site that sent it, counted by
