@@ -8,14 +8,15 @@
 --
 -- The same trigger fences what is not in the map but names the person: a report's share registration (shares, by
 -- owner_subject.id) and a member added to someone else's report (share_members, by subject.id), so the share half of
--- a report write that finishes after the deletion cannot outlive it; and the raw ai.call.recorded copy an older
--- release still keeps in report_events (by payload.subject), so a late call ingested by that release leaves no copy.
+-- a report write that finishes after the deletion cannot outlive it; an access request or a transfer naming them; and
+-- the raw ai.call.recorded copy an older release still keeps in report_events (by payload.subject), so a late call
+-- ingested by that release leaves no copy.
 -- An argument "column.key" reads the key inside a jsonb column; several arguments are each checked.
 --
 -- The trigger shares advisory lock 52033221; the deletion holds it exclusively for its whole transaction, so a write
 -- racing a deletion either commits first and is erased with the rest, or waits and is refused.
 --
--- Expand only: one new table, one function and nine triggers. No existing row or column is changed; an older release
+-- Expand only: one new table, one function and eleven triggers. No existing row or column is changed; an older release
 -- writes through the triggers the same way, so its writes are fenced too. Other people's writes go through untouched.
 
 CREATE TABLE IF NOT EXISTS report_erased_subjects (
@@ -74,6 +75,14 @@ CREATE TRIGGER report_refuse_erased BEFORE INSERT OR UPDATE OF owner_subject ON 
 DROP TRIGGER IF EXISTS report_refuse_erased ON share_members;
 CREATE TRIGGER report_refuse_erased BEFORE INSERT OR UPDATE OF subject ON share_members
     FOR EACH ROW EXECUTE FUNCTION report_refuse_erased('subject.id');
+-- An access request an erased person sends with a session or request still open (subject.id), and a transfer to or
+-- from them (from_subject.id, to_subject.id): the deletion erases both, so neither may be written after it.
+DROP TRIGGER IF EXISTS report_refuse_erased ON share_access_requests;
+CREATE TRIGGER report_refuse_erased BEFORE INSERT OR UPDATE OF subject ON share_access_requests
+    FOR EACH ROW EXECUTE FUNCTION report_refuse_erased('subject.id');
+DROP TRIGGER IF EXISTS report_refuse_erased ON share_transfers;
+CREATE TRIGGER report_refuse_erased BEFORE INSERT OR UPDATE OF from_subject, to_subject ON share_transfers
+    FOR EACH ROW EXECUTE FUNCTION report_refuse_erased('from_subject.id', 'to_subject.id');
 DROP TRIGGER IF EXISTS report_refuse_erased ON report_events;
 CREATE TRIGGER report_refuse_erased BEFORE INSERT OR UPDATE OF payload ON report_events
     FOR EACH ROW WHEN (NEW.topic = 'ai.call.recorded') EXECUTE FUNCTION report_refuse_erased('payload.subject');

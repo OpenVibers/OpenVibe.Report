@@ -236,11 +236,28 @@ async function startNetworkStub() {
             assert.strictEqual(await db.value("SELECT owner_subject->>'id' FROM shares WHERE resource_id = $1", [bShare.resource_id]), B, 'a share is not moved onto A');
         });
 
+        await check("an access request A sends after the deletion (a session or request still open) is not kept; C's is", async () => {
+            // The share sheet's "Ask for access" (openvibe-sdk/share requestAccess) on B's Specific-people report.
+            const { createShares } = require('openvibe-sdk/share');
+            const shares = createShares({ db, network: { json: async () => ({}) }, events: { publish: async () => {} }, notify: async () => {} });
+            const bShare = await db.maybe("SELECT kind, resource_id FROM shares WHERE owner_subject->>'id' = $1 LIMIT 1", [B]);
+            await db.exec("UPDATE shares SET audience = 'people' WHERE resource_id = $1", [bShare.resource_id]);
+            const ref = { service: 'report', kind: bShare.kind, id: bShare.resource_id };
+            const C = ids.newId('user');
+            for (const who of [A, A2]) await shares.requestAccess({ subject: { type: 'user', id: who } }, ref).catch(() => null);
+            await shares.requestAccess({ subject: { type: 'user', id: C } }, ref);
+            const asked = await db.many("SELECT subject->>'id' AS who FROM share_access_requests WHERE resource_id = $1", [bShare.resource_id]);
+            assert.deepStrictEqual(asked.map((r) => r.who), [C], "A's late request names no erased subject; C's is kept");
+            // share_log is the sharing system's append-only audit (openvibe-sdk/share); the refused request adds nothing to it.
+            const logged = await db.value("SELECT COUNT(*)::int FROM share_log WHERE action = 'access.requested' AND actor->>'id' = ANY($1::text[])", [ALL_A]);
+            assert.strictEqual(logged, 0, 'the refused request leaves no share log entry either');
+        });
+
         await check('every table of the account map refuses an erased subject, and the deletion holds the erase lock first', async () => {
             const guarded = await db.prepare("SELECT c.relname AS name FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.tgname = 'report_refuse_erased' AND NOT g.tgisinternal").all();
             const names = new Set(guarded.map((r) => r.name));
             for (const entry of TABLES) assert.ok(names.has(entry.table), `${entry.table} has the report_refuse_erased trigger`);
-            for (const table of ['shares', 'share_members', 'report_events']) assert.ok(names.has(table), `${table} has the report_refuse_erased trigger`);
+            for (const table of ['shares', 'share_members', 'share_access_requests', 'share_transfers', 'report_events']) assert.ok(names.has(table), `${table} has the report_refuse_erased trigger`);
             const seen = [];
             const fake = { tx: (fn) => fn({ exec: async (sql, params) => { seen.push([sql, params]); return 0; } }) };
             await lockingDb(fake).tx(async (tx) => { await tx.exec('DELETE FROM report_me_stats WHERE false'); });

@@ -85,6 +85,59 @@ async function exportAiUsage(db, subject, { now, retentionDays }) {
     return files;
 }
 
+/**
+ * Inside the deletion's transaction, after the table map: the tombstones, the raw AI call copies and the share rows.
+ * A share row names its owner and members by canonical subject: the person's own reports' shares go, and so does every
+ * place they are named on someone else's. Children first: members, transfers and requests.
+ */
+async function eraseExtra(t, subjects, counts) {
+    // The tombstones first: every later write naming the account or an alias is refused from here on.
+    await markErased(t, subjects);
+    for (const subject of subjects) {
+        // A share names its person as { type, id }; the id is whatever the writing service sent, so both forms.
+        const forms = subjectForms(subject);
+        const copies = await t.exec(`DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY($1::text[])`, [forms]);
+        if (counts && typeof counts.add === 'function') counts.add(counts.erased, 'report_events', Number(copies) || 0);
+        await t.exec(`DELETE FROM share_members WHERE service='${SERVICE}' AND subject->>'id' = ANY($1::text[])`, [forms]);
+        await t.exec(`DELETE FROM share_transfers WHERE service='${SERVICE}' AND (from_subject->>'id' = ANY($1::text[]) OR to_subject->>'id' = ANY($1::text[]))`, [forms]);
+        await t.exec(`DELETE FROM share_access_requests WHERE service='${SERVICE}' AND subject->>'id' = ANY($1::text[])`, [forms]);
+        const owned = await t.many(`SELECT kind, resource_id FROM shares WHERE service='${SERVICE}' AND owner_subject->>'id' = ANY($1::text[])`, [forms]);
+        for (const row of owned) {
+            for (const table of ['share_members', 'share_transfers', 'share_access_requests']) {
+                await t.exec(`DELETE FROM ${table} WHERE service='${SERVICE}' AND kind=$1 AND resource_id=$2`, [row.kind, row.resource_id]);
+            }
+            await t.exec(`DELETE FROM shares WHERE service='${SERVICE}' AND kind=$1 AND resource_id=$2`, [row.kind, row.resource_id]);
+        }
+    }
+}
+
+/**
+ * Deletions an earlier release applied. Before this release a deletion erased the session reports only: the person's
+ * AI meter records and day totals, the raw AI call copies and the stats snapshot stayed, and no tombstone was written.
+ * That deletion is in account_data_events, so a redelivery answers "unchanged" and would never erase them. Every
+ * deletion there without a tombstone is erased here the way a deletion is now (the table map in both forms, then
+ * eraseExtra), each in its own transaction under the erase lock; the same catches a deletion an older release running
+ * beside this one applies after the deployment. Network already has that deletion's confirmation, so none is sent.
+ * The ledger keeps only the account, not the aliases an earlier release was given; those cannot be recovered here.
+ * Returns how many deletions were erased; a failed query throws, never reads as "none left".
+ */
+async function eraseEarlier(db, { limit = 200 } = {}) {
+    const pending = await db.many(`SELECT DISTINCT a.subject FROM account_data_events a WHERE a.kind = 'deletion'
+        AND NOT EXISTS (SELECT 1 FROM report_erased_subjects s
+            WHERE s.subject_sha256 = encode(sha256(convert_to(regexp_replace(btrim(a.subject), '^user:', ''), 'UTF8')), 'hex'))
+        ORDER BY a.subject LIMIT ${Math.max(1, Number(limit) || 200)}`);
+    const locked = lockingDb(db);
+    let n = 0;
+    for (const { subject } of pending) {
+        await locked.tx(async (t) => {
+            for (const e of TABLES) await t.exec(`DELETE FROM "${e.table}" WHERE "${e.subject}" = ANY($1::text[])`, [e.value(subject)]);
+            await eraseExtra(t, [subject], null);
+        });
+        n += 1;
+    }
+    return n;
+}
+
 function create({ db, log = console, now = () => Date.now(), retentionDays = aiUsage.RAW_RETENTION_DAYS } = {}) {
     return createAccountData({
         db: lockingDb(db),
@@ -92,31 +145,10 @@ function create({ db, log = console, now = () => Date.now(), retentionDays = aiU
         tables: TABLES,
         rowLimit: ROW_LIMIT,
         extraExport: (q, subject) => exportAiUsage(q, subject, { now, retentionDays }),
-        // A share row names its owner and members by canonical subject: the person's own reports' shares go, and so
-        // does every place they are named on someone else's. Children first: members, transfers and requests.
-        extraErase: async (t, subjects, counts) => {
-            // The tombstones first: every later write naming the account or an alias is refused from here on.
-            await markErased(t, subjects);
-            for (const subject of subjects) {
-                // A share names its person as { type, id }; the id is whatever the writing service sent, so both forms.
-                const forms = subjectForms(subject);
-                const copies = await t.exec(`DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY($1::text[])`, [forms]);
-                if (counts && typeof counts.add === 'function') counts.add(counts.erased, 'report_events', Number(copies) || 0);
-                await t.exec(`DELETE FROM share_members WHERE service='${SERVICE}' AND subject->>'id' = ANY($1::text[])`, [forms]);
-                await t.exec(`DELETE FROM share_transfers WHERE service='${SERVICE}' AND (from_subject->>'id' = ANY($1::text[]) OR to_subject->>'id' = ANY($1::text[]))`, [forms]);
-                await t.exec(`DELETE FROM share_access_requests WHERE service='${SERVICE}' AND subject->>'id' = ANY($1::text[])`, [forms]);
-                const owned = await t.many(`SELECT kind, resource_id FROM shares WHERE service='${SERVICE}' AND owner_subject->>'id' = ANY($1::text[])`, [forms]);
-                for (const row of owned) {
-                    for (const table of ['share_members', 'share_transfers', 'share_access_requests']) {
-                        await t.exec(`DELETE FROM ${table} WHERE service='${SERVICE}' AND kind=$1 AND resource_id=$2`, [row.kind, row.resource_id]);
-                    }
-                    await t.exec(`DELETE FROM shares WHERE service='${SERVICE}' AND kind=$1 AND resource_id=$2`, [row.kind, row.resource_id]);
-                }
-            }
-        },
+        extraErase: eraseExtra,
         note: NOTE,
         log,
     });
 }
 
-module.exports = { create, TABLES, EXEMPT, TOPICS, SERVICE, NOTE, NOT_EXPORTED, exportedList, lockingDb, AI_USAGE_FILE };
+module.exports = { create, eraseEarlier, TABLES, EXEMPT, TOPICS, SERVICE, NOTE, NOT_EXPORTED, exportedList, lockingDb, AI_USAGE_FILE };
