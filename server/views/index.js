@@ -1063,6 +1063,15 @@ function youAiSource(source, read) {
 const jobUsd = (v) => { const x = n(v) || 0; return x >= 0.01 ? `$${x.toFixed(2)}` : x >= 0.0001 ? `$${x.toFixed(4)}` : 'under $0.0001'; };
 const jobDay = (d) => { const t = Date.parse(`${String(d).slice(0, 10)}T00:00:00Z`); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : String(d || ''); };
 
+/** The JSON read of the same rows: the window the table read (the API's default five, like the page). */
+function largestJsonHref(largest) {
+    const q = new URLSearchParams();
+    if (largest.from) q.set('from', String(largest.from).slice(0, 10));
+    if (largest.to) q.set('to', String(largest.to).slice(0, 10));
+    const query = q.toString();
+    return `/api/v1/me/ai/largest${query ? `?${query}` : ''}`;
+}
+
 function youLargest(largest) {
     // As with Your AI accounts: not wired is null and shows nothing; a failed read is { failed: true } and says so.
     if (!largest) return '';
@@ -1090,7 +1099,8 @@ function youLargest(largest) {
             { key: 'tokens', label: 'Tokens', num: true, html: true },
         ],
         rows,
-    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. List cost is what the call was worth at its provider's list prices; Charged is what the meter recorded as charged for it, fees included; $0 means it recorded no charge. "${none}" means the call did not say.</p>`;
+    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. List cost is what the call was worth at its provider's list prices; Charged is what the meter recorded as charged for it, fees included; $0 means it recorded no charge. "${none}" means the call did not say.</p>
+<p class="rp-meta"><a class="rp-more" href="${esc(largestJsonHref(largest))}">As JSON</a></p>`;
 }
 
 function youAi(ai, days, chartNow, models = null, read = null, largest = null) {

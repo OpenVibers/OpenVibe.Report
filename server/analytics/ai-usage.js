@@ -607,6 +607,8 @@ async function personLargest(store, { subject, from = null, to = null, limit = 5
     if (!subject) throw new TypeError('personLargest needs a subject');
     const range = personRange({ from, to, now });
     const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    // A window that ends before the kept days asks for calls that were pruned: not an empty list, a 422.
+    if (range.to < floor) throw new RangeError(`single calls are kept ${RAW_RETENTION_DAYS} days: to must be on or after ${floor}`);
     const fromDay = range.from > floor ? range.from : floor;
     const n = Math.max(1, Math.min(LARGEST_MAX, int(limit) || 5));
     const sql = 'SELECT day::text AS day, attribution, model, provider, list_cost_usd, charged_usd, tokens_input, tokens_output, tokens_cache_read'
