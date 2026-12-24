@@ -111,6 +111,26 @@ const largestPart = (html) => {
             assert.ok(!/did not load/.test(back.text), 'a read that works shows no failure');
         });
 
+        await check('zero-summary-largest-present: a zero summary with a largest row keeps the row and never says "No AI calls"', async () => {
+            const real = { forPerson: t.ctx.aiUsage.forPerson };
+            try {
+                // The summary was read before a new call was recorded; the largest read came after it.
+                t.ctx.aiUsage.forPerson = async () => ({ totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [] });
+                const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
+                assert.strictEqual(r.status, 200, r.text);
+                assert.ok(!/No AI calls in the last/.test(r.text), 'no contradictory empty statement');
+                const part = largestPart(r.text);
+                assert.ok(part.includes('>gpt-5<') && part.includes('$0.42'), 'the returned row is kept');
+                assert.ok(part.includes('/api/v1/me/ai/largest'), 'and its JSON link');
+            } finally { Object.assign(t.ctx.aiUsage, real); }
+            const empty = { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [] };
+            const user = { username: 'alice', display_name: 'Alice' };
+            const quiet = views.you({ user, days: 7, ai: empty, largest: { from: '2026-10-25', to: '2026-10-31', calls: [] } });
+            assert.ok(/No AI calls in the last 7 days/.test(quiet), 'zero and no rows is still "No AI calls"');
+            const failedBig = views.you({ user, days: 7, ai: empty, largest: { failed: true } });
+            assert.ok(/No AI calls in the last 7 days/.test(failedBig) && !failedBig.includes('rp-you-big'), 'a failed largest read changes nothing here');
+        });
+
         await check('a read that failed says so; no recorded cost says so', async () => {
             const ai = { totals: { calls: 2 }, rows: [], by_paid_by: {}, insights: [] };
             const failed = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai, largest: { failed: true } });
