@@ -3,11 +3,12 @@
 // "Not reported", never a dash that looks like a zero. A real 0 stays 0. An answer with no counts at all is not
 // "nothing counted", and Media down shows no read time. A 0 beside a count Media did not send shows both; totals
 // Media left out keep the rows it did measure; the read time is when the counts came back, not a slower read beside them.
+// The creator's public /u section says the same, for the counts the creator chose to share and no others.
 //   node test/views-not-reported.test.js
 const assert = require('assert');
 const crypto = require('crypto');
 const { createSsoClient } = require('openvibe-sdk/sso');
-const { boot, check, done } = require('./helpers/boot');
+const { boot, check, done, stubFetch } = require('./helpers/boot');
 const { publicViewsSection } = require('../server/views/creator-views');
 
 const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -21,6 +22,9 @@ function token(claims) {
 }
 const CREATOR = 'usr_01JTESTCREATOR00000000000000';
 const creator = token({ sub: '7', subject_id: CREATOR, username: 'maker', display_name: 'Maker' });
+// /u needs a subject shaped like a real one (a ULID), resolved through Network.
+const PUBLIC_MAKER = 'usr_01J0000000000000000000000C';
+const publicMaker = token({ sub: '8', subject_id: PUBLIC_MAKER, username: 'maker', display_name: 'Maker' });
 const as = (tok) => ({ headers: { cookie: `ov_token=${tok}` } });
 
 // Media sent no watched count, and a real 0 for impressions.
@@ -61,6 +65,17 @@ function noTotalsViews() {
         },
         async retention() { return null; },
         top: async () => null, creator: async () => null, site: async () => null, counts: async () => ({}),
+    };
+}
+
+const form = (tok, body) => ({ method: 'POST', body, headers: { cookie: `ov_token=${tok}`, 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin', origin: 'https://openvibe.report' } });
+// Network resolves the public handle to the creator's verified subject; anything else is the usual stub.
+function namesFetch() {
+    const fallback = stubFetch();
+    return async (url, options) => {
+        const m = /^\/api\/v1\/users\/names\/([^/]+)$/.exec(new URL(String(url)).pathname);
+        if (m) return decodeURIComponent(m[1]).toLowerCase() === 'maker' ? Response.json({ subject_id: PUBLIC_MAKER, current: 'maker', display_name: 'Maker' }) : new Response(null, { status: 404 });
+        return fallback(url, options);
     };
 }
 
@@ -225,10 +240,35 @@ const UPDATED = 'Updated <time datetime="2026-12-17T12:00:00.000Z" data-ov-time=
             assert.ok(!r.text.includes('rp-vw-fresh'));
         });
 
-        await check('the shared /u section still leaves a missing count out', () => {
-            const html = publicViewsSection({ from: '2026-12-11', to: '2026-12-17', totals: PARTIAL }, { username: 'maker', chartNow: now() });
-            assert.strictEqual(stepValue(html, 'Watched'), null);
-            assert.strictEqual(stepValue(html, 'Seen in feeds'), '0');
+        await check('views-not-reported::public-u: a shared count Media did not send reads Not reported; an unshared one stays out', () => {
+            const html = publicViewsSection({ from: '2026-12-11', to: '2026-12-17', read_at: now(), totals: PARTIAL }, { username: 'maker', chartNow: now() });
+            assert.ok(html.includes(UPDATED), 'the same read time as the creator\'s own pages');
+            assert.ok(html.includes(`${NR} means no number came back; 0 means none were counted.`));
+            assert.ok(!html.includes('They cover'), 'the window is already in the line above');
+            assert.strictEqual(stepValue(html, 'Watched'), NR, 'a shared count Media did not send is named, not dropped');
+            assert.strictEqual(tileValue(html, 'Watched'), NR);
+            assert.strictEqual(stepValue(html, 'Seen in feeds'), '0', 'a real 0 stays 0');
+            for (const label of ['Previews', 'Opens', 'Plays']) assert.strictEqual(stepValue(html, label), null, `${label} was never shared, so it is not shown`);
+            const { previews, opens, plays, ...shared } = PARTIAL;
+            assert.ok(previews && opens && plays);
+            const without = publicViewsSection({ from: '2026-12-11', to: '2026-12-17', read_at: now(), totals: shared }, { username: 'maker', chartNow: now() });
+            for (const label of ['Previews', 'Opens', 'Plays']) assert.strictEqual(stepValue(without, label), null, `${label} missing is not "Not reported" either`);
+            const down = publicViewsSection(null, { username: 'maker', chartNow: now() });
+            assert.ok(!down.includes('rp-vw-fresh') && !down.includes('Updated <time'), 'Media down: no read time');
+        });
+
+        await check('views-not-reported::public-u-page: /u/<name> says when the shared numbers were read', async () => {
+            const app = await boot({ db: true, sso, viewsData: fakeViews(), fetchImpl: namesFetch(), now });
+            apps.push(app);
+            const on = await app.get('/views/show-real', form(publicMaker, 'days=30&show_real=false&show_real=true'));
+            assert.strictEqual(on.status, 303, 'the creator turned the sharing on');
+            const r = await app.get('/u/maker');
+            assert.strictEqual(r.status, 200);
+            assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
+            assert.ok(r.text.includes('id="rp-u-views"'));
+            assert.ok(r.text.includes(UPDATED), 'the read time is when Media answered');
+            assert.strictEqual(stepValue(r.text, 'Watched'), NR);
+            assert.strictEqual(stepValue(r.text, 'Previews'), null, 'still only the shared counts');
         });
     } finally {
         for (const app of apps) await app.close();
