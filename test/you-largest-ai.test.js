@@ -51,7 +51,7 @@ const largestPart = (html) => {
     try {
         await addCall({ at: '2026-10-30T09:00:00.000Z', attribution: 'site:codes', model: 'gpt-5', provider: 'openai', input: 40000, output: 12000, list_cost_usd: 0.42 });
         await addCall({ at: '2026-10-29T09:00:00.000Z', list_cost_usd: 0.0021 });
-        await addCall({ at: '2026-10-28T09:00:00.000Z', attribution: '', model: null, provider: null, list_cost_usd: 0.05 });
+        await addCall({ at: '2026-10-28T09:00:00.000Z', attribution: '', model: null, provider: null, paid_by: 'openvibe_key', list_cost_usd: 0.05, charged_usd: 0.06, fee_usd: 0.01 });
         await addCall({ at: '2026-10-27T09:00:00.000Z', model: 'free-model', list_cost_usd: 0 });
         await addCall({ at: '2026-10-10T09:00:00.000Z', model: 'old-in-30-days', list_cost_usd: 0.9 });
         await addCall({ subject: B, at: '2026-10-31T11:00:00.000Z', model: 'gemini-bob', attribution: 'site:bobsite', list_cost_usd: 9 });
@@ -89,46 +89,71 @@ const largestPart = (html) => {
             assert.ok(!r.text.includes('gemini-bob') && !r.text.includes('bobsite'), 'a subject in the address changes nothing');
         });
 
-        await check('when the AI reads fail on /you the page says they did not load, never "No AI calls"', async () => {
-            const real = { forPerson: t.ctx.aiUsage.forPerson, largestForPerson: t.ctx.aiUsage.largestForPerson };
-            const asAlice = { headers: { cookie: `ov_token=${alice}` } };
-            try {
-                // The database went away: both reads of the same ledger fail together.
-                t.ctx.aiUsage.forPerson = async () => { throw new Error('database went away'); };
-                t.ctx.aiUsage.largestForPerson = async () => { throw new Error('database went away'); };
-                const both = await t.get('/you?days=7', asAlice);
-                assert.strictEqual(both.status, 200, both.text);
-                assert.ok(!/No AI calls in the last/.test(both.text), 'a failed read is not "no calls"');
-                assert.match(both.text, /Your AI did not load/);
-                assert.ok(largestPart(both.text).includes('did not load. Nothing is shown as a zero'), 'the largest jobs say they did not load');
-                // Only the meter's totals failed: the largest jobs that did load are still shown.
-                t.ctx.aiUsage.largestForPerson = real.largestForPerson;
-                const one = await t.get('/you?days=7', asAlice);
-                assert.ok(!/No AI calls in the last/.test(one.text));
-                assert.ok(largestPart(one.text).includes('>gpt-5<'), 'the rows that loaded');
-            } finally { Object.assign(t.ctx.aiUsage, real); }
-            const back = await t.get('/you?days=7', asAlice);
-            assert.ok(!/did not load/.test(back.text), 'a read that works shows no failure');
+        await check('list cost and the actual charge are two labelled columns, as the meter recorded each', async () => {
+            const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
+            const part = largestPart(r.text);
+            assert.ok(part.includes('>List cost</th>') && part.includes('>Charged</th>'), 'both columns are named');
+            assert.ok(!part.includes('>Cost</th>'), 'no bare "Cost" that could be either');
+            assert.ok(part.includes('data-label="List cost">$0.05<') && part.includes('data-label="Charged">$0.06<'), 'the OpenVibe-key call: worth $0.05, charged $0.06');
+            assert.ok(part.includes('data-label="List cost">$0.42<') && /data-label="Charged">\$0</.test(part), 'an own-key call: worth $0.42, charged $0');
+            assert.ok(part.includes('List cost is what the call was worth') && part.includes('Charged is what the meter recorded as charged'), 'the words say which is which');
         });
 
-        await check('zero-summary-largest-present: a zero summary with a largest row keeps the row and never says "No AI calls"', async () => {
-            const real = { forPerson: t.ctx.aiUsage.forPerson };
+        await check('summary-unavailable-largest-present: a failed summary says so and keeps the largest jobs', async () => {
+            const real = t.ctx.aiUsage.forPerson;
+            t.ctx.aiUsage.forPerson = async () => { throw new Error('database gone'); };
             try {
-                // The summary was read before a new call was recorded; the largest read came after it.
-                t.ctx.aiUsage.forPerson = async () => ({ totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [] });
                 const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
                 assert.strictEqual(r.status, 200, r.text);
-                assert.ok(!/No AI calls in the last/.test(r.text), 'no contradictory empty statement');
+                assert.ok(!r.text.includes('No AI calls'), 'a failed read is not "none"');
+                assert.ok(r.text.includes('Your AI summary did not load. Nothing is shown as a zero'), 'it says the summary did not load');
                 const part = largestPart(r.text);
-                assert.ok(part.includes('>gpt-5<') && part.includes('$0.42'), 'the returned row is kept');
-                assert.ok(part.includes('/api/v1/me/ai/largest'), 'and its JSON link');
-            } finally { Object.assign(t.ctx.aiUsage, real); }
-            const empty = { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [] };
+                assert.ok(part.includes('$0.42') && part.includes('>gpt-5<'), 'the largest jobs it did read are still shown');
+            } finally {
+                t.ctx.aiUsage.forPerson = real;
+            }
+            // The same in the view: summary failed, largest jobs answered.
+            const html = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { failed: true }, largest: { from: '2026-10-25', to: '2026-10-31', calls: [{ day: '2026-10-30', model: 'gpt-5', site: 'codes', cost_usd: 0.42, charged_usd: 0 }] } });
+            assert.ok(!html.includes('No AI calls') && largestPart(html).includes('>gpt-5<'));
+            // Both failed: each says so; neither is a zero.
+            const both = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { failed: true }, largest: { failed: true } });
+            assert.ok(both.includes('Your AI summary did not load') && largestPart(both).includes('Your largest jobs did not load'));
+        });
+
+        await check('a summary with no calls still shows jobs the raw records answered', async () => {
+            const html = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { totals: { calls: 0 }, rows: [] }, largest: { from: '2026-10-25', to: '2026-10-31', calls: [{ day: '2026-10-30', model: 'gpt-5', site: 'codes', cost_usd: 0.42, charged_usd: 0 }] } });
+            assert.ok(largestPart(html).includes('>gpt-5<'), 'the returned row is not dropped');
+            const quiet = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai: { totals: { calls: 0 }, rows: [] }, largest: { from: '2026-10-25', to: '2026-10-31', calls: [] } });
+            assert.ok(quiet.includes('No AI calls in the last 7 days') && largestPart(quiet) === '', 'nothing at all says nothing twice');
+        });
+
+        await check('zero-summary-valid-largest: a zero summary with a largest row never says "No AI calls" above it', async () => {
             const user = { username: 'alice', display_name: 'Alice' };
+            const empty = { totals: { calls: 0 }, rows: [], by_paid_by: {}, insights: [] };
+            const row = { day: '2026-10-30', model: 'gpt-5', site: 'codes', cost_usd: 0.42, charged_usd: 0 };
+            const html = views.you({ user, days: 7, ai: empty, largest: { from: '2026-10-25', to: '2026-10-31', calls: [row] } });
+            assert.ok(!html.includes('No AI calls'), 'no empty statement above a call');
+            assert.ok(html.includes('The summary of the last 7 days has not counted these calls yet'), 'it says the summary is out of step');
+            assert.ok(largestPart(html).includes('>gpt-5<') && largestPart(html).includes('$0.42'), 'the row is kept');
+            const noTotals = views.you({ user, days: 7, ai: null, largest: { from: '2026-10-25', to: '2026-10-31', calls: [row] } });
+            assert.ok(!noTotals.includes('No AI calls') && largestPart(noTotals).includes('>gpt-5<'), 'no totals at all is the same');
+            // Through the page: the summary read answered zero, the largest read after it found the calls.
+            const real = t.ctx.aiUsage.forPerson;
+            t.ctx.aiUsage.forPerson = async () => empty;
+            try {
+                const r = await t.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
+                assert.strictEqual(r.status, 200, r.text);
+                assert.ok(!r.text.includes('No AI calls'), 'no contradictory empty statement');
+                assert.ok(largestPart(r.text).includes('>gpt-5<'), 'the returned row is kept');
+                assert.ok(largestPart(r.text).includes('/api/v1/me/ai/largest?from=2026-10-25&amp;to=2026-10-31'), 'and its JSON link');
+            } finally {
+                t.ctx.aiUsage.forPerson = real;
+            }
+            // Zero and no rows stays "No AI calls"; a failed largest read beside it says that read failed.
             const quiet = views.you({ user, days: 7, ai: empty, largest: { from: '2026-10-25', to: '2026-10-31', calls: [] } });
-            assert.ok(/No AI calls in the last 7 days/.test(quiet), 'zero and no rows is still "No AI calls"');
+            assert.ok(quiet.includes('No AI calls in the last 7 days') && !quiet.includes('has not counted'));
             const failedBig = views.you({ user, days: 7, ai: empty, largest: { failed: true } });
-            assert.ok(/No AI calls in the last 7 days/.test(failedBig) && !failedBig.includes('rp-you-big'), 'a failed largest read changes nothing here');
+            assert.ok(failedBig.includes('No AI calls in the last 7 days') && largestPart(failedBig).includes('did not load'));
         });
 
         await check('a read that failed says so; no recorded cost says so', async () => {
@@ -140,6 +165,9 @@ const largestPart = (html) => {
             assert.ok(largestPart(none).includes('No call from Oct 25 to Oct 31 (UTC) has a cost recorded yet.'));
             const unwired = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai });
             assert.strictEqual(largestPart(unwired), '', 'not read, not shown');
+            // Main's /you rule (Your AI accounts): a part that is not wired is null and shows nothing.
+            const unread = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai, largest: null });
+            assert.strictEqual(largestPart(unread), '', 'null is not wired, not a failed read');
         });
     } finally {
         await t.close();
