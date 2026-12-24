@@ -614,7 +614,8 @@ function createPageRoutes(ctx) {
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
-            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : null,
+            // A failed read is marked, never read as "no calls".
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => ({ failed: true })) : null,
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
             // Your largest AI jobs (plan 107): the costliest calls of the same window, from the raw records.
             subject && ctx.aiUsage && typeof ctx.aiUsage.largestForPerson === 'function'

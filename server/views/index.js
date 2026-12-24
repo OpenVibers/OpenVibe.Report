@@ -1038,6 +1038,11 @@ function youLargest(largest) {
 }
 
 function youAi(ai, days, chartNow, largest) {
+    if (ai && ai.failed) {
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">Your AI did not load. Nothing is shown as a zero; try again in a moment.</p>
+${youLargest(largest)}
+</section>`;
+    }
     const T = ai && ai.totals;
     if (!T || !n(T.calls)) {
         return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;

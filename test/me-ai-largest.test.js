@@ -109,6 +109,20 @@ const jsonHref = (part) => {
             }
         });
 
+        await check('a window that ends before the kept single calls is a 422, never an empty list of a window that cannot be', async () => {
+            // The single calls are kept 90 days (from 2026-08-02 here); calls older than that were pruned, not absent.
+            for (const q of ['from=2026-01-01&to=2026-03-01', 'to=2026-08-01']) {
+                const r = await t.get('/api/v1/me/ai/largest?' + q, asAlice);
+                assert.strictEqual(r.status, 422, q + ' ' + r.text);
+                assert.strictEqual(r.json().code, 'ai.invalid', q);
+                assert.match(r.json().detail, /2026-08-02/, 'the answer says where the kept calls start');
+                assert.ok(!('calls' in r.json()), 'no list');
+            }
+            const edge = await t.get('/api/v1/me/ai/largest?from=2026-01-01&to=2026-08-02', asAlice);
+            assert.strictEqual(edge.status, 200, edge.text);
+            assert.deepStrictEqual([edge.json().from, edge.json().to], ['2026-08-02', '2026-08-02'], 'a window that reaches the kept days starts where they start');
+        });
+
         await check('a read that failed is a 500, never an empty list', async () => {
             const real = t.ctx.aiUsage.largestForPerson;
             t.ctx.aiUsage.largestForPerson = async () => { throw new Error('database went away'); };

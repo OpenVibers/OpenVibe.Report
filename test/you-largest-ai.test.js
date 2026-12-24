@@ -89,6 +89,28 @@ const largestPart = (html) => {
             assert.ok(!r.text.includes('gemini-bob') && !r.text.includes('bobsite'), 'a subject in the address changes nothing');
         });
 
+        await check('when the AI reads fail on /you the page says they did not load, never "No AI calls"', async () => {
+            const real = { forPerson: t.ctx.aiUsage.forPerson, largestForPerson: t.ctx.aiUsage.largestForPerson };
+            const asAlice = { headers: { cookie: `ov_token=${alice}` } };
+            try {
+                // The database went away: both reads of the same ledger fail together.
+                t.ctx.aiUsage.forPerson = async () => { throw new Error('database went away'); };
+                t.ctx.aiUsage.largestForPerson = async () => { throw new Error('database went away'); };
+                const both = await t.get('/you?days=7', asAlice);
+                assert.strictEqual(both.status, 200, both.text);
+                assert.ok(!/No AI calls in the last/.test(both.text), 'a failed read is not "no calls"');
+                assert.match(both.text, /Your AI did not load/);
+                assert.ok(largestPart(both.text).includes('did not load. Nothing is shown as a zero'), 'the largest jobs say they did not load');
+                // Only the meter's totals failed: the largest jobs that did load are still shown.
+                t.ctx.aiUsage.largestForPerson = real.largestForPerson;
+                const one = await t.get('/you?days=7', asAlice);
+                assert.ok(!/No AI calls in the last/.test(one.text));
+                assert.ok(largestPart(one.text).includes('>gpt-5<'), 'the rows that loaded');
+            } finally { Object.assign(t.ctx.aiUsage, real); }
+            const back = await t.get('/you?days=7', asAlice);
+            assert.ok(!/did not load/.test(back.text), 'a read that works shows no failure');
+        });
+
         await check('a read that failed says so; no recorded cost says so', async () => {
             const ai = { totals: { calls: 2 }, rows: [], by_paid_by: {}, insights: [] };
             const failed = views.you({ user: { username: 'alice', display_name: 'Alice' }, days: 7, ai, largest: { failed: true } });
