@@ -103,6 +103,7 @@ All server-rendered in `server/views/index.js`; every dynamic value goes through
 | `/ai/method` | how a score is made, how runs are judged, verified vs submitted, and what the counts mean |
 | `/ai/feed.xml` | new public runs as RSS; the same rows are `GET /api/v1/ai/results` |
 | `/ai/exchange` | **staff only**, with `REPORT_AI_EXCHANGE=1`: Billing's settlements by day, model and access, a daily chart and the exact amounts. Needs a signed-in person whose staff role holds `staff.site.view` |
+| `/staff/transparency?month=YYYY-MM` | **staff only**, with `REPORT_TRANSPARENCY_INPUTS=1`: each input of the monthly transparency report for one finished month (Network's user-report count, the AI meter's days, and the sources not connected yet), as counted, known zero, hidden, part of the month, not measured, no answer or not connected. Publishes nothing; owner approval is never given here |
 
 A bad path parameter (slug, stream id, username) or a source that answered nothing renders `views.notFound()` with
 status 404. Pages are `Cache-Control: public, max-age=120`.
@@ -215,6 +216,7 @@ Every value comes from the environment (production: `/etc/openvibe/report.env`).
 | `REPORT_BILLING_TOKEN` | unset | an explicit Billing bearer token for an operator run |
 | `REPORT_EVENTS_SECRET` | unset | the HMAC secret for `POST /internal/events` (32+ chars, comma list for rotation) |
 | `REPORT_AI_EXCHANGE` | `0` | `1` consumes Billing's `billing.credit.settled` events into the AI Exchange aggregates and opens `/ai/exchange` and `GET /api/v1/ai/exchange`; off consumes nothing |
+| `REPORT_TRANSPARENCY_INPUTS` | `0` | `1` opens the staff-only `/staff/transparency` check of the monthly transparency report's inputs; it reads Network and the AI meter and writes nothing |
 | `REPORT_JOBS` | `1` | `0` turns the ingest and shadow jobs off |
 | `REPORT_JOBS_ON_BOOT` | `1` | run both jobs once shortly after boot |
 | `REPORT_INGEST_INTERVAL_MS` | `300000` | how often the ingest job runs |
@@ -276,10 +278,10 @@ project, money) is never stored. `/internal/` is loopback-only, and `POST /inter
 HMAC. See [SECURITY.md](SECURITY.md).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.490.0
-- openvibe-sdk: v0.239.0
-- openvibe-shared: v4.495.0
-- openvibe-publishing: v1.12.3
+- openvibe-contracts: v0.494.0
+- openvibe-sdk: v0.243.0
+- openvibe-shared: v4.507.0
+- openvibe-publishing: v1.16.0
 <!-- versions:end -->
 
 ### AI market data and provenance
