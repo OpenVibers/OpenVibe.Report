@@ -145,6 +145,7 @@ const largestPart = (html) => {
                 assert.strictEqual(r.status, 200, r.text);
                 assert.ok(!r.text.includes('No AI calls'), 'no contradictory empty statement');
                 assert.ok(largestPart(r.text).includes('>gpt-5<'), 'the returned row is kept');
+                assert.ok(largestPart(r.text).includes('/api/v1/me/ai/largest?from=2026-10-25&amp;to=2026-10-31'), 'and its JSON link');
             } finally {
                 t.ctx.aiUsage.forPerson = real;
             }
