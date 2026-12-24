@@ -151,6 +151,20 @@ function body(over = {}) {
             assert.strictEqual(def.audience, 'private', 'turning it on leaves the default audience at Only me');
         });
 
+        await check('merged with main: /you shows the switch and main\'s largest AI jobs side by side', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            await t.ctx.store.tx((tx) => ledger.recordUsage(tx, {
+                system: 'ai', run_id: 'run_revisions_largest', subject: OWNER, attribution: 'site:codes', surface: 'ai.generate',
+                provider: 'openai', model: 'gpt-5-largest', paid_by: 'own_key', input: 4000, output: 1200, list_cost_usd: 0.42,
+                price_source: 'models', at: '2026-11-06T18:30:00.000Z',
+            }));
+            const you = (await t.get('/you', { headers: cookie(asOwner) })).text;
+            assert.ok(you.includes('Updates from the tool: <b>On</b>'), 'the refresh switch is still there');
+            const at = you.indexOf('id="rp-you-big"');
+            assert.ok(at > 0, 'the largest AI jobs part is there');
+            assert.ok(you.slice(at, you.indexOf('</section>', at)).includes('>gpt-5-largest<'), 'with the owner\'s own call');
+        });
+
         await check('opted in: a newer version updates the report and leaves one dated revision', async () => {
             const r = await write({
                 ended_at: LATER, outcome: 'failed', summary: 'The newer words.', proof: { tests: { passed: 12, failed: 2 }, screenshots: [], review: null },
