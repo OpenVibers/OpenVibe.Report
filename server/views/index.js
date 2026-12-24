@@ -892,7 +892,7 @@ function chapterHref(vodId, sec, watchId = null) {
     return videoHref(vodId, sec, watchId);
 }
 
-function episode({ episode: d, citations = [] } = {}) {
+function episode({ episode: d, citations = [], everyone = true } = {}) {
     const e = d.episode || {}, s = d.stream || {};
     const segs = (d.segments || []).slice(0, 60);
     // S7: the chapters are the recording's moments, linked into OpenVibe.Video; a chapter with no recording stays text.
@@ -905,11 +905,11 @@ function episode({ episode: d, citations = [] } = {}) {
         return `<li>${href ? `<a href="${esc(href)}">${stamp} ${esc(c.title)}</a>` : `${stamp} ${esc(c.title)}`}</li>`;
     }).join('')}</ol></section>` : '';
     const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="/rundown">The Rundown</a> · episode</p><h1>${esc(e.title || s.title || 'Episode')}</h1>${e.logline ? `<p class="rp-lede">${esc(e.logline)}</p>` : ''}
-<p class="rp-meta">${AI}${who(s.user) ? ` · <a href="/rundown/s/${encodeURIComponent(s.user.username)}"${nameAttr(s.user)}>${esc(who(s.user))}</a>` : ''}${s.started_at ? ` · ${whenTag(s.started_at)}` : ''}${s.id ? ` · <a href="/after-show/${encodeURIComponent(s.id)}">After-show report</a>` : ''}</p></header>
+<p class="rp-meta">${AI}${who(s.user) ? ` · <a href="/rundown/s/${encodeURIComponent(s.user.username)}"${nameAttr(s.user)}>${esc(who(s.user))}</a>` : ''}${s.started_at ? ` · ${whenTag(s.started_at)}` : ''}${s.id ? ` · <a href="/after-show/${encodeURIComponent(s.id)}">After-show report</a>` : ''}</p>${everyone ? '' : '<p class="rp-fine">Shared by link: only people with the link can open it.</p>'}</header>
 ${chaptersHTML}
 ${segs.length ? `<section aria-labelledby="rp-sg-h"><h2 id="rp-sg-h">What happened</h2><ol class="rp-takes rp-timeline">${segs.map(takeRow).join('')}</ol></section>` : ''}
 ${(d.more || []).length ? `<section aria-labelledby="rp-mo-h"><h2 id="rp-mo-h">More from ${who(s.user) ? `<span${nameAttr(s.user)}>${esc(who(s.user))}</span>` : 'this streamer'}</h2><ul class="rp-chips">${d.more.slice(0, 8).map((m) => `<li><a href="/rundown/e/${encodeURIComponent(m.stream_id)}">${esc(m.title)}</a></li>`).join('')}</ul></section>` : ''}`;
-    return layout({ title: `${e.title || s.title}: The Rundown`, description: e.logline || '', body, active: '/rundown', path: `/rundown/e/${encodeURIComponent(s.id || e.stream_id || '')}`, canonical: `${LIVE}/rundown/e/${encodeURIComponent(s.id || e.stream_id || '')}` });
+    return layout({ title: `${e.title || s.title}: The Rundown`, description: e.logline || '', body, active: '/rundown', robots: everyone ? 'index, follow' : 'noindex, nofollow', path: `/rundown/e/${encodeURIComponent(s.id || e.stream_id || '')}`, canonical: `${LIVE}/rundown/e/${encodeURIComponent(s.id || e.stream_id || '')}` });
 }
 
 function speaker({ speaker: d, username } = {}) {
@@ -995,10 +995,69 @@ const PAID_BY = { own_key: 'Your own keys', openvibe_key: 'The OpenVibe key', pl
 const aiUsd = (v) => { const x = n(v); if (x == null) return '\u2014'; if (x === 0) return '$0'; return x < 0.01 ? 'under $0.01' : `$${x.toFixed(x < 10 ? 2 : 0)}`; };
 const bigNum = (v) => { const x = n(v) || 0; return x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e4 ? `${Math.round(x / 1e3)}k` : exact(x); };
 
-function youAi(ai, days, chartNow) {
+// Your largest AI jobs (plan 107): one row per call, as the meter recorded it. A model or site the call did not name
+// says so; nothing is filled in. Small costs keep four places so they do not all read the same.
+const jobUsd = (v) => { const x = n(v) || 0; return x >= 0.01 ? `$${x.toFixed(2)}` : x >= 0.0001 ? `$${x.toFixed(4)}` : 'under $0.0001'; };
+const jobDay = (d) => { const t = Date.parse(`${String(d).slice(0, 10)}T00:00:00Z`); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : String(d || ''); };
+
+/** The JSON read of the same rows: the window the table read (the API's default five, like the page). */
+function largestJsonHref(largest) {
+    const q = new URLSearchParams();
+    if (largest.from) q.set('from', String(largest.from).slice(0, 10));
+    if (largest.to) q.set('to', String(largest.to).slice(0, 10));
+    const query = q.toString();
+    return `/api/v1/me/ai/largest${query ? `?${query}` : ''}`;
+}
+
+function youLargest(largest) {
+    // As with Your AI accounts: not wired is null and shows nothing; a failed read is { failed: true } and says so.
+    if (!largest) return '';
+    const head = '<h3 class="rp-you-sub" id="rp-you-big">Your largest AI jobs</h3>';
+    if (largest.failed || !Array.isArray(largest.calls)) return `${head}<p class="rp-fine">Your largest jobs did not load. Nothing is shown as a zero; try again in a minute.</p>`;
+    const where = largest.from && largest.to ? ` from ${esc(jobDay(largest.from))} to ${esc(jobDay(largest.to))} (UTC)` : '';
+    if (!largest.calls.length) return `${head}<p class="rp-fine">No call${where} has a cost recorded yet.</p>`;
+    const none = 'Not named';
+    const rows = largest.calls.map((c) => ({
+        cost: esc(jobUsd(c.cost_usd)),
+        charged: esc(n(c.charged_usd) ? jobUsd(c.charged_usd) : '$0'),
+        model: c.model || none,
+        site: c.site || none,
+        day: jobDay(c.day),
+        tokens: esc(bigNum((n(c.input_tokens) || 0) + (n(c.output_tokens) || 0))),
+    }));
+    return `${head}${kit.table({
+        label: 'Your largest AI jobs',
+        columns: [
+            { key: 'cost', label: 'List cost', primary: true, html: true },
+            { key: 'charged', label: 'Charged', num: true, html: true },
+            { key: 'model', label: 'Model' },
+            { key: 'site', label: 'Site' },
+            { key: 'day', label: 'Day' },
+            { key: 'tokens', label: 'Tokens', num: true, html: true },
+        ],
+        rows,
+    })}<p class="rp-fine">The costliest single calls${where}, one row per call as Report's AI meter recorded it. List cost is what the call was worth at its provider's list prices; Charged is what the meter recorded as charged for it, fees included; $0 means it recorded no charge. "${none}" means the call did not say.</p>
+<p class="rp-meta"><a class="rp-more" href="${esc(largestJsonHref(largest))}">As JSON</a></p>`;
+}
+
+function youAi(ai, days, chartNow, largest) {
+    // A summary read that failed is { failed: true }: it says so and is never "No AI calls"; the largest jobs are a
+    // read of their own and stay whatever they answered. So do jobs the raw records hold while the summary has none.
+    const jobs = largest && (largest.failed || (Array.isArray(largest.calls) && largest.calls.length)) ? youLargest(largest) : '';
+    if (ai && ai.failed) {
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">Your AI summary did not load. Nothing is shown as a zero; try again in a minute.</p>
+${jobs}
+<p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a></p>
+</section>`;
+    }
     const T = ai && ai.totals;
     if (!T || !n(T.calls)) {
-        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p></section>`;
+        // The summary and the largest jobs are two reads: a call recorded between them is in the largest rows but
+        // not in this summary. Then the summary is out of step, not empty; never "No AI calls" above a call.
+        if (largest && !largest.failed && Array.isArray(largest.calls) && largest.calls.length) {
+            return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">The summary of the last ${esc(days)} days has not counted these calls yet. The calls below were recorded as the page loaded; reload for the totals.</p>${jobs}</section>`;
+        }
+        return `<section aria-labelledby="rp-you-ai"><h2 id="rp-you-ai">Your AI</h2><p class="rp-fine">No AI calls in the last ${esc(days)} days. When you use AI on any OpenVibe site, it is counted here: the tokens, how much came from cache, what it cost and whose key paid. Only you see it.</p>${jobs}</section>`;
     }
     const tokens = (n(T.input_tokens) || 0) + (n(T.output_tokens) || 0);
     const cacheShare = (n(T.cached_tokens) || 0) / Math.max(1, (n(T.input_tokens) || 0) + (n(T.cached_tokens) || 0));
@@ -1011,12 +1070,54 @@ ${lines.length ? `<p class="rp-lede">${esc(lines[0])}</p>` : ''}
 <div class="rp-tiles rp-tiles-sm">${tile('Calls', exact(T.calls))}${tile('Tokens', esc(bigNum(tokens)))}${tile('From cache', `${Math.round(cacheShare * 100)}%`)}${tile('Cost', esc(aiUsd(T.cost_usd)), n(T.saved_usd) ? `cache saved ${esc(aiUsd(T.saved_usd))}` : '')}${tile('Fees', esc(aiUsd(T.fee_usd)))}</div>
 ${daily.length > 1 ? bars(daily, 'AI calls a day', { h: 100, pace: { chartNow } }) : ''}
 ${chips ? `<h3 class="rp-you-sub">Who paid</h3><ul class="rp-chips rp-paid">${chips}</ul>` : ''}
+${youLargest(largest)}
 ${lines.slice(1).map((l) => `<p class="rp-fine">${esc(l)}</p>`).join('')}
 <p class="rp-meta"><a href="https://ai.openvibe.services/you">Your keys and how AI is paid for</a> \u00b7 <a href="/api/v1/me/ai/usage">As JSON</a></p>
 </section>`;
 }
 
-function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, reports = null, defaultAudience = 'private' } = {}) {
+// Your AI accounts (plan 107): what each key or plan's calls were worth at the prices they were priced with, and
+// where those prices came from. A call without a price is counted apart, never shown as $0.
+const PRICE_FROM = { models: 'Typed model prices', pricing: 'AI\u2019s price list', flat: 'Flat rates', 'no cache price': 'Prices without a typed cache price' };
+const ACCOUNT_ROWS = 12;
+
+function youAiAccounts(read) {
+    if (!read) return '';
+    const head = '<section aria-labelledby="rp-you-acc"><h2 id="rp-you-acc">Your AI accounts</h2>';
+    if (read.failed) return `${head}<p class="rp-fine">Your AI accounts did not load. Nothing is shown as a zero; try again in a minute.</p></section>`;
+    const list = (read.accounts || []).filter((a) => a && n(a.calls));
+    if (!list.length) return '';
+    const prices = (a) => (a.prices || []).map((p) => {
+        const label = (p.source && PRICE_FROM[p.source]) || (p.source ? String(p.source) : 'Source not named');
+        const when = p.first_day && p.last_day && p.first_day !== p.last_day ? `${p.first_day} to ${p.last_day}` : (p.last_day || p.first_day || 'no date');
+        return `${label} (${when}${(a.prices || []).length > 1 ? `, ${plural(p.calls, 'call', 'calls')}` : ''})`;
+    }).join('; ') || 'No price';
+    const rows = list.slice(0, ACCOUNT_ROWS).map((a) => ({
+        account: `${PAID_BY[a.paid_by] || a.paid_by}${a.detail ? ` \u00b7 ${a.detail}` : ''}`,
+        calls: n(a.calls),
+        worth: a.value_usd == null ? 'No price' : `${aiUsd(a.value_usd)}${n(a.unpriced_calls) ? ` (${plural(a.unpriced_calls, 'call', 'calls')} not priced)` : ''}`,
+        charged: `${aiUsd(a.charged_usd)}${n(a.fee_usd) ? ` incl. ${aiUsd(a.fee_usd)} fee` : ''}`,
+        prices: prices(a),
+    }));
+    const table = kit.table({
+        label: 'Your AI accounts',
+        columns: [
+            { key: 'account', label: 'Account', primary: true },
+            { key: 'calls', label: 'Calls', num: true, fmt: 'int' },
+            { key: 'worth', label: 'Worth at list prices' },
+            { key: 'charged', label: 'Charged' },
+            { key: 'prices', label: 'Prices from' },
+        ],
+        rows,
+    });
+    const more = list.length > ACCOUNT_ROWS ? `<p class="rp-meta">${esc(plural(list.length - ACCOUNT_ROWS, 'more account', 'more accounts'))} not shown.</p>` : '';
+    const readAt = typeof read.read_at === 'string' ? `${read.read_at.slice(0, 16).replace('T', ' ')} UTC` : '';
+    return `${head}${table}${more}
+<p class="rp-meta">From Report's AI meter, ${esc(read.from || '')} to ${esc(read.to || '')} (UTC), one record per call; the key or plan is kept 90 days. Worth is each call's tokens at the prices that call was priced with. Charged is what the meter recorded; OpenVibe.Billing keeps the receipts.${readAt ? ` Read ${esc(readAt)}.` : ''}</p>
+</section>`;
+}
+
+function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, aiAccounts = null, largest = null, reports = null, defaultAudience = 'private' } = {}) {
     const name = String(user.display_name || user.username || 'you');
     const username = String(user.username || '');
     const T = (stats && stats.totals) || {};
@@ -1039,7 +1140,7 @@ ${(sp.episodes || []).length ? `<p class="rp-meta">${plural(sp.episodes.length, 
 </section>` : '';
     const body = `<header class="rp-page-h rp-person">${imgFallback.mark({ name, src: user.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your numbers</p><h1${nameAttr(user)}>${esc(name)}</h1>
 <p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
-${streams}${money}${youAi(ai, days, chartNow)}${youReports(reports, defaultAudience)}${rundown}
+${streams}${money}${youAi(ai, days, chartNow, largest)}${youAiAccounts(aiAccounts)}${youReports(reports, defaultAudience)}${rundown}
 <section aria-labelledby="rp-you-next" class="rp-you-next"><h2 id="rp-you-next">Coming here</h2><p class="rp-fine">Your agents' work and what your computers ran. Only you see this page.</p></section>`;
     return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams, money and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
 }
@@ -1072,16 +1173,27 @@ function youSignedOut() {
     return layout({ title: 'Your numbers', description: 'Sign in to see your own numbers across OpenVibe.', body, active: '/you', robots: 'noindex, nofollow' });
 }
 
+/** 'YYYY-MM' as "November 2026", with the year as written (Date.UTC would read 0050 as 1950); anything else as is. */
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function monthName(month) {
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(month || ''));
+    return match ? `${MONTH_NAMES[Number(match[2]) - 1]} ${match[1]}` : String(month || '');
+}
+/** The 'YYYY-MM' before a 'YYYY-MM', or null before year 0000 or for anything else. */
+function monthBefore(month) {
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(month || ''));
+    if (!match) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    if (m > 1) return `${match[1]}-${String(m - 1).padStart(2, '0')}`;
+    return y > 0 ? `${String(y - 1).padStart(4, '0')}-12` : null;
+}
+
 function transparency({ data = {}, readAt = null } = {}) {
     const months = Array.isArray(data.months) ? data.months : [];
     const value = (v) => (v == null ? 'a few' : exact(v));
     const reasonLabel = (k) => String(k == null ? '' : k).replace(/_/g, ' ');
-    const monthLabel = (m) => {
-        const match = /^(\d{4})-(\d{2})$/.exec(String(m || ''));
-        if (!match) return String(m || '');
-        const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
-        return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-    };
+    const monthLabel = monthName;
     const rows = months.map((row) => {
         const reasons = row && row.by_reason && typeof row.by_reason === 'object' ? Object.entries(row.by_reason) : [];
         return `<article class="rp-card"><h2>${esc(monthLabel(row && row.month))}</h2>`
@@ -1295,12 +1407,40 @@ ${daily.length > 1 ? `<section aria-labelledby="rp-ex-chart"><h2 id="rp-ex-chart
     return layout({ title: 'AI Exchange analytics', description: 'Billing settlements aggregated by day, model and provider access.', robots: 'noindex, nofollow', body, active: '/ai', path: '/ai/exchange' });
 }
 
+/** The monthly transparency report's inputs for staff (server/transparency-inputs.js): each source and its state. */
+const INPUT_STATES = {
+    counted: ['Counted', 'is-up'],
+    known_zero: ['Known zero', 'is-up'],
+    hidden: ['A few, hidden', 'is-flat'],
+    partial: ['Part of the month', 'is-flat'],
+    no_row: ['Not measured', 'is-down'],
+    no_answer: ['No answer', 'is-down'],
+    not_connected: ['Not connected', 'is-down'],
+};
+function transparencyInputs({ month = '', checked_at: checkedAt = null, inputs = [] } = {}) {
+    const label = monthName(month);
+    const prev = monthBefore(month);
+    const ok = inputs.filter((i) => i.state === 'counted' || i.state === 'known_zero').length;
+    const cards = inputs.map((i) => {
+        const [word, tone] = INPUT_STATES[i.state] || INPUT_STATES.no_answer;
+        return `<li data-input="${esc(i.key)}" data-state="${esc(i.state)}"><h2>${esc(i.label)} <span class="rp-pill ${tone}">${esc(word)}</span></h2>`
+            + `<p class="rp-meta">From: ${esc(i.source)}</p><p>${esc(i.detail)}</p></li>`;
+    }).join('');
+    const when = checkedAt ? `<p class="rp-meta"><time datetime="${esc(checkedAt)}">Checked ${esc(dayTime(checkedAt))}</time></p>` : '';
+    const body = `<header class="rp-page-h"><p class="rp-kicker">Staff only \u00b7 not published</p><h1>Transparency inputs, ${esc(label)}</h1>`
+        + `<p class="rp-lede">What each source of the monthly report says for this month. ${esc(ok)} of ${esc(inputs.length)} have a number or a known zero. A missing number is unknown, never zero.</p>${when}</header>`
+        + `<ul class="rp-ti-list" aria-label="Inputs">${cards}</ul>`
+        + '<p class="rp-meta"><strong>Owner approval:</strong> not given. Nothing on this page is public.</p>'
+        + `<ul class="rp-chips">${prev ? `<li><a href="/staff/transparency?month=${esc(prev)}">The month before</a></li>` : ''}<li><a href="/transparency">Public report counts</a></li></ul>`;
+    return layout({ title: 'Transparency inputs', description: 'Staff check of the monthly transparency report inputs.', robots: 'noindex, nofollow', body, active: '/', path: '/staff/transparency' });
+}
+
 /** The page a person sees when the staff gate refuses them: signed out asks for a sign-in, signed in says why. */
-function staffOnly({ signedIn = false } = {}) {
+function staffOnly({ signedIn = false, what = 'the network\'s AI Exchange analytics', next = '/ai/exchange' } = {}) {
     const text = signedIn
-        ? 'Your OpenVibe.Network account does not hold staff.site.view. This page reads the network\'s AI Exchange analytics; ask an admin if you need it.'
+        ? `Your OpenVibe.Network account does not hold staff.site.view. This page reads ${what}; ask an admin if you need it.`
         : 'This page is for OpenVibe.Network staff. Sign in with an account that holds staff.site.view.';
-    const action = signedIn ? '' : '<p class="rp-meta"><a href="/auth/login?next=/ai/exchange">Sign in</a></p>';
+    const action = signedIn ? '' : `<p class="rp-meta"><a href="/auth/login?next=${esc(encodeURIComponent(next))}">Sign in</a></p>`;
     return layout({ title: 'Staff only', description: 'Staff only.', robots: 'noindex, nofollow', body: `<header class="rp-page-h"><p class="rp-kicker">OpenVibe.Report</p><h1>Staff only</h1><p class="rp-lede">${esc(text)}</p>${action}</header>` });
 }
 
@@ -1503,8 +1643,9 @@ function publicStatsPrivate({ doc } = {}) {
     });
 }
 
-function notFound() {
-    return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p></header>` });
+function notFound({ elsewhere = null } = {}) {
+    const there = elsewhere && elsewhere.href ? `<p class="rp-act"><a class="rp-btn is-quiet" href="${esc(elsewhere.href)}">${esc(elsewhere.text)}</a></p>` : '';
+    return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p>${there}</header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };

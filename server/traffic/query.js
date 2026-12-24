@@ -2,7 +2,8 @@
 /**
  * What the traffic pages and /api/v1/traffic read (plan AD.40): sums over report_traffic_days for a window of days.
  *
- *   summary(store, { days })            the network: people and bots by day, every bot, the machine files, every site
+ *   summary(store, { days, sort })      the network: people and bots by day, the 100 bots most by sort (requests|bytes)
+ *                                       with how many there are, the machine files, every site
  *   site(store, host, { days })         one site: the same, and its files with who read them and when
  *   bot(store, agent, { days })         one bot: its sites, what it reads, its answers, verified or not
  *
@@ -115,14 +116,23 @@ async function extras(store, D, host = null) {
     };
 }
 
-async function summary(store, { days = 7 } = {}) {
+// What /traffic's bot list is ranked by before its limit (Network's Crawlers page, #1732: "which ones are pulling the most
+// bandwidth"). Requests unless asked; the answer says which it used (bots_sort) and how many agents the window holds
+// (bots_count), counted by the same statement as the rows, so one snapshot says both which 100 and whether that is all.
+const BOT_SORTS = { requests: 'SUM(requests) DESC', bytes: 'SUM(bytes) DESC' };
+const BOT_LIMIT = 100;
+const botSortOf = (v) => (typeof v === 'string' && Object.prototype.hasOwnProperty.call(BOT_SORTS, v) ? v : 'requests');
+
+async function summary(store, { days = 7, sort = 'requests' } = {}) {
     const D = normaliseDays(days);
+    const botSort = botSortOf(sort);
     const q = (sql, ...args) => store.db.prepare(sql).all(...args);
     const [daily, bots, files, sites, kinds, readers] = await Promise.all([
         q(`SELECT day, who, SUM(requests) AS requests FROM report_traffic_days WHERE ${SINCE} GROUP BY day, who`, D),
         q(`SELECT agent, who, ${sumCols}, COUNT(DISTINCT host) AS sites, SUM(CASE WHEN verified = 'yes' THEN requests ELSE 0 END) AS verified_yes,
-             SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS verified_no, SUM(CASE WHEN kind = 'file' THEN requests ELSE 0 END) AS files
-           FROM report_traffic_days WHERE ${SINCE} AND who <> 'person' GROUP BY agent, who ORDER BY SUM(requests) DESC LIMIT 100`, D),
+             SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS verified_no, SUM(CASE WHEN kind = 'file' THEN requests ELSE 0 END) AS files,
+             COUNT(*) OVER () AS bot_groups
+           FROM report_traffic_days WHERE ${SINCE} AND who <> 'person' GROUP BY agent, who ORDER BY ${BOT_SORTS[botSort]}, agent, who LIMIT ${BOT_LIMIT}`, D),
         q(`SELECT path, ${sumCols}, COUNT(DISTINCT host) AS sites, SUM(CASE WHEN who = 'person' THEN requests ELSE 0 END) AS people
            FROM report_traffic_days WHERE ${SINCE} AND kind = 'file' GROUP BY path ORDER BY SUM(requests) DESC LIMIT 60`, D),
         q(`SELECT host, SUM(requests) AS requests, SUM(CASE WHEN who = 'person' THEN requests ELSE 0 END) AS people,
@@ -159,6 +169,9 @@ async function summary(store, { days = 7 } = {}) {
         returns: await returns(store, { days: D }).then((x) => x.companies).catch(() => null),
         kinds: kinds.map((k) => ({ kind: k.kind, requests: num(k.requests), people: num(k.people) })).sort((a, b) => b.requests - a.requests),
         bots: bots.map((b) => ({ agent: b.agent, who: b.who, sites: num(b.sites), files: num(b.files), verified_yes: num(b.verified_yes), verified_no: num(b.verified_no), ...counts(b) })),
+        bots_sort: botSort,
+        // No row means the window holds no agent (the limit cannot leave every one out).
+        bots_count: bots.length ? num(bots[0].bot_groups) : 0,
         files: files.map((f) => ({ path: f.path, sites: num(f.sites), people: num(f.people), readers: topReaders.get(f.path) || [], ...counts(f) })),
         sites: sites.map((s) => ({ host: s.host, requests: num(s.requests), people: num(s.people), people_pages: num(s.people_pages), bots: num(s.requests) - num(s.people), ai: num(s.ai), files: num(s.files),
             browser_pages: browser.has(s.host) ? browser.get(s.host) : null })),
@@ -298,4 +311,4 @@ async function aiTraffic(store, { days = 30 } = {}) {
     };
 }
 
-module.exports = { summary, site, bot, aiTraffic, returns, normaliseDays, DAYS };
+module.exports = { summary, site, bot, aiTraffic, returns, normaliseDays, DAYS, BOT_LIMIT };
