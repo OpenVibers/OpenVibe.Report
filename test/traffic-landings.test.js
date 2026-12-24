@@ -122,6 +122,23 @@ const quiet = { warn() {}, info() {}, log() {}, error() {} };
             }
         });
 
+        await check('past 5000 section-and-source rows, the total, the section count and each section still count every arrival', async () => {
+            // 60 sections × 100 sources = 6000 rows of one arrival each; the last section has a second arrival from src0.
+            await t.ctx.store.db.exec(`INSERT INTO report_traffic_landings (day, host, source, path, requests)
+                SELECT CURRENT_DATE, 'openvibe.blog', 'src' || s, '/p' || lpad(p::text, 2, '0') || '/*', CASE WHEN p = 59 AND s = 0 THEN 2 ELSE 1 END
+                FROM generate_series(0, 59) p, generate_series(0, 99) s`);
+            const d = await require('../server/traffic/query').landings(t.ctx.store, 'openvibe.blog', { days: 7 });
+            assert.strictEqual(d.total, 6001);
+            assert.strictEqual(d.pageCount, 60);
+            assert.strictEqual(d.pages.length, 40);
+            assert.deepStrictEqual(d.pages[0], { path: '/p59/*', arrivals: 101, sources: ['src0', 'src1', 'src10', 'src11', 'src12'].map((source, i) => ({ source, requests: i ? 1 : 2 })) });
+            assert.ok(d.pages.slice(1).every((p) => p.arrivals === 100 && p.sources.length === 5), 'every section shown has all its arrivals');
+            const page = await t.get('/traffic/sites/openvibe.blog/arrivals', { headers: STAFF });
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('<span class="rp-tile-l">Arrivals</span><b class="rp-tile-v">6,001</b>'), 'the Arrivals tile is the whole window');
+            assert.ok(page.text.includes('<span class="rp-tile-l">Landing pages</span><b class="rp-tile-v">60</b>'), 'the tile counts every section, not the 40 listed');
+        });
+
         await check('a read that fails is a 503, never an empty list', async () => {
             await t.ctx.store.db.exec('ALTER TABLE report_traffic_landings RENAME TO report_traffic_landings_moved');
             try {

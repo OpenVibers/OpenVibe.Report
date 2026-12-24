@@ -300,27 +300,27 @@ async function aiTraffic(store, { days = 30 } = {}) {
 
 /**
  * Where arrivals land on one site (plan card 108, staff only): each page section people opened first on arriving from
- * another site (or none), with the sources that sent them. → { host, days, total, pages: [{ path, arrivals, sources }] }.
+ * another site (or none), with the sources that sent them. → { host, days, total, pageCount, pages: [{ path, arrivals,
+ * sources }] }. The total, the number of sections and each section's arrivals are summed by the database over every
+ * row of the window, so the 40 sections and 5 sources shown never shrink them.
  * A failed read throws: the page answers 503 rather than show an empty list as "nobody arrived".
  */
 async function landings(store, host, { days = 7 } = {}) {
     const D = normaliseDays(days);
     const h = String(host || '').toLowerCase();
-    const rows = await store.db.prepare(`SELECT path, source, SUM(requests) AS requests FROM report_traffic_landings WHERE ${SINCE} AND host = ?
-        GROUP BY path, source ORDER BY SUM(requests) DESC LIMIT 5000`).all(D, h);
-    const byPath = new Map();
-    let total = 0;
-    for (const r of rows) {
-        const n = num(r.requests);
-        const p = byPath.get(r.path) || { path: r.path, arrivals: 0, sources: [] };
-        p.arrivals += n;
-        p.sources.push({ source: r.source, requests: n });
-        byPath.set(r.path, p);
-        total += n;
+    const where = `FROM report_traffic_landings WHERE ${SINCE} AND host = ?`;
+    const all = await store.db.prepare(`SELECT COUNT(DISTINCT path) AS pages, SUM(requests) AS requests ${where}`).all(D, h);
+    const top = await store.db.prepare(`SELECT path, SUM(requests) AS requests ${where} GROUP BY path ORDER BY SUM(requests) DESC, path LIMIT 40`).all(D, h);
+    const ranked = await store.db.prepare(`SELECT path, source, requests FROM (SELECT path, source, SUM(requests) AS requests,
+        ROW_NUMBER() OVER (PARTITION BY path ORDER BY SUM(requests) DESC, source) AS place ${where} GROUP BY path, source) ranked
+        WHERE place <= 5 ORDER BY path, place`).all(D, h);
+    const pages = top.map((r) => ({ path: r.path, arrivals: num(r.requests), sources: [] }));
+    const byPath = new Map(pages.map((p) => [p.path, p]));
+    for (const r of ranked) {
+        const p = byPath.get(r.path);
+        if (p) p.sources.push({ source: r.source, requests: num(r.requests) });
     }
-    const pages = [...byPath.values()].sort((a, b) => b.arrivals - a.arrivals || a.path.localeCompare(b.path)).slice(0, 40)
-        .map((p) => ({ ...p, sources: p.sources.sort((a, b) => b.requests - a.requests || a.source.localeCompare(b.source)).slice(0, 5) }));
-    return { host: h, days: D, total, pages };
+    return { host: h, days: D, total: num(all[0] && all[0].requests), pageCount: num(all[0] && all[0].pages), pages };
 }
 
 module.exports = { summary, site, bot, aiTraffic, returns, landings, normaliseDays, DAYS };
