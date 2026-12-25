@@ -636,25 +636,41 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         // Your AI (plan L40/L41): the ledger's own rows for this person, read in-process, never by a query value.
         const subject = typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
-        const from = new Date((ctx.now ? ctx.now() : Date.now()) - (days - 1) * 86400000).toISOString().slice(0, 10);
+        // One fixed window for every meter read and the JSON links (plan 107): the days are fixed once, here, and the
+        // meter is told both ends and the clock, so a read that crosses UTC midnight answers the same days.
+        const clock = () => (ctx.now ? ctx.now() : Date.now());
+        const fixedAt = clock();
+        const to = new Date(fixedAt).toISOString().slice(0, 10);
+        const from = new Date(fixedAt - (days - 1) * 86400000).toISOString().slice(0, 10);
+        // A read that failed is { failed: true }, never null: null reads as "no calls", and a failed read is not an empty one.
+        const failed = () => ({ failed: true });
         // Your AI accounts (plan 107): a failed read is { failed: true }, never an empty list; not wired is null.
         const accountsRead = subject && ctx.aiUsage && typeof ctx.aiUsage.accountsForPerson === 'function';
-        const [stats, recaps, speaker, ai, reports, aiAccounts, largest] = await Promise.all([
+        const [stats, recaps, speaker, ai, reports, aiModels, aiAccounts, largest] = await Promise.all([
             ctx.analytics && typeof ctx.analytics.channel === 'function' ? ctx.analytics.channel(user.username, days, { creatorSubject: subject }).catch(() => null) : null,
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'recaps') : live.channelRecaps(user.username)).catch(() => null),
             Promise.resolve(ctx.config.identityHandles ? live.channelBySubject(subject, 'speaker') : live.speaker(user.username)).catch(() => null),
             // Your AI's summary: a failed read is { failed: true } and says so, never "No AI calls"; not wired is null.
-            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => ({ failed: true })) : null,
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, to, now: fixedAt, group: 'day' }).catch(failed) : null,
             subject && sessionReports ? sessionReports.listForOwner(subject, { limit: 20 }).catch(() => null) : null,
-            accountsRead ? ctx.aiUsage.accountsForPerson({ subject, from }).catch(() => ({ failed: true })) : null,
-            // Your largest AI jobs (plan 107): the costliest calls of the same window, from the raw records.
+            // The same ledger by model, same subject and window: a row the meter has, never one worked out here.
+            subject && ctx.aiUsage ? ctx.aiUsage.forPerson({ subject, from, to, now: fixedAt, group: 'model' }).catch(failed) : null,
+            accountsRead ? ctx.aiUsage.accountsForPerson({ subject, from, to, now: fixedAt }).catch(failed) : null,
+            // Your largest AI jobs (plan 107): the costliest calls of the same fixed window, from the raw records.
             subject && ctx.aiUsage && typeof ctx.aiUsage.largestForPerson === 'function'
-                ? ctx.aiUsage.largestForPerson({ subject, from, limit: 5 }).catch(() => ({ failed: true })) : null,
+                ? ctx.aiUsage.largestForPerson({ subject, from, to, now: fixedAt, limit: 5 }).catch(failed) : null,
         ]);
+        // Where the numbers come from: the window the meter answered for, and when it answered (its own read time, else
+        // the moment the reads came back), never the moment the page fixed its window.
+        const answered = [ai, aiModels].filter((x) => x && !x.failed);
+        const range = (answered.find((x) => x.range && x.range.from && x.range.to) || {}).range || { from, to };
+        const readTimes = answered.map((x) => Date.parse(x.read_at)).filter(Number.isFinite);
+        const rollupsAt = (answered.find((x) => x.rollups_at) || {}).rollups_at || null;
+        const aiRead = { from: range.from, to: range.to, at: new Date(readTimes.length ? Math.max(...readTimes) : clock()).toISOString(), rollupsAt };
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiAccounts, largest, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {
