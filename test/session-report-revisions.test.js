@@ -20,6 +20,8 @@
  *   - merged with main: every migration has its own NNNN slot and this one runs after DESK-04's unread column, and on
  *     that combined schema an updated report still opens by its session id (/s/<source>/<task id>) with its revisions.
  *   - a stream that ends while the tool writes: Live's stream-only stand-in meets the tool's report and never revises it.
+ *   - merged with main's erasure rule (migrations/0023): the revisions table carries report_refuse_erased, its migration
+ *     runs after that function's, and a tombstoned owner's tool gets no update and leaves no revision in either form.
  */
 const assert = require('assert');
 const crypto = require('crypto');
@@ -74,7 +76,7 @@ function body(over = {}) {
         assert.strictEqual(configLib.load({ REPORT_SESSION_REVISIONS: '1' }).sessionRevisions, true);
     });
 
-    await check('every migration has its own slot, and the revisions one runs after the unread mark', async () => {
+    await check('every migration has its own slot, and the revisions one runs after the unread mark and the erase trigger', async () => {
         const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => f.endsWith('.sql')).sort();
         const slots = files.map((f) => f.slice(0, 4));
         const twice = slots.filter((n, i) => slots.indexOf(n) !== i);
@@ -83,6 +85,8 @@ function body(over = {}) {
         const unread = files.find((f) => /_session_report_unread\.sql$/.test(f));
         assert.ok(mine && unread, `both migrations are here: ${files.slice(-3).join(', ')}`);
         assert.ok(mine > unread, `${mine} runs after ${unread}`);
+        const erased = files.find((f) => /_erased_subjects\.sql$/.test(f));
+        assert.ok(erased && mine > erased, `${mine} runs after ${erased}, whose report_refuse_erased its trigger uses`);
     });
 
     await check('a change in the review notes alone is a change, named without its text', async () => {
@@ -405,6 +409,50 @@ function body(over = {}) {
                 assert.ok(page.text.includes('The list of updates to this report could not be read right now'), 'the page says the list could not be read');
                 assert.strictEqual(String(page.headers.get('cache-control')), 'private, no-store', 'that page is never stored by a shared cache');
             });
+        });
+
+        await check('merged with main\'s erasure rule: an erased owner gets no update and no revision, in either form', async () => {
+            const { markErased } = require('../server/identity/erased');
+            const guarded = await db.many("SELECT c.relname AS name FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.tgname = 'report_refuse_erased' AND NOT g.tgisinternal");
+            assert.ok(guarded.some((r) => r.name === 'report_session_revisions'), 'report_session_revisions has the report_refuse_erased trigger');
+            const GONE = 'usr_QX4HYBR5JZCS6K0DTM1EV8N2FW';
+            const ref = { title: 'Ship the erased page', ref: 'tsk_rev_erased' };
+            const made = await write({ owner: GONE, task: ref });
+            assert.strictEqual(made.status, 201, made.text.slice(0, 200));
+            const rid = made.json().id;
+            await t.ctx.sessionReports.setRefreshOnSource(GONE, true);
+            // The erase lock comes before any row lock in the update, so an update and a deletion cannot deadlock.
+            const seen = [];
+            const origPrepare = db.prepare;
+            db.prepare = function (sql, ...rest) { seen.push(String(sql)); return origPrepare.call(this, sql, ...rest); };
+            try {
+                const lockedFirst = await write({ owner: GONE, task: ref, ended_at: LATER, summary: 'Words before the erasure.' });
+                assert.strictEqual(lockedFirst.json().revision, 1, lockedFirst.text.slice(0, 200));
+            } finally { db.prepare = origPrepare; }
+            const lockAt = seen.findIndex((q) => /pg_advisory_xact_lock_shared/.test(q));
+            const rowAt = seen.findIndex((q) => /FROM report_sessions WHERE id = \? FOR UPDATE/.test(q));
+            assert.ok(lockAt >= 0 && rowAt > lockAt, `the shared erase lock (${lockAt}) is taken before the report row lock (${rowAt})`);
+            // The race: the tool's insert met its report (unique conflict), then the deletion's tombstone commits
+            // before the update runs and the report row is still there. The update must not land or leave a revision.
+            db.prepare = function (sql, ...rest) {
+                if (/^SELECT id FROM report_sessions WHERE source = \? AND task_ref = \?$/.test(String(sql))) {
+                    db.prepare = origPrepare;
+                    const stmt = origPrepare.call(this, sql, ...rest);
+                    return { ...stmt, get: async (...args) => { await t.ctx.store.tx((tx) => markErased(tx, [GONE])); return stmt.get(...args); } };
+                }
+                return origPrepare.call(this, sql, ...rest);
+            };
+            let again;
+            try {
+                again = await write({ owner: GONE, task: ref, ended_at: '2026-11-06T19:30:00.000Z', summary: 'Words after the erasure.' });
+            } finally { db.prepare = origPrepare; }
+            assert.strictEqual(again.json().revision, undefined, JSON.stringify(again.json()));
+            assert.strictEqual((await db.maybe('SELECT summary FROM report_sessions WHERE id = $1', [rid])).summary, 'Words before the erasure.');
+            assert.strictEqual((await revisionsOf(rid)).length, 1, 'no revision was added after the tombstone');
+            for (const who of [GONE, `user:${GONE}`]) {
+                await db.exec("INSERT INTO report_session_revisions (report_id, revision, owner, changes) VALUES ($1, 9, $2, '[]'::jsonb) ON CONFLICT DO NOTHING", [rid, who]);
+            }
+            assert.strictEqual((await revisionsOf(rid)).length, 1, 'a revision row naming the erased owner, bare or user:, is refused by the trigger');
         });
     } finally {
         await t.close();

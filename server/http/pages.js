@@ -176,7 +176,7 @@ function createPageRoutes(ctx) {
         } catch { return null; }
     };
     const publicViewsHtml = async (subject, username) => {
-        // The same read clock as /views: the section says when the counts came back, never a slower read beside them.
+        // The same clock as /views: the section says when Media computed the counts, never a slower read beside them.
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, 30, { includeLive: false, clock: chartNow }).catch(() => null) : null;
         return creatorViews.publicViewsSection(doc, { username, chartNow: chartNow() });
     };
@@ -482,8 +482,8 @@ function createPageRoutes(ctx) {
         const subject = user && typeof user.subject_id === 'string' ? user.subject_id.trim() : '';
         if (!subject) return send(req, res, creatorViews.viewsSignedOut('/views'), 200, 'private, no-store');
         const days = viewsDocs.viewDays(req.query.days) || 30;
-        // Real counts are read fresh on every request (never cached), so the moment they came back is their age: the
-        // document stamps it as each count read returns, before any slower read beside them finishes.
+        // Real counts are read fresh on every request (never cached): the document stamps each count read with the time
+        // Media computed it (else the moment it came back), before any slower read beside them finishes.
         const doc = viewsData ? await viewsDocs.meDoc(viewsData, subject, days, { clock: chartNow }).catch(() => null) : null;
         const readAt = doc ? doc.read_at : null;
         const showReal = ctx.viewVisibility ? await ctx.viewVisibility.settingForOwner(user).catch(() => false) : false;

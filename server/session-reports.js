@@ -14,6 +14,7 @@
  */
 const { redact } = require('openvibe-sdk/redact');
 const contracts = require('openvibe-contracts');
+const { ERASE_LOCK, isErased } = require('./identity/erased');
 
 const ID_RE = /^rps_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SOURCES = new Set(['codes', 'actor', 'desk', 'node']);
@@ -205,26 +206,12 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         const audience = await startingAudience(clean.owner, body && body.visibility);
         clean.visibility = shares.visibilityFor(audience);
         const id = 'rps_' + contracts.ids.ulid();
+        // The report and its share row commit together. The report's insert takes the erase lock shared
+        // (migrations/0023) and holds it to the commit, so an account deletion either comes after both and erases
+        // both, or comes before both and both are refused: the share half can never land after the deletion.
+        const together = typeof db.tx === 'function' ? (fn) => db.tx(fn) : (fn) => fn();
         try {
-            await db.prepare(`INSERT INTO report_sessions
-                (id, owner, source, task_ref, task_title, task_url, started_at, ended_at, worked_seconds, outcome,
-                 stopped_because, summary, timeline, outputs, proof, cost_usd, models, highlights, stream, visibility,
-                 owner_unread, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, true, now(), now())`)
-                .run(id, clean.owner, clean.source, clean.task_ref, clean.task_title, clean.task_url,
-                    clean.started_at, clean.ended_at, clean.worked_seconds, clean.outcome, clean.stopped_because,
-                    clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs), JSON.stringify(clean.proof),
-                    clean.cost_usd, JSON.stringify(clean.models), JSON.stringify(clean.highlights),
-                    clean.stream ? JSON.stringify(clean.stream) : null, clean.visibility);
-            // The sharing row is the access authority from now on; the column above is what an older release reads.
-            // A failure here never loses the report: it is written, and the backfill registers it on the next pass.
-            await shares.register(id, clean.owner, clean.visibility);
-            if (clean.visibility === 'public' && typeof onPublic === 'function') {
-                const announce = () => { try { onPublic(id); } catch { /* a ping failure never fails the write */ } };
-                if (typeof db.afterCommit === 'function') db.afterCommit(announce);
-                else announce();
-            }
-            return { id, url: urlFor(id), created: true };
+            return await together(() => insertAndRegister(id, clean));
         } catch (err) {
             const again = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ?')
                 .get(clean.source, clean.task_ref);
@@ -276,10 +263,17 @@ function createSessionReports({ store, config, log = console, sharing = null, on
      * old column), the stream and the creation date are never written, so a report never becomes more public by being
      * refreshed; the Search copy is refreshed only for the audience read under that lock. The answer is the new
      * revision number, or null.
+     *
+     * First of all the erase lock, shared (migrations/0023), before any row lock: an account deletion either finished
+     * before (its reports are gone, or the owner is in the tombstones, and nothing is written) or waits for this to
+     * commit and erases the update with the rest. Taking it later would deadlock against the deletion, which holds it
+     * and then waits for the report row this has locked.
      */
     async function revise(id, clean, body = {}) {
         if (!config || !config.sessionRevisions) return null;
         const out = await db.tx(async () => {
+            await db.prepare('SELECT pg_advisory_xact_lock_shared(?::bigint)').get(ERASE_LOCK);
+            if (await isErased(db, clean.owner)) return null;
             const before = rowToReport(await db.prepare('SELECT * FROM report_sessions WHERE id = ? FOR UPDATE').get(id));
             if (!before || before.owner !== clean.owner) return null;
             const consent = await db.prepare('SELECT refresh_on_source FROM report_session_defaults WHERE owner_subject = ? FOR SHARE').get(String(clean.owner));
@@ -324,6 +318,36 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             revised_at: r.revised_at instanceof Date ? r.revised_at.toISOString() : String(r.revised_at),
             changes: typeof r.changes === 'string' ? JSON.parse(r.changes) : (r.changes || []),
         }));
+    }
+
+    /** Inside write()'s transaction: the report row, then its share row. */
+    async function insertAndRegister(id, clean) {
+        const inserted = await db.prepare(`INSERT INTO report_sessions
+            (id, owner, source, task_ref, task_title, task_url, started_at, ended_at, worked_seconds, outcome,
+             stopped_because, summary, timeline, outputs, proof, cost_usd, models, highlights, stream, visibility,
+             owner_unread, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, true, now(), now())`)
+            .run(id, clean.owner, clean.source, clean.task_ref, clean.task_title, clean.task_url,
+                clean.started_at, clean.ended_at, clean.worked_seconds, clean.outcome, clean.stopped_because,
+                clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs), JSON.stringify(clean.proof),
+                clean.cost_usd, JSON.stringify(clean.models), JSON.stringify(clean.highlights),
+                clean.stream ? JSON.stringify(clean.stream) : null, clean.visibility);
+        // The owner's account was erased (migrations/0023): the late report is not kept and gets no share row.
+        if (!Number(inserted && inserted.changes)) return { id: null, url: null, created: false, erased: true };
+        // The sharing row is the access authority from now on; the column above is what an older release reads.
+        // A failure here never loses the report (its own savepoint rolls back alone): the report is written, and the
+        // backfill registers it on the next pass.
+        try {
+            await (typeof db.tx === 'function' ? db.tx(() => shares.register(id, clean.owner, clean.visibility)) : shares.register(id, clean.owner, clean.visibility));
+        } catch (err) {
+            log.warn(`[SessionReports] the share row of ${id} was not registered: ${err && err.message ? err.message : err}`);
+        }
+        if (clean.visibility === 'public' && typeof onPublic === 'function') {
+            const announce = () => { try { onPublic(id); } catch { /* a ping failure never fails the write */ } };
+            if (typeof db.afterCommit === 'function') db.afterCommit(announce);
+            else announce();
+        }
+        return { id, url: urlFor(id), created: true };
     }
 
     /** One report, by id. */
