@@ -14,28 +14,25 @@
  * - a day on which another person (or a stream with no known owner) also streamed under the name is kept, because
  *   its numbers are mixed, and is reported as retained.
  *
- * The erasure stays: each subject is recorded in report_erased_subjects (the SHA-256 of the bare usr_ id, never the
- * id; the same table and key the other erasure fences use), and ingest refuses a live.stream.ended that names one,
- * so a stream that ends after the deletion (Live ends it because of the deletion, a delivery whose first try failed)
- * adds nothing back. The erase holds ERASE_LOCK exclusively and ingest shares it, so a stream racing the deletion
- * either commits first and is erased with the rest, or waits and is refused. Deletions applied before this release
- * are backfilled by migrations/0022_channel_days_erased.sql.
+ * The erasure stays: the deletion's transaction holds the erase lock from its first statement and records each subject
+ * in report_erased_subjects before this runs (server/identity/erased.js; account-data lockingDb and markErased), and
+ * ingest refuses a live.stream.ended that names one (creatorErased below), so a stream that ends after the deletion
+ * (Live ends it because of the deletion, a delivery whose first try failed) adds nothing back: not its stream row, its
+ * raw copy or its day counts. The report_streams trigger (migrations/0024) alone would still let the counts through.
+ * Ingest shares the lock, so a stream racing the deletion either commits first and is erased with the rest, or waits
+ * and is refused. Deletions applied before this release are backfilled by migrations/0025_channel_days_erased.sql and,
+ * for those an earlier release applied without a tombstone, by account-data eraseEarlier, which runs this too.
  *
  * A failed read throws and the whole erase rolls back to be redelivered; nothing is read as "no one".
  */
-const crypto = require('crypto');
+const { ERASE_LOCK, bareSubject: bare, erasedKey } = require('../identity/erased');
 
 const TOPIC = 'live.stream.ended';
-/** The advisory lock the deletion holds and every guarded write shares (the same id as the other erasure fences). */
-const ERASE_LOCK = 52033221;
 
-const bare = (s) => String(s == null ? '' : s).trim().replace(/^user:/, '');
 const formsOf = (subjects) => [...new Set(subjects.flatMap((s) => {
     const id = bare(s);
     return id ? [id, `user:${id}`] : [];
 }))];
-/** The tombstone key: the SHA-256 (hex) of the bare id. */
-const erasedKey = (s) => crypto.createHash('sha256').update(bare(s), 'utf8').digest('hex');
 const isoOf = (v) => (v instanceof Date ? v.toISOString() : v == null ? '' : String(v));
 const msOf = (v) => { const ms = Date.parse(isoOf(v)); return Number.isFinite(ms) ? ms : null; };
 const dayOf = (ms) => (ms == null ? null : new Date(ms).toISOString().slice(0, 10));
@@ -51,11 +48,6 @@ async function eraseChannelDays(t, subjects) {
     const forms = formsOf(subjects);
     const out = { erased: 0, retained: 0 };
     if (!forms.length) return out;
-    // Exclusive for the rest of the transaction: a stream naming one of these ids waits, then sees the tombstone.
-    await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
-    for (const id of [...new Set(subjects.map(bare).filter(Boolean))]) {
-        await t.exec('INSERT INTO report_erased_subjects (subject_sha256) VALUES ($1) ON CONFLICT (subject_sha256) DO NOTHING', [erasedKey(id)]);
-    }
 
     const mine = [];
     for (const r of await t.many('SELECT stream_id, channel, started_at FROM report_streams WHERE creator_subject = ANY($1::text[])', [forms])) {

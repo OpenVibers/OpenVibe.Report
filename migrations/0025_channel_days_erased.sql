@@ -1,26 +1,20 @@
 -- phase: migrate
 -- A deleted creator's channel day counts (plan 109; server/analytics/channel-days.js). From this release a deletion
 -- erases the per-channel day counts (report_metric_days, scope 'channel', stored under the username of the time) on
--- every name and day only the creator streamed on, and records each erased subject in report_erased_subjects (the
--- SHA-256 of the bare usr_ id, never the id) so a stream that ends later adds nothing back.
+-- every name and day only the creator streamed on, and ingest refuses a live.stream.ended naming an erased subject
+-- (report_erased_subjects, migrations/0023), so a stream that ends later adds nothing back.
 --
--- Deletions the previous release applied (account_data_events, kind 'deletion') erased none of that: this does it once,
--- by the same rule, for the account each deletion named. A (name, day) goes when a stream of a deleted account was
--- counted or copied there and no other stream (another person's, or one with no owner) was; a day of mixed numbers
--- stays. A raw copy's day is its started_at, else its event time; for another person's copy both days count, so a
--- start time this cannot read never erases their numbers. The table is the same one the other erasure fences use
--- (CREATE TABLE IF NOT EXISTS, same columns), so either may create it first. Rows only go; nothing the previous
--- release reads changes shape.
-
-CREATE TABLE IF NOT EXISTS report_erased_subjects (
-    subject_sha256 text COLLATE "C" PRIMARY KEY,
-    erased_at      timestamptz NOT NULL DEFAULT now()
-);
-
-INSERT INTO report_erased_subjects (subject_sha256)
-    SELECT DISTINCT encode(sha256(convert_to(regexp_replace(btrim(subject), '^user:', ''), 'UTF8')), 'hex')
-    FROM account_data_events WHERE kind = 'deletion' AND btrim(coalesce(subject, '')) <> ''
-    ON CONFLICT (subject_sha256) DO NOTHING;
+-- Deletions an earlier release applied (account_data_events, kind 'deletion') erased none of that: this does it once,
+-- by the same rule, for the account each deletion named. That covers the deletions a release with the erasure fences
+-- applied too: those wrote a tombstone and erased the creator's report_streams rows (migrations/0024), so they are
+-- found here through the raw live.stream.ended copies, which stay. A (name, day) goes when a stream of a deleted
+-- account was counted or copied there and no other stream (another person's, or one with no owner) was; a day of
+-- mixed numbers stays. A raw copy's day is its started_at, else its event time; for another person's copy both days
+-- count, so a start time this cannot read never erases their numbers.
+--
+-- No tombstone is written here: a deletion without one is still to be erased in full by account-data eraseEarlier
+-- (its AI meter records, stats snapshot and streams too), which reads a tombstone as "done", and that pass runs the
+-- channel day erase and writes the tombstone itself. Rows only go; nothing the previous release reads changes shape.
 
 -- A start time that does not read as a time is NULL here, never an error that stops the boot.
 CREATE OR REPLACE FUNCTION pg_temp.report_ts_or_null(v text) RETURNS timestamptz LANGUAGE plpgsql AS $fn$

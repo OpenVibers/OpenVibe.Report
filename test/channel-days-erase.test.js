@@ -5,7 +5,7 @@
  * username of the time) go with the account, through the same erase the account-events consumer runs. Every day only
  * the creator streamed on goes, whoever holds the name now; a day another person also streamed on under the name
  * stays. A stream that ends after the deletion adds nothing back, and deletions the previous release applied are
- * backfilled by migration 0022.
+ * backfilled by migration 0025, which leaves the tombstone to eraseEarlier so that pass still erases the rest.
  *   node test/channel-days-erase.test.js
  */
 const assert = require('assert');
@@ -17,6 +17,7 @@ const { createStore } = require('../server/db');
 const { recordEvent } = require('../server/analytics/ingest');
 const { metrics } = require('../server/analytics/query');
 const accountData = require('../server/identity/account-data');
+const { markErased } = require('../server/identity/erased');
 const { check, done } = require('./helpers/boot');
 
 const A = ids.newId('user');
@@ -149,11 +150,13 @@ function ended(streamId, channel, subject, startedAt, { eventId, messages = 10 }
             assert.strictEqual((await recordEvent(store, ended(15, 'eve', E, '2026-11-14T10:00:00.000Z'))).outcome, 'stream:recorded', 'no tombstone either');
         });
 
-        await check('a deletion the previous release applied is backfilled once by migration 0022', async () => {
-            // X deleted under the running release: the SDK erased its table map and recorded the deletion, the
-            // channel day counts stayed. B also streamed under X's name on one of X's days, and Y never was deleted.
-            const X = ids.newId('user');
-            const Y = ids.newId('user');
+        const sql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '0025_channel_days_erased.sql'), 'utf8');
+        const X = ids.newId('user');
+        const Y = ids.newId('user');
+        await check('a deletion the previous release applied is backfilled once by migration 0025', async () => {
+            // X deleted under a release before the erasure fences: the SDK erased its table map and recorded the
+            // deletion, the channel day counts and X's stats snapshot stayed and no tombstone was written. B also
+            // streamed under X's name on one of X's days, and Y never was deleted.
             await recordEvent(store, ended(30, 'Old_X', X, '2026-10-01T10:00:00.000Z'));
             await recordEvent(store, ended(31, 'old_x', X, '2026-10-02T23:30:00.000Z'));
             await recordEvent(store, ended(32, 'old_x', B, '2026-10-02T08:00:00.000Z'));
@@ -163,18 +166,42 @@ function ended(streamId, channel, subject, startedAt, { eventId, messages = 10 }
             // A raw copy whose start time does not read as a time falls back to its event time and stops nothing.
             await db.exec(`INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ('evt_CHDAYS_BADTIME', 'live', 'live.stream.ended', '2026-10-05T10:00:00Z',
                 jsonb_build_object('stream_id', 35, 'started_at', 'not a time', 'channel', jsonb_build_object('username', 'yy', 'subject', jsonb_build_object('type', 'user', 'id', '${Y}'))))`);
+            await db.prepare(`INSERT INTO report_me_stats (subject, username, display_name) VALUES (?, 'old_x', 'X')`).run(X);
             await db.exec(`INSERT INTO account_data_events (id, kind, subject, outcome) VALUES ('del_${X.slice(4)}', 'deletion', '${X}', '{}'::jsonb)`);
-            const sql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '0022_channel_days_erased.sql'), 'utf8');
             await db.exec(sql);
             assert.deepStrictEqual(await rows('old_x'), ['2026-10-02:7', '2026-10-04:7'], "X's own days go; B's mixed day and Y's day stay");
             assert.deepStrictEqual(await rows('x_first'), [], 'the name of the first copy goes too');
-            assert.strictEqual((await recordEvent(store, ended(36, 'old_x', X, '2026-10-06T10:00:00.000Z'))).outcome, 'ignored:erased', 'and X is fenced from now on');
             // A still erased, B, C and D untouched by the backfill.
             assert.deepStrictEqual(await rows('bob'), before.bob);
             assert.deepStrictEqual(await rows('shared_day'), ['2026-11-05:7']);
             // Run again: nothing more goes.
             await db.exec(sql);
             assert.deepStrictEqual(await rows('old_x'), ['2026-10-02:7', '2026-10-04:7']);
+        });
+
+        await check("the backfill writes no tombstone, so eraseEarlier still erases the rest of that deletion and fences it", async () => {
+            const tombstones = await db.value('SELECT COUNT(*)::int AS n FROM report_erased_subjects');
+            assert.strictEqual(await accountData.eraseEarlier(db), 1, 'X is still to be erased in full');
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_me_stats WHERE subject = $1', [X]), 0, "X's stats snapshot goes");
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [X]), 0, "X's stream rows go");
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_erased_subjects'), tombstones + 1);
+            assert.strictEqual((await recordEvent(store, ended(36, 'old_x', X, '2026-10-06T10:00:00.000Z'))).outcome, 'ignored:erased', 'and X is fenced from now on');
+            assert.deepStrictEqual(await rows('old_x'), ['2026-10-02:7', '2026-10-04:7']);
+            assert.strictEqual(await accountData.eraseEarlier(db), 0, 'once');
+        });
+
+        await check("a deletion applied with the fences but without this erase (tombstone written, stream rows gone) is backfilled through the raw copies", async () => {
+            const Z = ids.newId('user');
+            await recordEvent(store, ended(40, 'zed', Z, '2026-10-07T10:00:00.000Z'));
+            await recordEvent(store, ended(41, 'zed', B, '2026-10-08T10:00:00.000Z'));
+            await db.tx(async (t) => {
+                await markErased(t, [Z]);
+                await t.exec('DELETE FROM report_streams WHERE creator_subject = $1', [Z]);
+                await t.exec(`INSERT INTO account_data_events (id, kind, subject, outcome) VALUES ('del_${Z.slice(4)}', 'deletion', '${Z}', '{}'::jsonb)`);
+            });
+            assert.deepStrictEqual(await rows('zed'), ['2026-10-07:7', '2026-10-08:7']);
+            await db.exec(sql);
+            assert.deepStrictEqual(await rows('zed'), ['2026-10-08:7'], "Z's day goes, B's stays");
         });
     } finally {
         await testdatabase.close?.();
