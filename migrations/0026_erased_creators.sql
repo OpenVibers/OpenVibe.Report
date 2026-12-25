@@ -16,14 +16,16 @@ CREATE TABLE IF NOT EXISTS report_erased_streams (
     erased_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Their streams: the rows still there, the raw copies that name them, and the public rows keyed by their id's hash.
+-- Their streams: the rows still there, the raw copies that name them (a started copy may be a stream's only trace,
+-- and an anonymous correction may have left its row with no creator), and the public rows keyed by their id's hash.
 INSERT INTO report_erased_streams (stream_id)
     SELECT stream_id FROM report_streams
         WHERE regexp_replace(creator_subject, '^user:', '') IN (SELECT regexp_replace(btrim(subject), '^user:', '') FROM account_data_events WHERE kind = 'deletion')
     UNION
-    SELECT (payload ->> 'stream_id')::bigint FROM report_events
+    SELECT ltrim(btrim(payload ->> 'stream_id'), '0')::bigint FROM report_events
         WHERE topic IN ('live.stream.ended', 'live.stream.started')
-          AND payload ->> 'stream_id' ~ '^[1-9][0-9]{0,17}$'
+          AND CASE WHEN ltrim(btrim(payload ->> 'stream_id'), '0') ~ '^[1-9][0-9]{0,18}$'
+                   THEN ltrim(btrim(payload ->> 'stream_id'), '0')::numeric <= 9223372036854775807 ELSE false END
           AND regexp_replace(payload -> 'channel' -> 'subject' ->> 'id', '^user:', '') IN (SELECT regexp_replace(btrim(subject), '^user:', '') FROM account_data_events WHERE kind = 'deletion')
     UNION
     SELECT stream_id FROM report_public_live_streams
@@ -34,11 +36,13 @@ INSERT INTO report_erased_streams (stream_id)
 DELETE FROM report_events
     WHERE topic IN ('live.stream.ended', 'live.stream.started')
       AND (regexp_replace(payload -> 'channel' -> 'subject' ->> 'id', '^user:', '') IN (SELECT regexp_replace(btrim(subject), '^user:', '') FROM account_data_events WHERE kind = 'deletion')
-           OR payload ->> 'stream_id' IN (SELECT stream_id::text FROM report_erased_streams));
+           OR ltrim(btrim(payload ->> 'stream_id'), '0') IN (SELECT stream_id::text FROM report_erased_streams));
 
 DELETE FROM report_public_live_streams
     WHERE creator_key IN (SELECT encode(sha256(convert_to('subject:' || regexp_replace(btrim(subject), '^user:', ''), 'UTF8')), 'hex') FROM account_data_events WHERE kind = 'deletion')
        OR stream_id IN (SELECT stream_id FROM report_erased_streams);
 
+-- By creator or by stream: a row an anonymous correction left with no creator is found through its stream's fence.
 DELETE FROM report_streams
-    WHERE regexp_replace(creator_subject, '^user:', '') IN (SELECT regexp_replace(btrim(subject), '^user:', '') FROM account_data_events WHERE kind = 'deletion');
+    WHERE regexp_replace(creator_subject, '^user:', '') IN (SELECT regexp_replace(btrim(subject), '^user:', '') FROM account_data_events WHERE kind = 'deletion')
+       OR stream_id IN (SELECT stream_id FROM report_erased_streams);

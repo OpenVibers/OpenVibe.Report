@@ -143,10 +143,12 @@ async function startNetworkStub() {
         });
 
         const deleteAccount = async (subject, aliases = []) => {
-            const ev = { event_id: `evt_${ids.ulid()}`, event_type: 'network.account.deleted', source: 'network', payload: { deletion_id: `del_${ids.ulid()}`, subject, aliases } };
+            const deletionId = `del_${ids.ulid()}`;
+            const ev = { event_id: `evt_${ids.ulid()}`, event_type: 'network.account.deleted', source: 'network', payload: { deletion_id: deletionId, subject, aliases } };
             const body = JSON.stringify({ event: ev, seq: 1 });
             const res = await t.get('/internal/account-events', { method: 'POST', body, headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(body, SECRET) } });
             assert.strictEqual(res.status, 200, res.text);
+            return deletionId;
         };
         const named = (id) => count('SELECT COUNT(*)::int AS n FROM report_events WHERE payload::text LIKE $1', [`%${id}%`]);
 
@@ -192,6 +194,71 @@ async function startNetworkStub() {
             assert.strictEqual((await recordEvent(store, other)).outcome, 'stream:recorded');
         });
 
+        // Streams that only a raw copy ties to their creator (review of #502). Each creator is deleted on their own.
+        const startedCopy = (eventId, streamId, channel) => ({ event_id: eventId, event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-22T09:00:00.000Z',
+            payload: { stream_id: streamId, channel, title: 'streams' } });
+        const unnamedEnded = (eventId, streamId, who, name) => ({ ...ended(streamId, who, name, '2026-12-22'), event_id: eventId,
+            payload: { ...ended(streamId, who, name, '2026-12-22').payload, channel: { username: name, display_name: name } } });
+        const daySum = (name) => count("SELECT COALESCE(SUM(value), 0)::int AS n FROM report_metric_days WHERE metric = 'streams' AND scope = 'channel' AND scope_id = $1", [name]);
+        const fencedIds = async (list) => (await db.prepare(`SELECT stream_id::text AS id FROM report_erased_streams WHERE stream_id::text IN (${list.map(() => '?').join(', ')}) ORDER BY stream_id`).all(...list)).map((r) => r.id);
+
+        await check('a stream whose only copy is a started copy naming the creator is fenced: its later unnamed ended copy writes nothing', async () => {
+            const F = ids.newId('user');
+            assert.strictEqual((await recordEvent(store, startedCopy('evt_FSTART1001', 1001, { username: 'fay_live', subject: { type: 'user', id: F } }))).outcome, 'event:recorded');
+            await deleteAccount(F);
+            assert.deepStrictEqual(await fencedIds(['1001']), ['1001'], 'the stream is fenced');
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id = 'evt_FSTART1001'"), 0);
+            const before = await daySum('fay_live');
+            assert.strictEqual((await recordEvent(store, unnamedEnded('evt_FLATE1001', 1001, F, 'fay_live'))).outcome, 'ignored:erased');
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id = 1001'), 0, 'no stream row with a null creator');
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id = 'evt_FLATE1001'"), 0, 'no raw copy');
+            assert.strictEqual(await daySum('fay_live'), before, 'no day count');
+        });
+
+        await check("a row an anonymous correction left with no creator is the creator's: exported, erased, counted and fenced", async () => {
+            const H = ids.newId('user');
+            assert.strictEqual((await recordEvent(store, ended(1002, H, 'hal_live', '2026-12-22'))).outcome, 'stream:recorded');
+            assert.strictEqual((await recordEvent(store, unnamedEnded('evt_HANON1002', 1002, H, 'hal_live'))).outcome, 'stream:updated');
+            assert.strictEqual(await db.value('SELECT creator_subject FROM report_streams WHERE stream_id = 1002'), null, 'the correction left the row unnamed');
+            // The export carries it: the copy has exactly the rows the deletion removes.
+            const files = await require('../server/identity/creator-streams').exportStreams(db, H);
+            assert.deepStrictEqual(files.flatMap((f) => f.content.map((r) => Number(r.stream_id))), [1002], JSON.stringify(files));
+            const deletionId = await deleteAccount(H);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id = 1002'), 0, "H's unnamed row is erased");
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id IN ('evt_RAW1002', 'evt_HANON1002')"), 0, 'both raw copies are erased');
+            assert.deepStrictEqual(await fencedIds(['1002']), ['1002']);
+            const confirm = stub.calls.find((c) => c.url === `/internal/account-deletions/${deletionId}/confirmations`);
+            assert.ok(confirm, 'the deletion is confirmed');
+            assert.match(JSON.stringify(confirm.body), /"report_streams":1/, 'the unnamed row is counted');
+            assert.strictEqual((await recordEvent(store, unnamedEnded('evt_HLATE1002', 1002, H, 'hal_live'))).outcome, 'ignored:erased');
+        });
+
+        await check("a stream id past JS's safe integers is fenced by its bigint, however a later copy writes it", async () => {
+            const J = ids.newId('user');
+            const BIG = '9223372036854775000';   // ingest records no stream row for it, only the raw copy
+            assert.strictEqual((await recordEvent(store, startedCopy('evt_JSTARTBIG', BIG, { username: 'jo_live', subject: { type: 'user', id: J } }))).outcome, 'event:recorded');
+            await deleteAccount(J);
+            assert.deepStrictEqual(await fencedIds([BIG]), [BIG], 'the stream is fenced');
+            for (const ev of [startedCopy('evt_JLATEBIG', BIG, { username: 'jo_live' }), startedCopy('evt_JLATEBIG0', ` 00${BIG}`, { username: 'jo_live' })]) {
+                assert.strictEqual((await recordEvent(store, ev)).outcome, 'ignored:erased', ev.event_id);
+            }
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id LIKE 'evt_J%'"), 0, 'no raw copy of it is left');
+        });
+
+        await check('a stream copy that names neither a creator nor a stream keeps nothing, not even a raw copy naming the channel (review of #502)', async () => {
+            const bare = [
+                { event_id: 'evt_NOSTREAM1', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-22T09:00:00.000Z', payload: { channel: { username: 'gus_live' } } },
+                { event_id: 'evt_NOSTREAM2', event_type: 'live.stream.ended', source: 'live', occurred_at: '2026-12-22T10:00:00.000Z', payload: { stream_id: 'x1', channel: { username: 'gus_live' } } },
+                { event_id: 'evt_NOSTREAM3', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-22T09:00:00.000Z', payload: { stream_id: '99999999999999999999', channel: { username: 'gus_live' } } },
+            ];
+            for (const ev of bare) assert.strictEqual((await recordEvent(store, ev)).outcome, 'ignored:payload', ev.event_id);
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id LIKE 'evt_NOSTREAM%'"), 0);
+            assert.strictEqual((await recordEvent(store, bare[0])).duplicate, true, 'the id is still seen once');
+            // A copy naming a creator, or a stream, is kept as before.
+            const kept = { event_id: 'evt_GUSSTART', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-22T09:00:00.000Z', payload: { stream_id: 1101, channel: { username: 'gus_live' } } };
+            assert.strictEqual((await recordEvent(store, kept)).outcome, 'event:recorded');
+        });
+
         await check('deletions applied before this release: the migration erases their stream facts and fences their streams, and the AI meter job still erases the rest (main #485)', async () => {
             // D: deleted by the release before #485 (no tombstone), its stream facts and an AI meter record untouched.
             const D = ids.newId('user');
@@ -206,14 +273,24 @@ async function startNetworkStub() {
             await recordEvent(store, { event_id: 'evt_RAWSTART851', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-20T09:00:00.000Z', payload: { stream_id: 851 } });
             await db.exec("INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'deletion', $2, '{}'::jsonb, now())", [`del_${ids.ulid()}`, `user:${E}`]);
             await store.tx(async (tx) => { await markErased(tx, [E]); await tx.exec('DELETE FROM report_streams WHERE creator_subject = $1', [E]); });
+            // G: deleted by #485's release too, but an anonymous correction had left G's row 861 with no creator, so
+            // that release kept it; only the raw copy naming G ties it to G.
+            const G = ids.newId('user');
+            await recordEvent(store, ended(861, G, 'gina_live'));
+            await recordEvent(store, { ...ended(861, G, 'gina_live'), event_id: 'evt_ANONG861', payload: { ...ended(861, G, 'gina_live').payload, channel: { username: 'gina_live' } } });
+            await db.exec("INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'deletion', $2, '{}'::jsonb, now())", [`del_${ids.ulid()}`, G]);
+            await store.tx(async (tx) => { await markErased(tx, [G]); await tx.exec('DELETE FROM report_streams WHERE creator_subject = $1', [G]); });
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id = 861 AND creator_subject IS NULL'), 1);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [D]), 1);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id = 851'), 1);
 
-            const sql = require('fs').readFileSync(require('path').join(__dirname, '..', 'migrations', '0025_erased_creators.sql'), 'utf8');
+            const sql = require('fs').readFileSync(require('path').join(__dirname, '..', 'migrations', '0026_erased_creators.sql'), 'utf8');
             for (const stmt of sql.split(/;\s*\n/).map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter(Boolean)) await db.exec(stmt);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [D]), 0);
             assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id IN ('evt_RAW801', 'evt_RAWSTART801', 'evt_RAW851', 'evt_RAWSTART851')"), 0);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id IN (801, 851)'), 0);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id = 861'), 0, "G's unnamed row goes through its stream's fence");
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id IN ('evt_RAW861', 'evt_ANONG861')"), 0);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [B]), 2, "B's streams stay");
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id = 601'), 1, "B's public row stays");
             const anon = (id, who, name) => ({ ...ended(id, who, name), event_id: `evt_ANON${id}`, payload: { ...ended(id, who, name).payload, channel: { username: name } } });

@@ -180,10 +180,13 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
   count it twice.
 - An account deletion erases the creator's `report_streams` rows, the raw `live.stream.*` copies in `report_events`
   that name them or their streams, and their public dataset rows (`report_public_live_streams`, keyed by a hash of the
-  id). Network-wide numbers do not move ([server/analytics/raw-events.js](server/analytics/raw-events.js)). The erased
+  id). The creator's streams are found through any of the three, so a stream known only from a `live.stream.started`
+  copy naming them, or a row an anonymous correction left with no creator, goes too (and is in their export); a
+  stream copy that names neither a creator nor a stream is not kept. Network-wide numbers do not move
+  ([server/analytics/raw-events.js](server/analytics/raw-events.js)). The erased
   ids are kept only as hashes (`report_erased_subjects`) and the erased streams by id (`report_erased_streams`), so a
   `live.stream.*` event naming one of them, or about one of those streams without naming its creator, that arrives
-  later writes nothing. For the deletions an earlier release applied, migration `0025` erases the raw copies and public
+  later writes nothing. For the deletions an earlier release applied, migration `0026` erases the raw copies and public
   rows once and fences their streams; the AI meter's job (`eraseEarlier`) erases the rest and writes the tombstone.
 - The raw copies in `report_events` are an audit trail nothing reads back. With `REPORT_EVENTS_RETENTION_DAYS` set,
   every topic's copy goes once its event time or arrival is older than that (at least 7 days); off by default.

@@ -128,11 +128,12 @@ async function eraseExtra(t, subjects, counts) {
     // The other copies of the creator's stream facts: the raw live.stream.* copies and the public rows keyed by the
     // id's hash, found through the streams below, which are still there (server/analytics/raw-events.js). It also
     // fences those streams by id against a late copy that does not name the creator.
-    const streamCopies = await eraseCreator(t, subjects);
+    const { counts: streamCopies, streamIds } = await eraseCreator(t, subjects);
     for (const [k, n] of Object.entries(streamCopies)) counted.add(counted.erased, k, n);
-    // Last, so any step above that reads the creator's streams still finds them. These are the rows the export carries.
+    // Last, so any step above that reads the creator's streams still finds them. These are the rows the export carries:
+    // the rows naming the creator and every row of a stream found above (one an anonymous correction left unnamed).
     // An earlier-release deletion (eraseEarlier) sends no confirmation, so it has no counts to add to.
-    await creatorStreams.eraseStreams(t, subjects, counted);
+    await creatorStreams.eraseStreams(t, subjects, counted, streamIds);
 }
 
 /**

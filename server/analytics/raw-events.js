@@ -8,10 +8,13 @@
  * (creator_subject, the channel, the title), the raw event copy in report_events (payload.channel.subject.id) and,
  * for a public stream, a report_public_live_streams row whose creator_key is the SHA-256 of that id (anyone who knows
  * the id can rebuild it). They are the creator's rows, so all three go with the account: every stream the account (or
- * an account merged into it) made, every live.stream.* copy that names it or is about one of those streams, and the
- * public rows by key or stream. The report_streams rows themselves are exported and erased by
- * server/identity/creator-streams.js as the deletion's last step; eraseCreator runs just before it, so it still finds
- * the streams it fences and whose copies it erases. Network-wide numbers come from Network's own stats and do not move.
+ * an account merged into it) made, found through any of the three (creatorStreamIds: a live.stream.started copy is
+ * the only trace of a stream whose ended copy has not arrived, and an anonymous correction leaves the stream row
+ * with no creator), every live.stream.* copy that names it or is about one of those streams, the public rows by key
+ * or stream, and the report_streams rows by creator or stream. The report_streams rows themselves are exported and
+ * erased by server/identity/creator-streams.js as the deletion's last step; eraseCreator runs just before it, so it
+ * still finds the streams it fences and whose copies it erases. A stream copy that names neither a creator nor a
+ * stream is not kept at all: no deletion could find it. Network-wide numbers come from Network's own stats and do not move.
  * The channel/day counts keyed by the username stay for now (a released username may belong to someone else by then).
  *
  * The erasure stays. The deletion records each subject it erased (the account and its aliases) in
@@ -23,7 +26,7 @@
  * deletion's transaction holds advisory lock ERASE_LOCK exclusively from its first statement (account-data lockingDb)
  * and ingest shares it, so an event racing the deletion either commits first and is erased with the rest, or waits and
  * is refused. Deletions an earlier release applied: one without a tombstone is erased by account-data eraseEarlier
- * (the AI meter's job), which runs eraseCreator like a deletion now; migrations/0025_erased_creators.sql erases the
+ * (the AI meter's job), which runs eraseCreator like a deletion now; migrations/0026_erased_creators.sql erases the
  * raw copies and public rows of every earlier deletion once and fences its streams, including those whose stream rows
  * a release with tombstones but without this erasure already removed.
  *
@@ -49,25 +52,74 @@ function subjectForms(subjects) {
 /** The public dataset's opaque creator key for a bare usr_ id (the same hash ingest writes). */
 const creatorKeyOf = (id) => crypto.createHash('sha256').update(`subject:${id}`).digest('hex');
 
+const MAX_BIGINT = 9223372036854775807n;
+/**
+ * A stream id as the text report_erased_streams and a raw copy's payload->>'stream_id' compare (leading zeros and
+ * spaces dropped), or null when it is not a positive bigint. Not only JS-safe integers: a larger id Live might issue
+ * is fenced and erased the same way, though ingest records no stream row for it.
+ */
+function streamKey(value) {
+    let s = '';
+    if (typeof value === 'number') s = Number.isInteger(value) && value > 0 ? BigInt(value).toString() : '';
+    else if (typeof value === 'string') s = value.trim().replace(/^0+/, '');
+    if (!/^[1-9][0-9]{0,18}$/.test(s) || BigInt(s) > MAX_BIGINT) return null;
+    return s;
+}
+// The same key in SQL, for a raw copy's payload (streamKey applies the range check to what it returns).
+const PAYLOAD_STREAM_KEY = "ltrim(btrim(payload->>'stream_id'), '0')";
+
+/**
+ * Every stream that is the creator's, as stream keys: the report_streams rows naming them, every live.stream.* raw
+ * copy naming them (a started copy whose ended copy has not arrived yet, an ended copy whose row a later anonymous
+ * correction left with no creator) and the public rows keyed by their id's hash. The export and the deletion take
+ * the same streams (server/identity/creator-streams.js).
+ */
+async function creatorStreamIds(q, subjects) {
+    const { ids, forms } = subjectForms(subjects);
+    if (!ids.length) return [];
+    const rows = await q.many(`SELECT stream_id::text AS id FROM report_streams WHERE creator_subject = ANY($1::text[])
+        UNION SELECT ${PAYLOAD_STREAM_KEY} AS id FROM report_events
+            WHERE topic = ANY($2::text[]) AND payload->'channel'->'subject'->>'id' = ANY($1::text[])
+        UNION SELECT stream_id::text AS id FROM report_public_live_streams WHERE creator_key = ANY($3::text[])`,
+    [forms, STREAM_TOPICS, ids.map(creatorKeyOf)]);
+    return [...new Set(rows.map((r) => streamKey(r.id)).filter(Boolean))];
+}
+
 /**
  * Inside the deletion's transaction (it holds ERASE_LOCK and has written the tombstones, account-data eraseExtra),
- * before the creator's report_streams rows are erased (creator-streams.eraseStreams): the stream fences, the raw
- * copies and the public rows of those streams.
+ * before the creator's report_streams rows are erased (creator-streams.eraseStreams, given the stream ids returned
+ * here): the stream fences, the raw copies and the public rows of those streams.
  */
 async function eraseCreator(t, subjects) {
     const { ids, forms } = subjectForms(subjects);
-    if (!ids.length) return { report_events: 0, report_public_live_streams: 0 };
-    const streamIds = (await t.many('SELECT stream_id FROM report_streams WHERE creator_subject = ANY($1::text[])', [forms]))
-        .map((r) => String(r.stream_id));
+    if (!ids.length) return { counts: { report_events: 0, report_public_live_streams: 0 }, streamIds: [] };
+    const streamIds = await creatorStreamIds(t, subjects);
     // The streams are fenced too: a later copy about one of them that does not name the creator writes nothing either.
     for (const streamId of streamIds) {
         await t.exec('INSERT INTO report_erased_streams (stream_id) VALUES ($1::bigint) ON CONFLICT (stream_id) DO NOTHING', [streamId]);
     }
     const events = await t.exec(`DELETE FROM report_events WHERE topic = ANY($1::text[])
-        AND (payload->'channel'->'subject'->>'id' = ANY($2::text[]) OR payload->>'stream_id' = ANY($3::text[]))`, [STREAM_TOPICS, forms, streamIds]);
+        AND (payload->'channel'->'subject'->>'id' = ANY($2::text[]) OR ${PAYLOAD_STREAM_KEY} = ANY($3::text[]))`, [STREAM_TOPICS, forms, streamIds]);
     const publicRows = await t.exec('DELETE FROM report_public_live_streams WHERE creator_key = ANY($1::text[]) OR stream_id::text = ANY($2::text[])',
         [ids.map(creatorKeyOf), streamIds]);
-    return { report_events: Number(events) || 0, report_public_live_streams: Number(publicRows) || 0 };
+    return { counts: { report_events: Number(events) || 0, report_public_live_streams: Number(publicRows) || 0 }, streamIds };
+}
+
+/** The creator a live.stream.* payload names (bare usr_ id, or '') and its stream key (or null). */
+function streamFacts(payload) {
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const channel = p.channel && typeof p.channel === 'object' ? p.channel : null;
+    const subject = channel && channel.subject && typeof channel.subject === 'object' ? channel.subject : null;
+    return { id: subject ? bare(subject.id) : '', key: streamKey(p.stream_id) };
+}
+
+/**
+ * False when a live.stream.* payload names neither a creator nor a stream: no deletion could ever find its raw copy
+ * (it may still carry the channel's username), so ingest keeps nothing of it.
+ */
+function streamTraceable(payload) {
+    const { id, key } = streamFacts(payload);
+    return Boolean(id || key);
 }
 
 /**
@@ -76,16 +128,11 @@ async function eraseCreator(t, subjects) {
  * shared first, so a deletion in flight finishes before the answer.
  */
 async function creatorErased(t, payload) {
-    const p = payload && typeof payload === 'object' ? payload : {};
-    const channel = p.channel && typeof p.channel === 'object' ? p.channel : null;
-    const subject = channel && channel.subject && typeof channel.subject === 'object' ? channel.subject : null;
-    const id = subject ? bare(subject.id) : '';
-    const streamId = Number(p.stream_id);
-    const hasStream = Number.isSafeInteger(streamId) && streamId > 0;
-    if (!id && !hasStream) return false;
+    const { id, key } = streamFacts(payload);
+    if (!id && !key) return false;
     await t.prepare('SELECT pg_advisory_xact_lock_shared(?::bigint)').get(ERASE_LOCK);
     if (id && await t.prepare('SELECT 1 AS erased FROM report_erased_subjects WHERE subject_sha256 = ?').get(erasedKey(id))) return true;
-    return Boolean(hasStream && await t.prepare('SELECT 1 AS erased FROM report_erased_streams WHERE stream_id = ?::bigint').get(streamId));
+    return Boolean(key && await t.prepare('SELECT 1 AS erased FROM report_erased_streams WHERE stream_id = ?::bigint').get(key));
 }
 
 /** The retention in days, or 0 when it is off. A value below the floor is raised to it. */
@@ -109,4 +156,4 @@ async function pruneEvents(store, { days = 0, now = Date.now() } = {}) {
     return { off: false, pruned, days: keep, floor };
 }
 
-module.exports = { eraseCreator, creatorErased, erasedKey, pruneEvents, retentionDays, creatorKeyOf, subjectForms, STREAM_TOPICS, MIN_RETENTION_DAYS, ERASE_LOCK };
+module.exports = { eraseCreator, creatorStreamIds, creatorErased, streamTraceable, streamKey, erasedKey, pruneEvents, retentionDays, creatorKeyOf, subjectForms, STREAM_TOPICS, MIN_RETENTION_DAYS, ERASE_LOCK };
