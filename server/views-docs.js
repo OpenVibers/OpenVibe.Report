@@ -82,13 +82,38 @@ function validTotals(totals) {
 /** Totals Media left out are no counts (each reads Not reported), never a reason to drop the rows it did send. */
 const sentTotals = (totals) => (totals === undefined || totals === null ? {} : totals);
 
+// Media's computed_at (Media #823): a plain UTC ISO time with milliseconds or none, nothing looser that Date.parse
+// would still read (a bare "1" is 2001).
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
 /**
- * With a clock, note when each count read came back; the document's read_at is the earliest of them, so "Updated"
- * never claims the numbers are fresher than the oldest one on the page, and a slower read beside them cannot move it.
+ * When Media computed one answer, from its own `computed_at`, or null when it did not say (a Media from before #823)
+ * or said something that is not a time. Never later than `readMs`, the moment the answer reached Report: a Media
+ * clock running ahead cannot make the numbers look fresher than they arrived.
+ */
+function computedAtOf(answer, readMs) {
+    const raw = answer && answer.computed_at;
+    if (typeof raw !== 'string' || !ISO_UTC.test(raw)) return null;
+    const t = Date.parse(raw);
+    if (!Number.isFinite(t) || t <= 0) return null;
+    return Number.isFinite(readMs) && readMs > 0 ? Math.min(t, readMs) : t;
+}
+
+/**
+ * With a clock, note how old each count read is: the time Media computed it (its `computed_at`), else the moment it
+ * came back. The document's read_at is the earliest of them, so "Updated" never claims the numbers are fresher than
+ * the oldest one on the page, and a slower read beside them cannot move it.
  */
 function readClock(clock) {
     const stamps = [];
-    const seen = (promise) => (clock ? Promise.resolve(promise).then((answer) => { if (answer) stamps.push(Number(clock())); return answer; }) : promise);
+    const seen = (promise) => (clock ? Promise.resolve(promise).then((answer) => {
+        if (answer) {
+            const arrived = Number(clock());
+            const computed = computedAtOf(answer, arrived);
+            stamps.push(computed != null ? computed : arrived);
+        }
+        return answer;
+    }) : promise);
     const readAt = () => {
         const ok = stamps.filter((t) => Number.isFinite(t) && t > 0);
         return ok.length ? Math.min(...ok) : null;
@@ -251,4 +276,4 @@ function itemCsv(doc) {
     return dailyCsv(doc && doc.by_day);
 }
 
-module.exports = { isViewsAdmin, viewDays, meDoc, meCsv, itemCsv, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };
+module.exports = { computedAtOf, isViewsAdmin, viewDays, meDoc, meCsv, itemCsv, refOf, itemDoc, curveOf, liveNowOf, validTotals, inflationOf, MIN_PEOPLE };

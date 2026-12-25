@@ -18,6 +18,7 @@
  */
 
 const { recordPerformance, recordTask, performance } = require('./ai-performance');
+const { ERASE_LOCK, subjectForms, isErased, markErased } = require('../identity/erased');
 
 const GROUPS = { day: 'day', site: 'attribution', model: 'model', system: 'system', paid_by: 'paid_by' };
 /** The groups a person may ask for their own rows. */
@@ -34,6 +35,28 @@ const EMPTY = '';
 const SQL_EMPTY = String.fromCharCode(39, 39);
 const q = String.fromCharCode(39);
 
+/**
+ * What a raw record says about its own evidence (plan 107), by the same rule as the accounts table: a call is priced
+ * only under a typed price source (models, pricing, flat: a $0 there is a typed price) or with a recorded list cost.
+ * Any other call came with zeros for money it never knew, whatever source it names (empty, 'unknown', 'unpriced', or
+ * 'no cache price', which OpenVibe.AI's pricesOf() also answers when it had no rate card at all): its $0 is not a
+ * verified $0. A call with no token, image or media count at all came with no usage count: its 0 is not a verified zero.
+ */
+const PRICED_SQL = '(price_source IN (' + TYPED_PRICE_SOURCES.map((s) => q + s + q).join(', ') + ') OR list_cost_usd > 0)';
+const UNPRICED_SQL = '(NOT ' + PRICED_SQL + ')';
+const UNTOKENED_SQL = '(tokens_input + tokens_output + tokens_reasoning + tokens_cache_read + tokens_cache_write + images) = 0'
+    + ' AND audio_seconds = 0 AND video_seconds = 0';
+const EVIDENCE_RAW = 'SUM(CASE WHEN ' + UNPRICED_SQL + ' THEN 1 ELSE 0 END)::bigint AS unpriced,'
+    + ' SUM(CASE WHEN ' + UNTOKENED_SQL + ' THEN 1 ELSE 0 END)::bigint AS untokened';
+/**
+ * The same from the roll-ups. A row rolled up before the roll-ups kept their evidence (NULL) counts every call as
+ * unpriced, never as priced; its calls had no count when every count in the row is zero.
+ */
+const EVIDENCE_DAYS = 'SUM(COALESCE(unpriced_calls, calls))::bigint AS unpriced,'
+    + ' SUM(COALESCE(untokened_calls, CASE WHEN ' + UNTOKENED_SQL + ' THEN calls ELSE 0 END))::bigint AS untokened';
+/** The payers whose calls OpenVibe charges: an unpriced call on one of them makes the charge unknown. */
+const PAYING = Object.freeze(['openvibe_key', 'network_allowance']);
+
 const num = (v) => (v === null || v === undefined || v === '' ? 0 : (Number.isFinite(Number(v)) ? Number(v) : 0));
 const int = (v) => Math.trunc(num(v));
 /** Six decimals, the way money is written here. */
@@ -44,6 +67,19 @@ const recordKey = (p) => `${String(p.system || 'ai')}|${p.run_id || p.turn_id ||
 
 /** The day of a timestamp (YYYY-MM-DD). */
 const dayOf = (v) => (v instanceof Date ? v : new Date(v)).toISOString().slice(0, 10);
+
+/**
+ * The first day the raw records are kept on: the one cutoff of the retention. prune() deletes the days before it,
+ * and the account export and a person's own rows read only from it, so an expired record is never answered with
+ * even when the prune has not run yet. A raw event copy of a call goes with its record, never on a date of its own.
+ */
+const rawFloor = (now = Date.now(), days = RAW_RETENTION_DAYS) => dayOf(Number(now) - Math.max(1, Number(days) || RAW_RETENTION_DAYS) * DAY_MS);
+
+/**
+ * The record key of a raw ai.call.recorded copy in report_events (alias e), the way recordKey() builds it. A copy
+ * whose key matches no record goes at once: the mismatch errs on the side of erasing.
+ */
+const COPY_KEY_SQL = "COALESCE(NULLIF(e.payload->>'system', ''), 'ai') || '|' || COALESCE(NULLIF(e.payload->>'run_id', ''), NULLIF(e.payload->>'turn_id', ''), '')";
 
 /** The Monday of the week a day falls in. */
 const weekOf = (day) => {
@@ -81,7 +117,11 @@ async function recordUsage(t, payload, { occurredAt = null, source = 'events' } 
             p.error_class == null ? null : text(p.error_class, 60), p.fallbacks == null ? null : int(p.fallbacks),
             p.cache_hit === true ? true : p.cache_hit === false ? false : null, p.tool_calls == null ? null : int(p.tool_calls),
             p.region == null ? null : text(p.region, 40), at, day, String(source || 'events'));
-    if (!Number(r && r.changes)) return 'usage:duplicate';
+    if (!Number(r && r.changes)) {
+        // An erased person's call delivered late is not written (migrations/0023, server/identity/erased.js).
+        if (p.subject && await isErased(t, p.subject)) return 'usage:erased';
+        return 'usage:duplicate';
+    }
     await recordPerformance(t, p, day);
     await recordTask(t, p, day);
     return 'usage:recorded';
@@ -95,19 +135,20 @@ async function rollupDay(store, day) {
         + ' SUM(tokens_cache_read)::bigint AS tokens_cache_read, SUM(tokens_cache_write)::bigint AS tokens_cache_write,'
         + ' SUM(images)::bigint AS images, SUM(audio_seconds) AS audio_seconds, SUM(video_seconds) AS video_seconds,'
         + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd,'
-        + ' SUM(COALESCE(latency_ms, 0))::bigint AS latency_ms, SUM(attempts)::bigint AS attempts'
+        + ' SUM(COALESCE(latency_ms, 0))::bigint AS latency_ms, SUM(attempts)::bigint AS attempts, ' + EVIDENCE_RAW
         + ' FROM report_ai_usage WHERE day = ?::date GROUP BY day, subject, attribution, system, surface, provider, model, paid_by';
     const rows = await store.db.prepare(sql).all(day);
     await store.db.prepare('DELETE FROM report_ai_usage_days WHERE day = ?::date').run(day);
     const insert = 'INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, paid_by, calls, tokens_input, tokens_output,'
         + ' tokens_reasoning, tokens_cache_read, tokens_cache_write, images, audio_seconds, video_seconds, list_cost_usd, charged_usd, fee_usd, cache_saved_usd,'
-        + ' latency_ms, attempts, updated_at)'
-        + ' VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())';
+        + ' latency_ms, attempts, unpriced_calls, untokened_calls, updated_at)'
+        + ' VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())';
     for (const r of rows) {
         await store.db.prepare(insert)
             .run(r.day, r.subject, r.attribution, r.system, r.surface, r.provider, r.model, r.paid_by, r.calls, r.tokens_input, r.tokens_output,
                 r.tokens_reasoning, r.tokens_cache_read, r.tokens_cache_write, r.images, r.audio_seconds, r.video_seconds,
-                money(r.list_cost_usd), money(r.charged_usd), money(r.fee_usd), money(r.cache_saved_usd), r.latency_ms, r.attempts);
+                money(r.list_cost_usd), money(r.charged_usd), money(r.fee_usd), money(r.cache_saved_usd), r.latency_ms, r.attempts,
+                int(r.unpriced), int(r.untokened));
     }
     return rows.length;
 }
@@ -120,11 +161,20 @@ async function rollup(store, { days = 14 } = {}) {
     return { days: list.length, rows: n };
 }
 
-/** The raw records go after 90 days; the roll-ups stay. */
+/**
+ * The raw records go after 90 days (rawFloor); the roll-ups stay. The raw event copies kept in report_events before
+ * 12-22 (the same calls, naming the person) go with their records in the same transaction: a copy is matched to its
+ * record by the record key, never by a date of its own, so a call and its copy can never expire on different days.
+ */
 async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}) {
-    const floor = new Date(now - days * 86400000).toISOString().slice(0, 10);
-    const r = await store.db.prepare('DELETE FROM report_ai_usage WHERE day < ?::date').run(floor);
-    return { raw: Number(r && r.changes) || 0 };
+    const floor = rawFloor(now, days);
+    const run = typeof store.tx === 'function' ? (fn) => store.tx(fn) : (fn) => fn(store.db);
+    return await run(async (t) => {
+        const r = await t.prepare('DELETE FROM report_ai_usage WHERE day < ?::date').run(floor);
+        const e = await t.prepare("DELETE FROM report_events e WHERE e.topic = 'ai.call.recorded'"
+            + ' AND NOT EXISTS (SELECT 1 FROM report_ai_usage u WHERE u.record_key = ' + COPY_KEY_SQL + ')').run();
+        return { raw: Number(r && r.changes) || 0, events: Number(e && e.changes) || 0, floor };
+    });
 }
 
 /** One row of a group, ready to be answered with. */
@@ -251,12 +301,15 @@ async function openTotals(store, { from = null, to = null } = {}) {
 }
 
 /**
- * ADR-033: a person's own records and roll-ups, for the export of their account. The rows leave with the account.
+ * ADR-033: a person's own records and roll-ups, for the export of their account, in both forms a subject may be
+ * stored in (usr_… and user:usr_…), the same as the account export. The rows leave with the account.
  */
-async function exportFor(store, subject) {
+async function exportFor(store, subject, { now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('exportFor needs a subject');
-    const records = await store.db.prepare('SELECT * FROM report_ai_usage WHERE subject = ? ORDER BY at').all(subject);
-    const days = await store.db.prepare('SELECT * FROM report_ai_usage_days WHERE subject = ? ORDER BY day').all(subject);
+    const forms = subjectForms(subject);
+    // Only the records inside the retention: an expired one the prune has not reached yet is not exported.
+    const records = await store.db.prepare('SELECT * FROM report_ai_usage WHERE subject = ANY(?::text[]) AND day >= ?::date ORDER BY at').all(forms, rawFloor(now, retentionDays));
+    const days = await store.db.prepare('SELECT * FROM report_ai_usage_days WHERE subject = ANY(?::text[]) ORDER BY day').all(forms);
     return {
         subject,
         exported_at: new Date().toISOString(),
@@ -265,12 +318,24 @@ async function exportFor(store, subject) {
     };
 }
 
-/** ADR-033: the same rows are erased with the account. The roll-ups of other people are not touched. */
+/**
+ * ADR-033: the same rows are erased with the account, with any raw event copy of their calls, and the erasure stays:
+ * in one transaction under the erase lock, the subject is recorded erased (server/identity/erased.js) so a call
+ * delivered later, the roll-up after it or an older release's raw copy cannot write them again. The roll-ups of other
+ * people are not touched. The account deletion itself goes through server/identity/account-data.js.
+ */
 async function eraseFor(store, subject) {
     if (!subject) throw new TypeError('eraseFor needs a subject');
-    const records = await store.db.prepare('DELETE FROM report_ai_usage WHERE subject = ?').run(subject);
-    const days = await store.db.prepare('DELETE FROM report_ai_usage_days WHERE subject = ?').run(subject);
-    return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0 };
+    const forms = subjectForms(subject);
+    const run = typeof store.tx === 'function' ? (fn) => store.tx(fn) : (fn) => fn(store.db);
+    return await run(async (t) => {
+        await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
+        await markErased(t, [subject]);
+        const records = await t.prepare('DELETE FROM report_ai_usage WHERE subject = ANY(?::text[])').run(forms);
+        const days = await t.prepare('DELETE FROM report_ai_usage_days WHERE subject = ANY(?::text[])').run(forms);
+        const events = await t.prepare("DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY(?::text[])").run(forms);
+        return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0, events: Number(events && events.changes) || 0 };
+    });
 }
 
 // ── One person's own rows (plan L41 R1) ────────────────────────────────────────────────────────────────────────
@@ -318,10 +383,10 @@ const PERSON_BUCKETS = {
 /** The same measures from the raw records (one row per call) and from the roll-ups (one row per day and group). */
 const PERSON_MEASURES_RAW = 'COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved';
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_RAW;
 const PERSON_MEASURES_DAYS = 'SUM(calls)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved';
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_DAYS;
 
 /** One person's rows of one bucket from one table (the caller passes an internal table and measure). */
 async function personBuckets(store, { table, measure, bucket, subject, from, to }) {
@@ -371,6 +436,14 @@ function roundedPersonMeasure(m) {
     };
 }
 
+/** What one SQL row says about its evidence: the calls without a price and the calls without any count. */
+const emptyEvidence = () => ({ unpriced_calls: 0, untokened_calls: 0 });
+function addEvidence(total, r) {
+    total.unpriced_calls += int(r.unpriced);
+    total.untokened_calls += int(r.untokened);
+    return total;
+}
+
 /** The key of a bucket: the Monday for a week, the month for a month, 'unknown' for an empty provider or surface. */
 function personKey(group, bucket) {
     const value = bucket == null ? EMPTY : String(bucket);
@@ -382,17 +455,23 @@ function personKey(group, bucket) {
 /** What each way of paying cost over the same split of raw and roll-up tables. */
 async function paidByTotals(store, splits, subject) {
     const map = new Map();
+    const ev = new Map();
     for (const split of splits) {
         for (const r of await personBuckets(store, { ...split, bucket: 'paid_by', subject })) {
             const key = String(r.bucket == null ? EMPTY : r.bucket) || 'unknown';
             let m = map.get(key);
-            if (!m) { m = emptyPersonMeasure(); map.set(key, m); }
+            if (!m) { m = emptyPersonMeasure(); map.set(key, m); ev.set(key, emptyEvidence()); }
             addPersonMeasure(m, personMeasure(r));
+            addEvidence(ev.get(key), r);
         }
     }
     const out = {};
-    for (const [key, m] of [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) out[key] = roundedPersonMeasure(m);
-    return out;
+    const evidence = {};
+    for (const [key, m] of [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        out[key] = roundedPersonMeasure(m);
+        evidence[key] = ev.get(key);
+    }
+    return { out, evidence };
 }
 
 /** $0.41, or 'less than $0.01' — never a saving printed as $0.00. */
@@ -410,22 +489,36 @@ function periodText(days) {
     return `in the last ${days} days`;
 }
 
+const callsText = (n) => `${n} ${n === 1 ? 'call' : 'calls'}`;
+
 /**
  * Two or three plain lines worked out from the numbers — rules, never an AI call. With no calls there is one.
+ * The evidence (plan 107) keeps a missing price from reading as a verified $0 or a whole charge: a saving or a charge
+ * over unpriced calls is 'at least' or 'not known', and calls without any count get a line of their own.
  */
-function personInsights({ totals, by_paid_by, days }) {
+function personInsights({ totals, by_paid_by, days, evidence = null }) {
     if (!totals.calls) return ['No AI calls in this window.'];
     const own = by_paid_by.own_key || { calls: 0 };
     const share = Math.round((own.calls / totals.calls) * 100);
+    const unpriced = evidence && evidence.totals ? int(evidence.totals.unpriced_calls) : 0;
+    const untokened = evidence && evidence.totals ? int(evidence.totals.untokened_calls) : 0;
+    const unpricedPaid = evidence && evidence.by_paid_by
+        ? PAYING.reduce((s, k) => s + (evidence.by_paid_by[k] ? int(evidence.by_paid_by[k].unpriced_calls) : 0), 0) : 0;
     const lines = [];
     if (share >= 100) lines.push('All your calls ran on your own keys, so no fee.');
     else if (share > 0) lines.push(`${share}% of your calls ran on your own keys, so no fee on those.`);
     else lines.push('None of your calls ran on your own keys.');
-    if (totals.saved_usd > 0) lines.push(`The cache saved you ${usdText(totals.saved_usd)} ${periodText(days)}.`);
+    if (totals.saved_usd > 0) lines.push(`The cache saved you ${unpriced ? 'at least ' : ''}${usdText(totals.saved_usd)} ${periodText(days)}.`);
+    else if (unpriced) lines.push(`No cache savings on the priced calls; for ${callsText(unpriced)} without a price they are not known.`);
     else lines.push('No cache savings in this window.');
-    if (totals.fee_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, including ${usdText(totals.fee_usd)} in fees.`);
+    if (unpricedPaid) {
+        lines.push(totals.charged_usd > 0
+            ? `Your priced calls cost ${usdText(totals.charged_usd)}${totals.fee_usd > 0 ? `, including ${usdText(totals.fee_usd)} in fees` : ''}; ${callsText(unpricedPaid)} OpenVibe pays for had no price, so the whole charge is not known.`
+            : `What OpenVibe charged is not known: ${callsText(unpricedPaid)} it pays for had no price.`);
+    } else if (totals.fee_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, including ${usdText(totals.fee_usd)} in fees.`);
     else if (totals.charged_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, with no fee.`);
     else lines.push('OpenVibe charged you nothing for these calls.');
+    if (untokened) lines.push(`${callsText(untokened)} came without a token count; the tokens shown leave ${untokened === 1 ? 'it' : 'them'} out.`);
     return lines;
 }
 
@@ -434,12 +527,12 @@ function personInsights({ totals, by_paid_by, days }) {
  * or three plain lines. Raw records answer a range inside the 90-day retention; the roll-ups answer the part
  * beyond it, and `source` says which was read. A subject is required and is never taken from the query.
  */
-async function personUsage(store, { subject, from = null, to = null, group = 'day', now = Date.now() } = {}) {
+async function personUsage(store, { subject, from = null, to = null, group = 'day', now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('personUsage needs a subject');
     if (!PERSON_GROUPS.includes(group)) throw new RangeError('group must be one of ' + PERSON_GROUPS.join(', '));
     const range = personRange({ from, to, now });
     // The raw records run from the retention floor (the day prune keeps) to today; the roll-ups answer before it.
-    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const floor = rawFloor(now, retentionDays);
     const splits = [];
     if (range.from < floor) {
         splits.push({ table: 'report_ai_usage_days', measure: PERSON_MEASURES_DAYS, kind: 'rollups', from: range.from, to: range.to < addDays(floor, -1) ? range.to : addDays(floor, -1) });
@@ -449,18 +542,47 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
     }
     const source = splits.length === 2 ? 'raw+rollups' : splits[0].kind;
     const map = new Map();
+    const ev = new Map();
     for (const split of splits) {
         for (const r of await personBuckets(store, { ...split, bucket: PERSON_BUCKETS[group], subject })) {
             const key = personKey(group, r.bucket);
             let m = map.get(key);
-            if (!m) { m = emptyPersonMeasure(); map.set(key, m); }
+            if (!m) { m = emptyPersonMeasure(); map.set(key, m); ev.set(key, emptyEvidence()); }
             addPersonMeasure(m, personMeasure(r));
+            addEvidence(ev.get(key), r);
         }
     }
     const rows = [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, m]) => ({ key, ...roundedPersonMeasure(m) }));
     const totals = roundedPersonMeasure(rows.reduce((t, r) => addPersonMeasure(t, r), emptyPersonMeasure()));
-    const by_paid_by = await paidByTotals(store, splits, subject);
-    return { group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days }), source };
+    const paid = await paidByTotals(store, splits, subject);
+    const by_paid_by = paid.out;
+    // The evidence beside the measures (plan 107): which calls had no price or no count, per row, per payer and in all.
+    const evidence = {
+        totals: [...ev.values()].reduce((t, e) => ({ unpriced_calls: t.unpriced_calls + e.unpriced_calls, untokened_calls: t.untokened_calls + e.untokened_calls }), emptyEvidence()),
+        rows: Object.fromEntries(ev),
+        by_paid_by: paid.evidence,
+    };
+    // The roll-ups are as fresh as their last roll-up, not as the read: say when that was.
+    let rollupsAt = null;
+    const rolled = splits.find((s) => s.kind === 'rollups');
+    if (rolled) {
+        const r = (await store.db.prepare('SELECT MAX(updated_at) AS at FROM report_ai_usage_days WHERE subject = ? AND day >= ?::date AND day <= ?::date')
+            .all(subject, rolled.from, rolled.to))[0];
+        rollupsAt = r && r.at ? new Date(r.at).toISOString() : null;
+    }
+    return {
+        group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days, evidence }), source,
+        range: { from: range.from, to: range.to, days: range.days }, evidence, rollups_at: rollupsAt,
+    };
+}
+
+/**
+ * The answer as report.ai-usage-me-result publishes it: the window, the evidence and the read times stay with the
+ * pages that render them (the contract is closed); the insight lines already say what the evidence means.
+ */
+function contractBody(result) {
+    const { range, evidence, rollups_at: rollupsAt, read_at: readAt, ...body } = result || {};
+    return body;
 }
 
 /**
@@ -473,17 +595,17 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
  * OpenVibe.AI answers when it had no rate card or an unpriced one), and an account with no priced call has `value_usd: null`.
  * The subject comes from the caller's session, never from a query.
  */
-async function personAccounts(store, { subject, from = null, to = null, now = Date.now() } = {}) {
+async function personAccounts(store, { subject, from = null, to = null, now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('personAccounts needs a subject');
     const range = personRange({ from, to, now });
-    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const floor = rawFloor(now, retentionDays);
     const start = range.from > floor ? range.from : floor;
     const out = { source: 'raw', from: start, to: range.to, read_at: new Date(now).toISOString(), accounts: [] };
     if (range.to < floor) return out;
     // Priced: a typed source (a $0 typed price is a price) or a recorded cost. OpenVibe.AI also names 'no cache
     // price' and 'unpriced' when it had no rate card or an unpriced one; those calls are only priced by a cost.
-    const typed = TYPED_PRICE_SOURCES.map((s) => q + s + q).join(', ');
-    const pricedSql = '(price_source IN (' + typed + ') OR list_cost_usd > 0)';
+    // The rule is the evidence rule above (PRICED_SQL), so this table and the meter's evidence agree on every call.
+    const pricedSql = PRICED_SQL;
     const rows = await store.db.prepare('SELECT paid_by, COALESCE(paid_by_detail, ' + SQL_EMPTY + ') AS detail, price_source,'
         + ' ' + pricedSql + ' AS priced, COUNT(*)::bigint AS calls,'
         + ' SUM(list_cost_usd) AS value, SUM(charged_usd) AS charged, SUM(fee_usd) AS fee,'
@@ -525,12 +647,13 @@ const LARGEST_MAX = 10;
  * the call did not name stays null, never a guess. The raw records reach back 90 days, so `from` is raised to the
  * retention floor and answered as the day it really starts. A subject is required and is never taken from the query.
  */
-async function personLargest(store, { subject, from = null, to = null, limit = 5, now = Date.now() } = {}) {
+async function personLargest(store, { subject, from = null, to = null, limit = 5, now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('personLargest needs a subject');
     const range = personRange({ from, to, now });
-    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const kept = Math.max(1, Number(retentionDays) || RAW_RETENTION_DAYS);
+    const floor = rawFloor(now, kept);
     // A window that ends before the kept days asks for calls that were pruned: not an empty list, a 422.
-    if (range.to < floor) throw new RangeError(`single calls are kept ${RAW_RETENTION_DAYS} days: to must be on or after ${floor}`);
+    if (range.to < floor) throw new RangeError(`single calls are kept ${kept} days: to must be on or after ${floor}`);
     const fromDay = range.from > floor ? range.from : floor;
     const n = Math.max(1, Math.min(LARGEST_MAX, int(limit) || 5));
     const sql = 'SELECT day::text AS day, attribution, model, provider, list_cost_usd, charged_usd, tokens_input, tokens_output, tokens_cache_read'
@@ -555,27 +678,35 @@ async function personLargest(store, { subject, from = null, to = null, limit = 5
 }
 
 /** The ledger as one object: the routes, the job and the account tools share it. */
-function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
+function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETENTION_DAYS, log = console } = {}) {
     if (!store) return null;
+    const days = Math.max(1, Number(retentionDays) || RAW_RETENTION_DAYS);
     return {
         store,
         groups: PERSON_GROUPS,
-        forPerson: (opts = {}) => personUsage(store, { now: now(), ...opts }),
-        largestForPerson: (opts = {}) => personLargest(store, { now: now(), ...opts }),
-        accountsForPerson: (opts = {}) => personAccounts(store, { now: now(), ...opts }),
+        // read_at is when the meter answered: the moment the rows were read, not when the caller fixed its window.
+        forPerson: async (opts = {}) => {
+            const out = await personUsage(store, { now: now(), retentionDays: days, ...opts });
+            return { ...out, read_at: new Date(now()).toISOString() };
+        },
+        largestForPerson: (opts = {}) => personLargest(store, { now: now(), retentionDays: days, ...opts }),
+        accountsForPerson: async (opts = {}) => {
+            const out = await personAccounts(store, { now: now(), retentionDays: days, ...opts });
+            return { ...out, read_at: new Date(now()).toISOString() };
+        },
         usage: (opts = {}) => usage(store, opts),
         performance: (opts = {}) => performance(store, { now: now(), ...opts }),
         openTotals: (opts = {}) => openTotals(store, opts),
         totalsOf,
         rollup: (opts = {}) => rollup(store, opts),
-        prune: (opts = {}) => prune(store, { now, ...opts }),
-        exportFor: (subject) => exportFor(store, subject),
+        prune: (opts = {}) => prune(store, { now: now(), days, ...opts }),
+        exportFor: (subject) => exportFor(store, subject, { now: now(), retentionDays: days }),
         eraseFor: (subject) => eraseFor(store, subject),
         recordUsage,
     };
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personLargest, personRange, totalsOf, daily, openTotals,
+    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
     performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, periodText, personInsights,
 };

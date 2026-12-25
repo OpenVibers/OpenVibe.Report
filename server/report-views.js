@@ -101,8 +101,14 @@ function createReportViews({ store = null, numbers, config = {}, log = console }
             VALUES (?, ?, ?, ?, ?, ?, now(), now()) ON CONFLICT (owner, request_key) DO NOTHING`)
             .run(id, String(owner), v.name, v.sections.join(','), v.days, key);
         const made = await get(id);
-        // Two sends at once: the other one's insert won, and its view is the answer.
-        if (!made) return byKey(owner, key);
+        if (!made) {
+            // Two sends at once: the other one's insert won, and its view is the answer.
+            const other = await byKey(owner, key);
+            if (other) return other;
+            // Nothing was written: the owner's account was erased (migrations/0023, a session still open after the
+            // deletion). The view is not kept and gets no share row.
+            throw new Error('the view was not stored: its owner was erased');
+        }
         await sharing.register(id, owner, 'private', KIND);
         return made;
     }

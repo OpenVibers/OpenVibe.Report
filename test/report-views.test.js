@@ -13,7 +13,8 @@
  *   - a cross-site form changes nothing, a shared reader cannot edit, and the owner's edits are saved;
  *   - Specific people and Anyone with the link open the view for exactly who they say;
  *   - a share lookup that failed is said as not known, never as Only me;
- *   - the same new-view form sent twice makes one view.
+ *   - the same new-view form sent twice makes one view;
+ *   - a person whose account was erased (a session still open after the deletion) saves no view and no share row.
  */
 const assert = require('assert');
 const crypto = require('crypto');
@@ -23,6 +24,7 @@ const { boot, check, done } = require('./helpers/boot');
 const OWNER = 'usr_7M1EV8N2FW9P3GXAQ4HYBR5JZC';
 const FRIEND = 'usr_EV8N2FW9P3GXAQ4HYBR5JZCS6K';
 const STRANGER = 'usr_N2FW9P3GXAQ4HYBR5JZCS6K0DT';
+const ERASED = 'usr_P3GXAQ4HYBR5JZCS6K0DTM1EV8';
 const ORIGIN = 'https://openvibe.report';
 
 const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -37,6 +39,7 @@ function token(claims) {
 const asOwner = { cookie: `ov_token=${token({ sub: '7', subject_id: OWNER, username: 'goosely' })}` };
 const asFriend = { cookie: `ov_token=${token({ sub: '8', subject_id: FRIEND, username: 'friend' })}` };
 const asStranger = { cookie: `ov_token=${token({ sub: '9', subject_id: STRANGER, username: 'stranger' })}` };
+const asErased = { cookie: `ov_token=${token({ sub: '10', subject_id: ERASED, username: 'gone' })}` };
 
 const people = {
     friend: { subject: { type: 'user', id: FRIEND }, username: 'friend', display_name: 'friend', banned: false, deleted: false },
@@ -287,6 +290,20 @@ const formBody = (fields) => {
             const refused = await post('/reports', { key, name: 'No sections', days: '7' });
             assert.strictEqual(refused.status, 422);
             assert.ok(refused.text.includes(`name="key" value="${key}"`));
+        });
+
+        await check('an erased account saves nothing: no view, no share row, a plain sentence (migrations/0023, 0025)', async () => {
+            // The account deletion ran (server/identity/account-data.js) while this person's session was still open.
+            await require('../server/identity/erased').markErased(db, [ERASED]);
+            const r = await post('/reports', { name: 'After the deletion', sections: 'visits', days: '7' }, asErased);
+            assert.strictEqual(r.status, 503, r.text.slice(0, 200));
+            assert.ok(r.text.includes('could not be saved just now'));
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int FROM report_views WHERE owner = ANY($1::text[])', [[ERASED, `user:${ERASED}`]]), 0, 'no view row');
+            assert.strictEqual(await db.value("SELECT COUNT(*)::int FROM shares WHERE kind = 'report-view' AND owner_subject->>'id' = $1", [ERASED]), 0, 'no share row');
+            // A view moved onto the erased owner is refused the same way; the owner's own views still save.
+            await db.exec('UPDATE report_views SET owner = $1 WHERE id = $2', [ERASED, id]);
+            assert.strictEqual((await db.maybe('SELECT owner FROM report_views WHERE id = $1', [id])).owner, OWNER);
+            assert.strictEqual((await post('/reports', { name: 'Still mine', sections: 'visits', days: '7' })).status, 303);
         });
     } finally {
         await t.close();
