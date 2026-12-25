@@ -183,7 +183,8 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
   id). Network-wide numbers do not move ([server/analytics/raw-events.js](server/analytics/raw-events.js)). The erased
   ids are kept only as hashes (`report_erased_subjects`) and the erased streams by id (`report_erased_streams`), so a
   `live.stream.*` event naming one of them, or about one of those streams without naming its creator, that arrives
-  later writes nothing; migration `0022` does the same for the deletions an earlier release applied.
+  later writes nothing. For the deletions an earlier release applied, migration `0025` erases the raw copies and public
+  rows once and fences their streams; the AI meter's job (`eraseEarlier`) erases the rest and writes the tombstone.
 - The raw copies in `report_events` are an audit trail nothing reads back. With `REPORT_EVENTS_RETENTION_DAYS` set,
   every topic's copy goes once its event time or arrival is older than that (at least 7 days); off by default.
 - `network.frame.hit` / `network.frame.day` → `report_frame_days` (day, host, hits).
@@ -288,9 +289,9 @@ project, money) is never stored. `/internal/` is loopback-only, and `POST /inter
 HMAC. See [SECURITY.md](SECURITY.md).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.494.0
-- openvibe-sdk: v0.243.0
-- openvibe-shared: v4.511.0
+- openvibe-contracts: v0.501.0
+- openvibe-sdk: v0.248.0
+- openvibe-shared: v4.524.0
 - openvibe-publishing: v1.16.0
 <!-- versions:end -->
 

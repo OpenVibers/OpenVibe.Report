@@ -15,14 +15,17 @@
  * The channel/day counts keyed by the username stay for now (a released username may belong to someone else by then).
  *
  * The erasure stays. The deletion records each subject it erased (the account and its aliases) in
- * report_erased_subjects as the SHA-256 of the bare usr_ id, never the id itself (the same table and key as the AI
- * meter's fence). A live.stream.* event that names an erased creator and arrives later (a corrected copy, a delivery
+ * report_erased_subjects as the SHA-256 of the bare usr_ id, never the id itself (server/identity/erased.js markErased,
+ * the same table, key and lock as the AI meter's fence, migrations/0023). A live.stream.* event that names an erased creator and arrives later (a corrected copy, a delivery
  * whose first try failed) is acknowledged and writes nothing: no raw copy, no stream row, no public row. The streams
  * erased with it are fenced by id in report_erased_streams (a stream id, not a person), so a later copy about one of
- * them that does not name the creator (Live leaves channel.subject out when it cannot tell) writes nothing either. The deletion
- * holds advisory lock ERASE_LOCK exclusively and ingest shares it, so an event racing the deletion either commits
- * first and is erased with the rest, or waits and is refused. Deletions applied before this release are backfilled by
- * migrations/0022_erased_creators.sql.
+ * them that does not name the creator (Live leaves channel.subject out when it cannot tell) writes nothing either. The
+ * deletion's transaction holds advisory lock ERASE_LOCK exclusively from its first statement (account-data lockingDb)
+ * and ingest shares it, so an event racing the deletion either commits first and is erased with the rest, or waits and
+ * is refused. Deletions an earlier release applied: one without a tombstone is erased by account-data eraseEarlier
+ * (the AI meter's job), which runs eraseCreator like a deletion now; migrations/0025_erased_creators.sql erases the
+ * raw copies and public rows of every earlier deletion once and fences its streams, including those whose stream rows
+ * a release with tombstones but without this erasure already removed.
  *
  * The time limit. report_events is an audit copy nothing reads back; idempotency lives in report_inbox. With
  * REPORT_EVENTS_RETENTION_DAYS set, every topic's raw copy goes once the earlier of its occurred_at and received_at is
@@ -30,16 +33,14 @@
  * pruned until an operator turns it on.
  */
 const crypto = require('crypto');
+const { ERASE_LOCK, bareSubject: bare, erasedKey } = require('../identity/erased');
 
 const STREAM_TOPICS = ['live.stream.ended', 'live.stream.started'];
 const MIN_RETENTION_DAYS = 7;
 const BATCH = 5000;
 const MAX_BATCHES = 40;
 const DAY_MS = 86_400_000;
-/** The advisory lock the deletion holds and every creator-naming ingest shares. */
-const ERASE_LOCK = 52033221;
 
-const bare = (s) => String(s || '').trim().replace(/^user:/, '');
 /** The account and its aliases in both forms a subject may be stored in (usr_… and user:usr_…). */
 function subjectForms(subjects) {
     const ids = [...new Set([].concat(subjects || []).map(bare).filter(Boolean))];
@@ -48,21 +49,14 @@ function subjectForms(subjects) {
 /** The public dataset's opaque creator key for a bare usr_ id (the same hash ingest writes). */
 const creatorKeyOf = (id) => crypto.createHash('sha256').update(`subject:${id}`).digest('hex');
 
-/** The tombstone key: the SHA-256 (hex) of the bare usr_ id. */
-const erasedKey = (id) => crypto.createHash('sha256').update(bare(id), 'utf8').digest('hex');
-
 /**
- * Inside the deletion's transaction, before the creator's report_streams rows are erased (creator-streams.eraseStreams):
- * the fences, the raw copies and the public rows of those streams.
+ * Inside the deletion's transaction (it holds ERASE_LOCK and has written the tombstones, account-data eraseExtra),
+ * before the creator's report_streams rows are erased (creator-streams.eraseStreams): the stream fences, the raw
+ * copies and the public rows of those streams.
  */
 async function eraseCreator(t, subjects) {
     const { ids, forms } = subjectForms(subjects);
     if (!ids.length) return { report_events: 0, report_public_live_streams: 0 };
-    // Exclusive for the rest of the transaction: a stream event naming one of these ids waits, then sees the tombstone.
-    await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
-    for (const id of ids) {
-        await t.exec('INSERT INTO report_erased_subjects (subject_sha256) VALUES ($1) ON CONFLICT (subject_sha256) DO NOTHING', [erasedKey(id)]);
-    }
     const streamIds = (await t.many('SELECT stream_id FROM report_streams WHERE creator_subject = ANY($1::text[])', [forms]))
         .map((r) => String(r.stream_id));
     // The streams are fenced too: a later copy about one of them that does not name the creator writes nothing either.

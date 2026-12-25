@@ -12,6 +12,7 @@ const { createStore } = require('../server/db');
 const { recordEvent } = require('../server/analytics/ingest');
 const accountData = require('../server/identity/account-data');
 const { check, done } = require('./helpers/boot');
+const { recordUsage } = require('../server/analytics/ai-usage');
 
 const A = ids.newId('user');
 const B = ids.newId('user');
@@ -117,6 +118,46 @@ const streamIds = async (db) => (await db.many('SELECT stream_id FROM report_str
             const net = network();
             await accountData.create({ db, log: quiet }).apply(exportEvent(A), { send: net.send });
             assert.ok(!net.parts()[0].body.files.some((f) => f.name === 'streams.json'));
+        });
+
+        await check("a confirmed erasure stays erased for streams: a late or corrected live.stream.ended naming A leaves no row; B's still writes", async () => {
+            const guarded = await db.many("SELECT 1 FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.tgname = 'report_refuse_erased' AND c.relname = 'report_streams' AND NOT g.tgisinternal");
+            assert.strictEqual(guarded.length, 1, 'report_streams has the report_refuse_erased trigger');
+            await recordEvent(store, ended(902, A, { channel: 'alice_renamed', day: '2026-12-03' }));   // a corrected copy of an erased stream
+            await recordEvent(store, ended(906, A, { day: '2026-12-05' }));                             // a stream delivered late
+            await recordEvent(store, ended(907, `user:${A}`, { day: '2026-12-06' }));                   // the user: form
+            await recordEvent(store, ended(908, B, { channel: 'bob_live', day: '2026-12-06' }));
+            await recordEvent(store, ended(909, null, { channel: 'nobody_live', day: '2026-12-06' }));
+            assert.deepStrictEqual(await streamIds(db), [904, 905, 908, 909], "no row names A in either form; B's and the unnamed one are written");
+        });
+
+        await check('a deletion an earlier release applied (no tombstone) has its streams erased too', async () => {
+            const C = ids.newId('user');
+            await recordEvent(store, ended(920, C, { channel: 'carol_live' }));
+            await recordEvent(store, ended(921, `user:${C}`, { channel: 'carol_live', day: '2026-12-02' }));
+            await db.exec("INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'deletion', $2, '{}'::jsonb, now())", [`del_${ids.ulid()}`, C]);
+            assert.ok((await accountData.eraseEarlier(db)) >= 1, 'the earlier deletion is erased');
+            assert.deepStrictEqual(await streamIds(db), [904, 905, 908, 909], "C's streams in both forms are gone, the rest stay");
+            await recordEvent(store, ended(922, C, { channel: 'carol_live', day: '2026-12-07' }));
+            assert.ok(!(await streamIds(db)).includes(922), "and C's late stream is refused afterwards");
+        });
+
+        await check("one copy carries the creator's AI records and streams; a row limit cuts and marks each", async () => {
+            const D = ids.newId('user');
+            const at = new Date(Date.now() - 2 * 86400000).toISOString();
+            for (const run of ['run_d1', 'run_d2', 'run_d3']) {
+                await store.tx((tx) => recordUsage(tx, { subject: D, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 1, output: 1, at }));
+            }
+            for (const [n, day] of [[930, '2026-12-01'], [931, '2026-12-02'], [932, '2026-12-03']]) await recordEvent(store, ended(n, D, { channel: 'dan_live', day }));
+            const net = network();
+            await accountData.create({ db, log: quiet, rowLimit: 2 }).apply(exportEvent(D), { send: net.send });
+            const part = net.parts()[0].body;
+            const names = part.files.map((f) => f.name);
+            for (const name of ['ai_usage.json', 'streams.json']) assert.ok(names.includes(name), `${name} is in the copy: ${names.join(', ')}`);
+            assert.strictEqual(part.files.find((f) => f.name === 'ai_usage.json').content.length, 2, 'the AI records are cut at the part row limit');
+            assert.deepStrictEqual(part.files.find((f) => f.name === 'streams.json').content.map((r) => Number(r.stream_id)), [932, 931]);
+            assert.deepStrictEqual([...part.truncated].sort(), ['ai_usage.json', 'streams.json'], 'both cut files are named');
+            assert.match(String(part.note), /your AI usage records, .* and the numbers of your ended streams\./, 'the note names both, AI first');
         });
     } finally {
         await testdatabase.close();

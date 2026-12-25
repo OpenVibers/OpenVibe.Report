@@ -365,8 +365,10 @@ async function recordEvent(store, event, { now = () => Date.now(), aiExchange = 
         // A stream event about a creator whose account was erased writes nothing, not even its raw copy.
         if (STREAM_TOPICS.includes(topic) && await creatorErased(t, payload)) return 'ignored:erased';
         // A settlement carries a person, a project and money. Report may keep its aggregates and its idempotency
-        // key, never the raw payload: no per-person rows and no prompt or answer text.
-        if (!isSettlementTopic(topic)) {
+        // key, never the raw payload: no per-person rows and no prompt or answer text. An AI call names its person
+        // too: its report_ai_usage row is the record, which expires after the raw retention and leaves with the
+        // account, so no second raw copy is kept here that would outlive both.
+        if (!isSettlementTopic(topic) && topic !== 'ai.call.recorded') {
             await t.prepare(`INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES (?, ?, ?, ?, ?::jsonb) ON CONFLICT (event_id) DO NOTHING`)
                 .run(eventId, source, topic, occurredAt, JSON.stringify(payload));
         }

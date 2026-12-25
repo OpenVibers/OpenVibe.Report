@@ -17,6 +17,9 @@ const { recordEvent } = require('../server/analytics/ingest');
 const rawEvents = require('../server/analytics/raw-events');
 const { createAnalyticsJobs } = require('../server/jobs/analytics');
 const configLib = require('../server/config');
+const aiUsage = require('../server/analytics/ai-usage');
+const { createAiUsageJobs } = require('../server/jobs/ai-usage');
+const { markErased, isErased } = require('../server/identity/erased');
 
 const A = ids.newId('user');
 const B = ids.newId('user');
@@ -189,23 +192,44 @@ async function startNetworkStub() {
             assert.strictEqual((await recordEvent(store, other)).outcome, 'stream:recorded');
         });
 
-        await check('a deletion the previous release applied is backfilled: streams, raw copies and public rows go, and the fence holds', async () => {
+        await check('deletions applied before this release: the migration erases their stream facts and fences their streams, and the AI meter job still erases the rest (main #485)', async () => {
+            // D: deleted by the release before #485 (no tombstone), its stream facts and an AI meter record untouched.
             const D = ids.newId('user');
             await recordEvent(store, ended(801, D, 'dora_live'));
             await recordEvent(store, { event_id: 'evt_RAWSTART801', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-20T09:00:00.000Z', payload: { stream_id: 801 } });
-            // What the previous release left: its deletion record, and D's stream facts untouched.
+            assert.strictEqual(await store.tx((tx) => aiUsage.recordUsage(tx, { subject: D, system: 'ai', run_id: 'run_dora', provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 10, output: 5, at: new Date(Date.now() - 2 * DAY).toISOString() })), 'usage:recorded');
             await db.exec("INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'deletion', $2, '{}'::jsonb, now())", [`del_${ids.ulid()}`, D]);
+            // E: deleted by #485's release, which wrote the tombstone and erased the stream row but kept the raw
+            // copies (one does not name E) and the public row.
+            const E = ids.newId('user');
+            await recordEvent(store, ended(851, E, 'erin_live'));
+            await recordEvent(store, { event_id: 'evt_RAWSTART851', event_type: 'live.stream.started', source: 'live', occurred_at: '2026-12-20T09:00:00.000Z', payload: { stream_id: 851 } });
+            await db.exec("INSERT INTO account_data_events (id, kind, subject, outcome, sent_at) VALUES ($1, 'deletion', $2, '{}'::jsonb, now())", [`del_${ids.ulid()}`, `user:${E}`]);
+            await store.tx(async (tx) => { await markErased(tx, [E]); await tx.exec('DELETE FROM report_streams WHERE creator_subject = $1', [E]); });
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [D]), 1);
-            const sql = require('fs').readFileSync(require('path').join(__dirname, '..', 'migrations', '0022_erased_creators.sql'), 'utf8');
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id = 851'), 1);
+
+            const sql = require('fs').readFileSync(require('path').join(__dirname, '..', 'migrations', '0025_erased_creators.sql'), 'utf8');
             for (const stmt of sql.split(/;\s*\n/).map((x) => x.replace(/^\s*--.*$/gm, '').trim()).filter(Boolean)) await db.exec(stmt);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [D]), 0);
-            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id IN ('evt_RAW801', 'evt_RAWSTART801')"), 0);
-            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id = 801'), 0);
+            assert.strictEqual(await count("SELECT COUNT(*)::int AS n FROM report_events WHERE event_id IN ('evt_RAW801', 'evt_RAWSTART801', 'evt_RAW851', 'evt_RAWSTART851')"), 0);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id IN (801, 851)'), 0);
             assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [B]), 2, "B's streams stay");
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_public_live_streams WHERE stream_id = 601'), 1, "B's public row stays");
+            const anon = (id, who, name) => ({ ...ended(id, who, name), event_id: `evt_ANON${id}`, payload: { ...ended(id, who, name).payload, channel: { username: name } } });
+            assert.strictEqual((await recordEvent(store, anon(801, D, 'dora_live'))).outcome, 'ignored:erased', "a copy about D's stream that does not name D");
+            assert.strictEqual((await recordEvent(store, anon(851, E, 'erin_live'))).outcome, 'ignored:erased', "a copy about E's stream, found through its raw copy");
+            assert.strictEqual((await recordEvent(store, ended(852, E, 'erin_live'))).outcome, 'ignored:erased', 'E keeps its tombstone');
+
+            // The migration writes no tombstone, so main's eraseEarlier still finds D and erases the rest of it.
+            assert.ok(!(await isErased(db, D)), 'no tombstone for D before the AI meter job');
+            const jobs = createAiUsageJobs({ config: { jobs: {} }, store, log: { warn() {}, log() {} } });
+            const out = await jobs.runOnce();
+            assert.ok(!out.error, out.error);
+            assert.strictEqual(out.earlier_erased, 1, 'D is erased by the job, E was already');
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_ai_usage WHERE subject = $1', [D]), 0, "D's AI meter record is gone too");
             assert.strictEqual((await recordEvent(store, ended(802, D, 'dora_live'))).outcome, 'ignored:erased');
-            const anon801 = { ...ended(801, D, 'dora_live'), event_id: 'evt_ANON801', payload: { ...ended(801, D, 'dora_live').payload, channel: { username: 'dora_live' } } };
-            assert.strictEqual((await recordEvent(store, anon801)).outcome, 'ignored:erased', "a copy about D's backfilled stream that does not name D");
-            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id = 801'), 0);
+            assert.strictEqual(await count('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id IN (801, 802, 851, 852)'), 0);
         });
     } finally {
         if (t.close) await t.close();

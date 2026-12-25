@@ -178,15 +178,22 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
         return publishedOf(row && jsonOf(row.published));
     }
 
+    /**
+     * Store the snapshot. The switches are setPublished's alone: a snapshot never writes them back, so a visit whose
+     * reads were still running when the person changed a switch cannot undo that change. Answers the switches the row
+     * holds now (null when nothing was stored).
+     */
     async function save({ subject, person, published, document }) {
-        if (!db || !subject) return;
-        await db.prepare(`INSERT INTO report_me_stats (subject, username, display_name, avatar_url, published, snapshot, snapshot_at, updated_at, stable_identity_snapshot)
+        if (!db || !subject) return null;
+        const rows = await db.prepare(`INSERT INTO report_me_stats (subject, username, display_name, avatar_url, published, snapshot, snapshot_at, updated_at, stable_identity_snapshot)
             VALUES (?, ?, ?, ?, ?::jsonb, ?::jsonb, now(), now(), true)
             ON CONFLICT (subject) DO UPDATE SET
                 username = excluded.username, display_name = excluded.display_name, avatar_url = excluded.avatar_url,
-                published = excluded.published, snapshot = excluded.snapshot, snapshot_at = excluded.snapshot_at,
-                updated_at = now(), stable_identity_snapshot = true`)
-            .run(String(subject), person.username, person.display_name, person.avatar_url || null, JSON.stringify(published), JSON.stringify(document));
+                snapshot = excluded.snapshot, snapshot_at = excluded.snapshot_at,
+                updated_at = now(), stable_identity_snapshot = true
+            RETURNING published`)
+            .all(String(subject), person.username, person.display_name, person.avatar_url || null, JSON.stringify(published), JSON.stringify(document));
+        return rows && rows[0] ? publishedOf(jsonOf(rows[0].published)) : null;
     }
 
     /** Compute one person's document. `token` is their own Network session, forwarded only to Network's history. */
@@ -203,12 +210,16 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
         const [history, stats, ai, reports] = await Promise.all([
             network && typeof network.history === 'function' && token ? network.history(token, { limit: HISTORY_LIMIT }).catch(() => null) : Promise.resolve(null),
             analytics && typeof analytics.channel === 'function' ? analytics.channel(person.username, windowDays, { creatorSubject: subject }).catch(() => null) : Promise.resolve(null),
-            aiUsage && typeof aiUsage.forPerson === 'function' ? aiUsage.forPerson({ subject, from, group: 'day' }).catch(() => null) : Promise.resolve(null),
+            // The meter is told both ends and the clock (plan 107), so a read that crosses UTC midnight counts the days
+            // the document's window names, not one more.
+            aiUsage && typeof aiUsage.forPerson === 'function' ? aiUsage.forPerson({ subject, from, to: dayOf(at), now: at, group: 'day' }).catch(() => null) : Promise.resolve(null),
             sessionReports && typeof sessionReports.listForOwner === 'function' ? sessionReports.listForOwner(subject, { limit: 200 }).catch(() => null) : Promise.resolve(null),
         ]);
         if (network && typeof network.history === 'function' && token && history == null) notes.push('Your places and activity are not in this snapshot: OpenVibe.Network did not answer with your history.');
         if (Array.isArray(history) && history.length >= HISTORY_LIMIT) notes.push('Your places and activity count the latest 200 pages in Network’s history.');
         if (analytics && stats == null) notes.push('Your streams and Vibes are not in this snapshot: Report’s analytics did not answer.');
+        // A meter read that failed is said, never left to read as "no AI calls" (plan 107: a failed read is not an empty one).
+        if (aiUsage && typeof aiUsage.forPerson === 'function' && ai == null) notes.push('Your AI is not in this snapshot: Report’s AI meter did not answer.');
 
         const sections = {};
         const hist = fromHistory(history, at, windowDays);
@@ -239,7 +250,12 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
                 const tokens = (int(aiTotals.input_tokens) || 0) + (int(aiTotals.output_tokens) || 0);
                 const daily = (Array.isArray(ai.rows) ? ai.rows : []).map((r) => ({ day: String(r && r.key || '').slice(0, 10), calls: int(r && r.calls) || 0 }))
                     .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.day)).slice(-90);
-                sections.ai = { calls, tokens, cost_usd: Math.max(0, n(aiTotals.cost_usd) || 0), ...(daily.length ? { daily } : {}) };
+                // What the meter says about its own evidence (plan 107): how many of these calls had no price and how
+                // many no count. It stays with the snapshot so /me and /u never show a price the meter never had as a
+                // verified $0; the published contract has no room for it, so contractDocument() leaves it out.
+                const ev = ai.evidence && ai.evidence.totals && typeof ai.evidence.totals === 'object' ? ai.evidence.totals : null;
+                const evidence = ev ? { unpriced_calls: Math.min(calls, int(ev.unpriced_calls) || 0), untokened_calls: Math.min(calls, int(ev.untokened_calls) || 0) } : null;
+                sections.ai = { calls, tokens, cost_usd: Math.max(0, n(aiTotals.cost_usd) || 0), ...(daily.length ? { daily } : {}), ...(evidence ? { evidence } : {}) };
             }
         }
 
@@ -260,10 +276,12 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
             sections: sectionsFor(sections, published, true),
             ...(notes.length ? { note: notes.join(' ') } : {}),
         };
-        await save({ subject, person, published, document }).catch((err) => {
+        const now = await save({ subject, person, published, document }).catch((err) => {
             try { (log.warn || log.error || console.warn).call(log, `[OpenVibe.Report] me-stats snapshot was not stored: ${(err && err.message) || 'database error'}`); } catch { /* */ }
+            return null;
         });
-        return document;
+        // The answer names the switches in force now, not the ones read before the sources answered.
+        return now ? { ...document, published: now } : document;
     }
 
     async function setPublished({ user, token = null, days = 30, published } = {}) {
@@ -343,7 +361,17 @@ function createMeStats({ store = null, network = null, analytics = null, aiUsage
         });
     }
 
-    return { compute, setPublished, publicFor, publicForResolved: publicForResolution, publicForSubject, listPublished, SECTIONS, publishedOf, anyPublished };
+    return { compute, setPublished, publicFor, publicForResolved: publicForResolution, publicForSubject, listPublished, SECTIONS, publishedOf, anyPublished, contractDocument };
+}
+
+/**
+ * The document as report.me-stats@1 publishes it: the AI section's evidence stays with the pages that render it (the
+ * contract is closed). The document itself is not changed.
+ */
+function contractDocument(doc) {
+    if (!doc || typeof doc !== 'object' || !doc.sections || !doc.sections.ai || typeof doc.sections.ai !== 'object') return doc;
+    const { evidence, ...ai } = doc.sections.ai;
+    return { ...doc, sections: { ...doc.sections, ai } };
 }
 
 /**
@@ -360,4 +388,4 @@ function sectionsFor(sections, published, owner) {
     return out;
 }
 
-module.exports = { createMeStats, fromHistory, publishedOf, personOf, sectionsFor, SECTIONS, HEAT_WEEKS, TOP_SITES };
+module.exports = { createMeStats, fromHistory, publishedOf, personOf, sectionsFor, contractDocument, SECTIONS, HEAT_WEEKS, TOP_SITES };
