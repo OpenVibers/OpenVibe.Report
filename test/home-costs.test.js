@@ -58,7 +58,7 @@ const { boot, check, done } = require('./helpers/boot');
             assert.match(block, /download a copy or delete your account in <a href="https:\/\/openvibe\.network\/my#accounts">your OpenVibe account<\/a>/);
             assert.ok(!/how you share them/.test(block), 'the note does not claim how you share your reports is in the copy');
             for (const x of [...TABLES, ...EXTRA]) assert.ok(x.says && (block.includes(x.says) || block.includes(esc(x.says))), `the note names ${x.file}`);
-            assert.match(block, /Report adds your agent session reports, the audience your new reports start with, your Show my real numbers choice and the numbers of your ended streams to the copy\. Who each report is shared with is not in the copy\./);
+            assert.match(block, /Report adds your agent session reports, the audience your new reports start with, your Show my real numbers choice, your AI usage records, your AI usage day totals, your own stats with what you chose to publish and the numbers of your ended streams to the copy\. Who each report is shared with is not in the copy\./);
             assert.match(block, /Deleting the account erases all of it here, the sharing of your reports included\./);
         });
         await check('on touch the tier buttons and the account link are 44 px targets', async () => {
