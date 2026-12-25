@@ -130,6 +130,59 @@ const rowsOf = (html) => [...html.matchAll(/<tr><th scope="row"[^>]*>([^<]*)<\/t
             assert.ok(!html.includes('<b>free'), 'a key name is text, never markup');
         });
 
+        await check('the accounts read keeps main\u2019s note on what counts as priced beside the one shared rule', async () => {
+            // The rule moved into PRICED_SQL; the reason why 'no cache price' and 'unpriced' are priced only by a cost
+            // stays written where the accounts table applies it, so a later edit of the rule sees why.
+            const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server/analytics/ai-usage.js'), 'utf8');
+            const at = src.indexOf('async function personAccounts(');
+            const body = src.slice(at, src.indexOf('\n}\n', at));
+            assert.ok(body.includes("// Priced: a typed source (a $0 typed price is a price) or a recorded cost. OpenVibe.AI also names 'no cache"), 'the priced rule is explained');
+            assert.ok(body.includes("// price' and 'unpriced' when it had no rate card or an unpriced one; those calls are only priced by a cost."), 'the unpriced sources are named');
+            assert.ok(/const pricedSql = PRICED_SQL;/.test(body), 'the accounts table and the meter\u2019s evidence share one rule');
+        });
+
+        await check('one rule on /you: the accounts table and the meter\u2019s evidence agree on which calls were priced', async () => {
+            // The two tables on one page judge a call the same way: typed source or a recorded cost is priced, nothing else.
+            const E = 'usr_01JTESTPERSONE0000000000000';
+            await addCall({ subject: E, paid_by: 'own_key', paid_by_detail: 'openai ...e5f6', model: 'm-zero', input: 0, output: 0, list_cost_usd: 0, price_source: 'no cache price', price_date: null });
+            await addCall({ subject: E, paid_by: 'own_key', paid_by_detail: 'openai ...e5f6', model: 'm-cost', list_cost_usd: 0.03, price_source: 'unpriced', price_date: '2026-10-29' });
+            await addCall({ subject: E, paid_by: 'own_key', paid_by_detail: 'openai ...e5f6', model: 'm-typed', list_cost_usd: 0, price_source: 'flat', price_date: '2026-10-29' });
+            const window = { subject: E, from: '2026-10-25', to: '2026-10-31' };
+            const acc = await t.ctx.aiUsage.accountsForPerson(window);
+            const byModel = await t.ctx.aiUsage.forPerson({ ...window, group: 'model' });
+            assert.deepStrictEqual(acc.accounts.map((a) => [a.calls, a.priced_calls, a.unpriced_calls]), [[3, 2, 1]]);
+            assert.strictEqual(byModel.evidence.totals.unpriced_calls, acc.accounts[0].unpriced_calls, 'the same count of unpriced calls');
+            assert.strictEqual(byModel.evidence.rows['m-zero'].unpriced_calls, 1, 'a $0 under no typed source is not a verified $0');
+            assert.strictEqual(byModel.evidence.rows['m-cost'].unpriced_calls, 0, 'a recorded cost is a price, whatever the label');
+            assert.strictEqual(byModel.evidence.rows['m-typed'].unpriced_calls, 0, 'a typed $0 is a price');
+            const erin = token({ sub: '5', subject_id: E, username: 'erin', display_name: 'Erin' });
+            const html = (await t.get('/you?days=7', { headers: { cookie: `ov_token=${erin}` } })).text;
+            const models = html.slice(html.indexOf('By model'));
+            assert.ok(/data-label="Model"[^>]*>m-zero<[\s\S]*?data-label="Cost">No price</.test(models), 'the model table says No price for it');
+            assert.ok(rowsOf(section(html))[0][2].includes('(1 call not priced)'), 'and so does the accounts table');
+        });
+
+        await check('one window on /you: the accounts read is told the page\u2019s days and clock, its read time is the answer\u2019s', async () => {
+            // The page fixes its window just before UTC midnight; each meter read lands after it.
+            let clock = Date.parse('2026-10-30T23:59:59.900Z');
+            const meter = ledger.createAiUsage({ store, now: () => clock });
+            const asked = [];
+            const late = (fn) => async (opts) => { asked.push({ ...opts }); clock = Date.parse('2026-10-31T00:00:00.500Z'); return fn(opts); };
+            const stub = { forPerson: late(meter.forPerson), accountsForPerson: late(meter.accountsForPerson) };
+            const f = await boot({ now: () => clock, sso, aiUsage: stub });
+            try {
+                const r = await f.get('/you?days=7', { headers: { cookie: `ov_token=${alice}` } });
+                assert.strictEqual(r.status, 200, r.text);
+                const acc = asked.find((a) => !a.group);
+                assert.ok(acc, 'the accounts were read');
+                assert.deepStrictEqual([acc.from, acc.to, acc.now], ['2026-10-24', '2026-10-30', Date.parse('2026-10-30T23:59:59.900Z')], 'the same days and clock as the meter reads beside it');
+                for (const a of asked.filter((x) => x.group)) assert.strictEqual(a.to, acc.to, 'every read ends on the same day');
+                const html = section(r.text);
+                assert.ok(html.includes("From Report's AI meter, 2026-10-24 to 2026-10-30 (UTC)"), html);
+                assert.ok(html.includes('Read 2026-10-31 00:00 UTC.'), 'the read time is when the meter answered');
+            } finally { await f.close(); }
+        });
+
         await check('no calls in the window: no accounts section', async () => {
             const carol = token({ sub: '3', subject_id: 'usr_01JTESTPERSONC0000000000000', username: 'carol', display_name: 'Carol' });
             const r = await t.get('/you', { headers: { cookie: `ov_token=${carol}` } });

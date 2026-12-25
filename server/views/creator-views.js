@@ -87,10 +87,11 @@ const SHARED_ACTIVITY_COUNTS = new Set(['views', 'bot_views', 'impressions', 'wa
 function activity(doc, { shared = false } = {}) {
     const t = doc.totals || {};
     const changes = doc.change_pct || {};
-    // The creator's own pages name a count Media did not send; the shared /u section still leaves it out.
+    // A count Media did not send reads Not reported on every page. The shared /u section names only the counts the
+    // creator chose to share, so a count outside that set never shows there, not even as Not reported.
     const keys = COUNTS.filter(([key]) => (!shared || SHARED_ACTIVITY_COUNTS.has(key)));
     if (!keys.some(([key]) => num(t[key]) != null)) return '';
-    const rows = keys.filter(([key]) => !shared || num(t[key]) != null)
+    const rows = keys
         .map(([key, label]) => {
             const trend = shared && key === 'bot_views' ? '' : change(changes[key]);
             return `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exactOr(t[key])}</span>${trend}</div></li>`;
@@ -428,8 +429,11 @@ ${kit.button({ label: 'Save', icon: 'check' })}
 </fieldset></form></section>`;
 }
 
-/** The public view numbers a creator chose to show, on their /u page (all from Media, through viewsDocs.meDoc). */
-function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 30 } = {}) {
+/**
+ * The public view numbers a creator chose to show, on their /u page (all from Media, through viewsDocs.meDoc). It says
+ * when they were read, like the creator's own pages; the window is already in the line above.
+ */
+function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 30, readAt = doc && doc.read_at } = {}) {
     const who = String(username || 'the creator');
     const from = doc && doc.from ? String(doc.from) : '';
     const to = doc && doc.to ? String(doc.to) : '';
@@ -437,7 +441,7 @@ function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 
     const head = `<section class="rp-vw-sec rp-vw-public" id="rp-u-views" aria-labelledby="rp-u-views-h"><h2 id="rp-u-views-h">Views, opened up</h2>
 <p class="rp-lede"><a href="/u/${encodeURIComponent(who)}">@${esc(who)}</a> chose to show their real view numbers: the public views everyone sees beside the people who actually watched.${window}</p>`;
     if (!doc || !doc.totals) return `${head}<p class="rp-fine">The view numbers did not answer just now.</p></section>`;
-    const body = `${head}
+    const body = `${head}${freshness(doc, readAt, { span: false })}
 ${headline(doc)}
 ${peopleSplit(doc)}
 ${publicVsReal(doc)}
