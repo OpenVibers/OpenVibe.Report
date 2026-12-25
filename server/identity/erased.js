@@ -6,15 +6,15 @@
  * sends after the deletion, or the same person under an alias or the `user:` form would bring them back.
  *
  * The deletion records every subject it erased (the account and its aliases) in report_erased_subjects, as the
- * SHA-256 of the bare usr_ id only, so the tombstone does not keep the id itself. Migration 0022 puts a BEFORE INSERT
- * trigger (report_refuse_erased) on every table of the account-data map, and 0023 on a creator's ended streams
+ * SHA-256 of the bare usr_ id only, so the tombstone does not keep the id itself. Migration 0023 puts a BEFORE INSERT
+ * trigger (report_refuse_erased) on every table of the account-data map, and 0024 on a creator's ended streams
  * (report_streams): a row naming an erased subject, in either form, is never written, whichever code path writes it. The trigger takes a shared advisory lock and the deletion
  * the same lock exclusively for its whole transaction, so a write racing the deletion either lands first and is
  * erased with the rest, or waits and is refused.
  */
 const crypto = require('crypto');
 
-/** The advisory lock the deletion holds and every guarded insert shares (migrations/0022_erased_subjects.sql). */
+/** The advisory lock the deletion holds and every guarded insert shares (migrations/0023_erased_subjects.sql). */
 const ERASE_LOCK = 52033221;
 
 /** The bare usr_ id of a subject written either way. */

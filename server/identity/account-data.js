@@ -24,7 +24,7 @@
  * or waits and is refused. The same trigger fences a report's share row and members and the raw AI call copy an older
  * release still writes, so neither the share half of a report write that finishes late nor an N-1 ingest brings the
  * person back; a session report's row and its share row commit in one transaction (server/session-reports.js). A
- * creator's ended streams carry it too (migrations/0023), so a late or corrected live.stream.ended naming an erased
+ * creator's ended streams carry it too (migrations/0024), so a late or corrected live.stream.ended naming an erased
  * creator leaves no row.
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
@@ -36,7 +36,7 @@ const SERVICE = 'report';
 const ROW_LIMIT = 5000;
 /** The raw AI records' export file: written by extraExport below, with the retention's cutoff. */
 const AI_USAGE_FILE = 'ai_usage.json';
-// Every table here carries the report_refuse_erased trigger (migrations/0022); the account-data test checks it.
+// Every table here carries the report_refuse_erased trigger (migrations/0023); the account-data test checks it.
 // `says` is how a person reads the file: the export note and the home page's "Your data" line are built from it, so
 // neither can name something the copy does not carry. report_ai_usage has no file of its own: extraExport writes
 // ai_usage.json from it with the retention's cutoff.

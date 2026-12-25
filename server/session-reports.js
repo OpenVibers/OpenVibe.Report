@@ -203,7 +203,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         clean.visibility = shares.visibilityFor(audience);
         const id = 'rps_' + contracts.ids.ulid();
         // The report and its share row commit together. The report's insert takes the erase lock shared
-        // (migrations/0022) and holds it to the commit, so an account deletion either comes after both and erases
+        // (migrations/0023) and holds it to the commit, so an account deletion either comes after both and erases
         // both, or comes before both and both are refused: the share half can never land after the deletion.
         const together = typeof db.tx === 'function' ? (fn) => db.tx(fn) : (fn) => fn();
         try {
@@ -228,7 +228,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
                 clean.summary, JSON.stringify(clean.timeline), JSON.stringify(clean.outputs), JSON.stringify(clean.proof),
                 clean.cost_usd, JSON.stringify(clean.models), JSON.stringify(clean.highlights),
                 clean.stream ? JSON.stringify(clean.stream) : null, clean.visibility);
-        // The owner's account was erased (migrations/0022): the late report is not kept and gets no share row.
+        // The owner's account was erased (migrations/0023): the late report is not kept and gets no share row.
         if (!Number(inserted && inserted.changes)) return { id: null, url: null, created: false, erased: true };
         // The sharing row is the access authority from now on; the column above is what an older release reads.
         // A failure here never loses the report (its own savepoint rolls back alone): the report is written, and the

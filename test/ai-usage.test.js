@@ -246,6 +246,153 @@ function delivery(event) {
             assert.deepStrictEqual(accounts.accounts.map((a) => [a.calls, a.value_usd]), [[1, 0.25]], 'the expired call is not counted');
             await aiUsage.eraseFor(store, S);
         });
+
+        await check('unknown-vs-zero: a call without a price or a count is unpriced, never a verified $0 or a whole charge', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            const views = require('../server/views');
+            const store = t.ctx.store;
+            const WHO = 'usr_01J0000000000000000000000E';
+            const base = { system: 'ai', subject: WHO, attribution: 'site:design', surface: 'ai.generate', provider: 'openai', outcome: 'succeeded', at: '2026-10-31T10:00:00.000Z' };
+            // Priced and charged on the OpenVibe key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_ev_1', model: 'gpt-5', paid_by: 'openvibe_key', input: 100, output: 10, list_cost_usd: 0.05, charged_usd: 0.06, fee_usd: 0.01, price_source: 'models' }));
+            // OpenVibe.AI had no rate card ('unknown'): zeros it never knew, on the OpenVibe key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_ev_2', model: 'gpt-5', paid_by: 'openvibe_key', input: 200, output: 20, list_cost_usd: 0, charged_usd: 0, fee_usd: 0, price_source: 'unknown' }));
+            // No price and no count at all, on the person's own key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_ev_3', model: 'mystery', paid_by: 'own_key' }));
+            const aiUsage = t.ctx.aiUsage;
+            const byDay = await aiUsage.forPerson({ subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'day' });
+            assert.deepStrictEqual(byDay.evidence.totals, { unpriced_calls: 2, untokened_calls: 1 }, 'two calls had no price, one had no count');
+            assert.strictEqual(byDay.evidence.by_paid_by.openvibe_key.unpriced_calls, 1, 'one paid call had no price');
+            assert.ok(!byDay.insights.includes('OpenVibe charged you nothing for these calls.'), 'a charge over an unpriced paid call is not a verified $0');
+            assert.ok(!byDay.insights.includes('Your calls cost $0.06, including $0.01 in fees.'), 'nor a whole charge');
+            assert.ok(byDay.insights.includes('Your priced calls cost $0.06, including $0.01 in fees; 1 call OpenVibe pays for had no price, so the whole charge is not known.'));
+            assert.ok(byDay.insights.includes('No cache savings on the priced calls; for 2 calls without a price they are not known.'));
+            assert.ok(byDay.insights.includes('1 call came without a token count; the tokens shown leave it out.'));
+            assert.deepStrictEqual(byDay.range, { from: '2026-10-25', to: '2026-10-31', days: 7 }, 'the window the meter answered for');
+            assert.strictEqual(byDay.read_at, new Date(NOW).toISOString(), 'when the meter answered');
+            // The JSON answer stays the published contract; its insights carry what the evidence means.
+            const body = ledger.contractBody(byDay);
+            assert.ok(!('evidence' in body) && !('range' in body) && !('read_at' in body));
+            const { validate } = require('openvibe-contracts');
+            const v = validate('report.ai-usage-me-result@2', body);
+            assert.ok(v.valid, JSON.stringify(v.errors));
+            const byModel = await aiUsage.forPerson({ subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'model' });
+            assert.deepStrictEqual(byModel.evidence.rows['gpt-5'], { unpriced_calls: 1, untokened_calls: 0 });
+            assert.deepStrictEqual(byModel.evidence.rows.mystery, { unpriced_calls: 1, untokened_calls: 1 });
+            // The page: the meter's evidence is shown, not a $0 or a whole charge.
+            const html = views.you({ user: { username: 'e', display_name: 'E' }, days: 7, ai: byDay, aiModels: byModel, aiRead: { from: '2026-10-25', to: '2026-10-31', at: byDay.read_at } });
+            assert.ok(html.includes('<b class="rp-tile-v">$0.05 + 2 unpriced</b>'), 'the cost tile says what it leaves out');
+            assert.ok(html.includes('<b class="rp-tile-v">$0.01 + 1 unpriced</b>'), 'the fees tile too');
+            assert.ok(html.includes('<b>The OpenVibe key</b> 2 calls \u00b7 $0.06 + 1 unpriced'), 'the paid charge is partial');
+            assert.ok(html.includes('<b>Your own keys</b> 1 call \u00b7 no charge'), 'an own key is never charged: a verified no charge');
+            assert.ok(html.includes('data-label="Cost">No price<') && html.includes('data-label="Tokens">Not counted<'), 'the model with no evidence');
+            assert.ok(html.includes('data-label="Cost">$0.05 + 1 unpriced<'), 'the model with partial evidence');
+            assert.ok(!html.includes('data-label="Cost">$0<'), 'no unpriced row reads as a verified $0');
+            // The roll-ups keep the evidence; a row rolled up before they did counts its calls as unpriced.
+            await ledger.rollupDay(store, '2026-10-31');
+            const later = Date.parse('2027-03-01T12:00:00.000Z');
+            const rolled = await ledger.personUsage(store, { subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'day', now: later });
+            assert.strictEqual(rolled.source, 'rollups');
+            assert.deepStrictEqual(rolled.evidence.totals, { unpriced_calls: 2, untokened_calls: 1 }, 'the roll-ups say the same');
+            assert.ok(rolled.rollups_at, 'the roll-ups say when they were rolled up');
+            await db.prepare('UPDATE report_ai_usage_days SET unpriced_calls = NULL, untokened_calls = NULL WHERE subject = ?').run(WHO);
+            const legacy = await ledger.personUsage(store, { subject: WHO, from: '2026-10-25', to: '2026-10-31', group: 'day', now: later });
+            assert.strictEqual(legacy.evidence.totals.unpriced_calls, 3, 'no evidence kept: every call counts as unpriced, never as priced');
+            assert.strictEqual(legacy.evidence.totals.untokened_calls, 1, 'the row with no count at all');
+        });
+
+        await check('no-rate-card: a call OpenVibe.AI priced with no rate card at all is unpriced, never a verified $0', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            const views = require('../server/views');
+            const store = t.ctx.store;
+            const WHO = 'usr_01J0000000000000000000000F';
+            // OpenVibe.AI's publishUsage with no rate card: pricesOf(null) answers in = out = 0 and source
+            // 'no cache price', so moneyOf sends zeros it never knew for tokens it did count.
+            const base = { system: 'ai', subject: WHO, attribution: 'site:design', surface: 'ai.generate', provider: 'newco', outcome: 'succeeded', at: '2026-10-30T10:00:00.000Z' };
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_nc_1', model: 'newco-1', paid_by: 'openvibe_key', input: 1200, output: 300, list_cost_usd: 0, charged_usd: 0, fee_usd: 0, cache_saved_usd: 0, price_source: 'no cache price' }));
+            // The same label with real in/out prices (only the cache price was not typed) is a priced call.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_nc_2', model: 'gpt-5', paid_by: 'openvibe_key', input: 1000, output: 100, list_cost_usd: 0.02, charged_usd: 0.02, fee_usd: 0, price_source: 'no cache price' }));
+            // No tokens and no cost under the same label: not a typed price and no recorded cost, so not priced either
+            // (the accounts table's rule, #524): a $0 the meter never had is never a verified $0.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_nc_3', model: 'gpt-5', paid_by: 'own_key', input: 0, output: 0, price_source: 'no cache price' }));
+            const day = await t.ctx.aiUsage.forPerson({ subject: WHO, from: '2026-10-24', to: '2026-10-30', group: 'day' });
+            assert.strictEqual(day.evidence.totals.unpriced_calls, 2, 'the two $0 calls under the untyped label are unpriced; the one with a cost is priced');
+            assert.strictEqual(day.evidence.by_paid_by.openvibe_key.unpriced_calls, 1);
+            assert.ok(!day.insights.includes('Your calls cost $0.02, with no fee.'), 'not a whole charge');
+            assert.ok(day.insights.includes('Your priced calls cost $0.02; 1 call OpenVibe pays for had no price, so the whole charge is not known.'), day.insights.join(' | '));
+            const model = await t.ctx.aiUsage.forPerson({ subject: WHO, from: '2026-10-24', to: '2026-10-30', group: 'model' });
+            assert.deepStrictEqual(model.evidence.rows['newco-1'], { unpriced_calls: 1, untokened_calls: 0 });
+            assert.strictEqual(model.evidence.rows['gpt-5'].unpriced_calls, 1, 'a call with real in/out prices stays priced; the $0 one beside it does not');
+            const html = views.you({ user: { username: 'f', display_name: 'F' }, days: 7, ai: day, aiModels: model, aiRead: { from: '2026-10-24', to: '2026-10-30', at: day.read_at } });
+            assert.ok(html.includes('data-label="Cost">No price<'), 'the model without a rate card reads "No price", not $0');
+            // Alone, on the OpenVibe key, it is never "OpenVibe charged you nothing".
+            const ALONE = 'usr_01J0000000000000000000000G';
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, subject: ALONE, run_id: 'run_nc_4', model: 'newco-1', paid_by: 'openvibe_key', input: 500, output: 50, price_source: 'no cache price' }));
+            const alone = await t.ctx.aiUsage.forPerson({ subject: ALONE, from: '2026-10-24', to: '2026-10-30', group: 'day' });
+            assert.ok(!alone.insights.includes('OpenVibe charged you nothing for these calls.'), alone.insights.join(' | '));
+            assert.ok(alone.insights.includes('What OpenVibe charged is not known: 1 call it pays for had no price.'));
+            // The roll-ups keep the same evidence.
+            await ledger.rollupDay(store, '2026-10-30');
+            const rolled = await ledger.personUsage(store, { subject: WHO, from: '2026-10-24', to: '2026-10-30', group: 'day', now: Date.parse('2027-03-01T12:00:00.000Z') });
+            assert.strictEqual(rolled.source, 'rollups');
+            assert.strictEqual(rolled.evidence.totals.unpriced_calls, 2, 'rolled up the same');
+        });
+
+        await check('me-twin: /me and /u read the meter\u2019s evidence and its window, never a verified $0', async () => {
+            const ledger = require('../server/analytics/ai-usage');
+            const views = require('../server/views');
+            const { createMeStats, contractDocument } = require('../server/me-stats');
+            const { validate } = require('openvibe-contracts');
+            const store = t.ctx.store;
+            const WHO = 'usr_01J0000000000000000000000H';
+            const user = { subject_id: WHO, username: 'twin', display_name: 'Twin' };
+            const base = { system: 'ai', subject: WHO, attribution: 'site:design', surface: 'ai.generate', provider: 'newco', outcome: 'succeeded' };
+            // The no-rate-card call /you already reads as "No price", on the OpenVibe key.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_tw_1', model: 'newco-1', paid_by: 'openvibe_key', input: 1200, output: 300, price_source: 'no cache price', at: '2026-10-30T10:00:00.000Z' }));
+            // A priced call one millisecond after the window's last day ends.
+            await store.tx((tx) => ledger.recordUsage(tx, { ...base, run_id: 'run_tw_2', model: 'gpt-5', paid_by: 'openvibe_key', input: 100, output: 10, list_cost_usd: 0.02, charged_usd: 0.02, price_source: 'models', at: '2026-10-31T00:00:00.001Z' }));
+            // The page fixes its window at 23:59:59.9 UTC; the meter answers after midnight.
+            let clock = Date.parse('2026-10-30T23:59:59.900Z');
+            const meter = ledger.createAiUsage({ store, now: () => clock });
+            const read = meter.forPerson;
+            meter.forPerson = async (opts) => { clock = Date.parse('2026-10-31T00:00:00.500Z'); return read(opts); };
+            const me = createMeStats({ store, aiUsage: meter, now: () => clock });
+            const doc = await me.compute({ user, days: 7 });
+            assert.deepStrictEqual(doc.window, { days: 7, from: '2026-10-24', to: '2026-10-30' });
+            assert.strictEqual(doc.sections.ai.calls, 1, 'the call after the window\u2019s last day is not counted in it');
+            assert.deepStrictEqual(doc.sections.ai.daily, [{ day: '2026-10-30', calls: 1 }]);
+            assert.deepStrictEqual(doc.sections.ai.evidence, { unpriced_calls: 1, untokened_calls: 0 }, 'the meter\u2019s evidence stays with the snapshot');
+            // /me: the cost the meter never had is not $0, and the JSON link answers the same days.
+            const page = views.me({ user, doc, days: 7, chartNow: clock });
+            const section = page.slice(page.indexOf('id="rp-me-ai"'), page.indexOf('id="rp-share"'));
+            assert.ok(section.includes('<span class="rp-tile-l">Cost</span><b class="rp-tile-v">No price</b>'), section);
+            assert.ok(!section.includes('>$0<'), 'never a verified $0');
+            assert.ok(section.includes('href="/api/v1/me/ai/usage?from=2026-10-24&amp;to=2026-10-30"'), 'the JSON link carries the window');
+            assert.ok(section.includes('href="/you?days=7#rp-you-ai"'), '/you opens on the same days');
+            // /u: the published snapshot says the same.
+            const pub = views.publicStats({ doc: { ...doc, published: { sites: false, activity: false, made: false, ai: true, money: false } }, chartNow: clock });
+            assert.ok(pub.includes('<span class="rp-tile-l">Cost</span><b class="rp-tile-v">No price</b>'), 'the public page too');
+            // The wire stays report.me-stats@1: the evidence is the pages\u2019, the document is not changed.
+            const wire = contractDocument(doc);
+            assert.ok(!('evidence' in wire.sections.ai) && doc.sections.ai.evidence, 'stripped from a copy');
+            const v = validate('report.me-stats@1', wire);
+            assert.ok(v.valid, JSON.stringify(v.errors));
+            // A priced call next to it: the cost is the priced part plus the count it does not include.
+            clock = Date.parse('2026-10-31T12:00:00.000Z');
+            const later = await me.compute({ user, days: 7 });
+            assert.deepStrictEqual(later.sections.ai.evidence, { unpriced_calls: 1, untokened_calls: 0 });
+            const both = views.me({ user, doc: later, days: 7, chartNow: clock });
+            assert.ok(both.includes('<b class="rp-tile-v">$0.02 + 1 unpriced</b>'), 'the priced part and the unpriced count');
+            // A snapshot stored before the snapshot kept its evidence: not known, so never a verified $0.
+            const { evidence, ...legacy } = doc.sections.ai;
+            const old = views.publicStats({ doc: { ...doc, sections: { ai: legacy }, published: { sites: false, activity: false, made: false, ai: true, money: false } }, chartNow: clock });
+            assert.ok(old.includes('<span class="rp-tile-l">Cost</span><b class="rp-tile-v">No price</b>'), 'an older snapshot is not read as priced');
+            // A meter that failed is said, never read as "no AI calls".
+            const failed = createMeStats({ store, aiUsage: { forPerson: async () => { throw new Error('connection reset'); } }, now: () => clock });
+            const none = await failed.compute({ user, days: 7 });
+            assert.ok(!none.sections.ai, 'absent, not a zero');
+            assert.ok(/AI meter did not answer/.test(none.note || ''), String(none.note));
+        });
     } finally { await t.close(); }
     done();
 })().catch((e) => { console.error(e); process.exit(1); });
