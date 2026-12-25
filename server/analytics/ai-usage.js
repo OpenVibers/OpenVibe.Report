@@ -560,7 +560,9 @@ async function personAccounts(store, { subject, from = null, to = null, now = Da
     const start = range.from > floor ? range.from : floor;
     const out = { source: 'raw', from: start, to: range.to, read_at: new Date(now).toISOString(), accounts: [] };
     if (range.to < floor) return out;
-    // Priced: the evidence rule above (PRICED_SQL), so this table and the meter's evidence agree on every call.
+    // Priced: a typed source (a $0 typed price is a price) or a recorded cost. OpenVibe.AI also names 'no cache
+    // price' and 'unpriced' when it had no rate card or an unpriced one; those calls are only priced by a cost.
+    // The rule is the evidence rule above (PRICED_SQL), so this table and the meter's evidence agree on every call.
     const pricedSql = PRICED_SQL;
     const rows = await store.db.prepare('SELECT paid_by, COALESCE(paid_by_detail, ' + SQL_EMPTY + ') AS detail, price_source,'
         + ' ' + pricedSql + ' AS priced, COUNT(*)::bigint AS calls,'

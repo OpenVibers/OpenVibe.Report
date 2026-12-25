@@ -130,6 +130,17 @@ const rowsOf = (html) => [...html.matchAll(/<tr><th scope="row"[^>]*>([^<]*)<\/t
             assert.ok(!html.includes('<b>free'), 'a key name is text, never markup');
         });
 
+        await check('the accounts read keeps main\u2019s note on what counts as priced beside the one shared rule', async () => {
+            // The rule moved into PRICED_SQL; the reason why 'no cache price' and 'unpriced' are priced only by a cost
+            // stays written where the accounts table applies it, so a later edit of the rule sees why.
+            const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'server/analytics/ai-usage.js'), 'utf8');
+            const at = src.indexOf('async function personAccounts(');
+            const body = src.slice(at, src.indexOf('\n}\n', at));
+            assert.ok(body.includes("// Priced: a typed source (a $0 typed price is a price) or a recorded cost. OpenVibe.AI also names 'no cache"), 'the priced rule is explained');
+            assert.ok(body.includes("// price' and 'unpriced' when it had no rate card or an unpriced one; those calls are only priced by a cost."), 'the unpriced sources are named');
+            assert.ok(/const pricedSql = PRICED_SQL;/.test(body), 'the accounts table and the meter\u2019s evidence share one rule');
+        });
+
         await check('one rule on /you: the accounts table and the meter\u2019s evidence agree on which calls were priced', async () => {
             // The two tables on one page judge a call the same way: typed source or a recorded cost is priced, nothing else.
             const E = 'usr_01JTESTPERSONE0000000000000';
