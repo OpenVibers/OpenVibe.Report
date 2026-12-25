@@ -177,6 +177,9 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .rp-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 0; }
 .rp-btn { display: inline-flex; align-items: center; min-height: 42px; padding: 0 18px; border-radius: 999px; background: var(--room-fill); color: var(--room-on) !important; font-weight: 700; font-size: .92rem; text-decoration: none; }
 .rp-btn.is-quiet { background: transparent; color: var(--room-strong) !important; border: 1px solid color-mix(in srgb, var(--room-accent) 45%, var(--border, #1f2d47)); }
+/* The owner's report settings on /you (default audience, updates from the tool): wraps at 390 px, 44 px targets. */
+.rp-share-default { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 4px; }
+.rp-share-default .rp-btn { min-height: 44px; cursor: pointer; font: inherit; }
 .rp-grid { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 18px; }
 .rp-scene-num { display: grid; gap: 6px; }
 .rp-scene-num .rp-pill { justify-self: start; }

@@ -30,10 +30,14 @@ const { testDb } = require('./helpers/db');
         const unread = await t.db.prepare(`SELECT COUNT(*)::int AS n FROM information_schema.columns
             WHERE table_name = 'report_sessions' AND column_name = 'owner_unread'`).get();
         assert.strictEqual(unread.n, 1, 'main\'s 0021 ran too');
-        // Plan 108's landing counts come after the meter's evidence (0023, not a second 0022), so the table exists.
+        // Plan 108's landing counts come after the meter's evidence (0026, after main's 0023-0025), so the table exists.
         const landings = await t.db.prepare(`SELECT COUNT(*)::int AS n FROM information_schema.tables
             WHERE table_name = 'report_traffic_landings'`).get();
         assert.strictEqual(landings.n, 1, 'the traffic landings migration ran');
+        const mains = await t.db.prepare(`SELECT table_name FROM information_schema.tables
+            WHERE table_name IN ('report_erased_subjects', 'report_session_revisions') ORDER BY table_name`).all();
+        assert.deepStrictEqual(mains.map((r) => r.table_name), ['report_erased_subjects', 'report_session_revisions'],
+            'main\'s 0023 and 0025 ran too');
     } finally { await t.close(); }
     console.log('ok - the SDK migrator runs the folder');
 })().catch((e) => { console.error(e); process.exit(1); });
