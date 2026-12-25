@@ -404,8 +404,8 @@ function crawlers(doc, { daySpark = false, chartNow } = {}) {
 }
 
 /**
- * When the numbers were read and what a missing one means. Report reads real counts from Media on every request and
- * never keeps them, so the read time is how fresh they are; nothing is shown when Media did not answer.
+ * When the numbers were computed and what a missing one means: Media's own computed_at for the oldest answer on the
+ * page, else the moment Report read it (Report never keeps real counts); nothing is shown when Media did not answer.
  */
 function freshness(doc, readAt, { span: withSpan = true } = {}) {
     const at = num(readAt);
