@@ -43,6 +43,7 @@ const AI_USAGE_FILE = 'ai_usage.json';
 // ai_usage.json from it with the retention's cutoff.
 const TABLES = [
     { table: 'report_sessions', subject: 'owner', value: subjectForms, file: 'session_reports.json', erase: 'delete', says: 'your agent session reports' },
+    { table: 'report_session_revisions', subject: 'owner', value: subjectForms, file: 'session_report_revisions.json', erase: 'delete', says: 'the dated list of what changed in each report' },
     { table: 'report_session_defaults', subject: 'owner_subject', value: subjectForms, file: 'session_report_defaults.json', erase: 'delete', says: 'the audience your new reports start with' },
     { table: 'report_view_visibility', subject: 'subject', value: subjectForms, file: 'view_visibility.json', erase: 'delete', says: 'your Show my real numbers choice' },
     { table: 'report_ai_usage', subject: 'subject', value: subjectForms, file: null, erase: 'delete', says: 'your AI usage records' },

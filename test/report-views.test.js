@@ -292,7 +292,7 @@ const formBody = (fields) => {
             assert.ok(refused.text.includes(`name="key" value="${key}"`));
         });
 
-        await check('an erased account saves nothing: no view, no share row, a plain sentence (migrations/0023, 0025)', async () => {
+        await check('an erased account saves nothing: no view, no share row, a plain sentence (migrations/0023, 0026)', async () => {
             // The account deletion ran (server/identity/account-data.js) while this person's session was still open.
             await require('../server/identity/erased').markErased(db, [ERASED]);
             const r = await post('/reports', { name: 'After the deletion', sections: 'visits', days: '7' }, asErased);
