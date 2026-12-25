@@ -580,7 +580,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!(await sharing.canView(viewer, rep))) return notFound(req, res, 'report.session_not_found', 'No such report.');
         const audience = await sharing.audienceOf(rep);
         if (audience !== 'public') res.set('Cache-Control', 'private, no-store');
-        return res.json({ ...rep, audience });
+        const revisions = typeof sessionReports.revisions === 'function' ? await sessionReports.revisions(rep.id) : [];
+        return res.json({ ...rep, audience, revisions });
     });
 
     // The reports a reader may see: Everyone's, plus the caller's own (a list never shows a hidden item, not even as a
