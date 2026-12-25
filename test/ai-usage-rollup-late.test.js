@@ -12,6 +12,9 @@ const ledger = require('../server/analytics/ai-usage');
 const { createAiUsageJobs } = require('../server/jobs/ai-usage');
 
 const NOW = Date.parse('2026-07-01T10:00:00Z');
+// The reconciliation checks keep the raw records a year, so the state of each receipt stays readable; the last check
+// runs the real 90-day cutoff (rawFloor), which removes every raw record before it.
+const KEEP = 365;
 const A = 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2Y1';
 const B = 'usr_01J8Z3Q4R5S6T7V8W9X0Y1Z2Y2';
 const OLD_RECEIPT = '2026-04-01T01:00:00Z';
@@ -39,7 +42,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
 (async () => {
     const existingMigrations = fs.mkdtempSync(path.join(os.tmpdir(), 'report-pre-reconcile-'));
     for (const file of fs.readdirSync(MIGRATIONS)) {
-        if (/^\d{4}_/.test(file) && file < '0024_') fs.copyFileSync(path.join(MIGRATIONS, file), path.join(existingMigrations, file));
+        if (/^\d{4}_/.test(file) && file < '0026_') fs.copyFileSync(path.join(MIGRATIONS, file), path.join(existingMigrations, file));
     }
     let t;
     let failed = 0;
@@ -51,7 +54,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
         t = await createTestDb({ migrations: existingMigrations, store: process.env.REPORT_TEST_STORE || 'pglite', max: 4, service: 'report' });
         const db = t.db;
         const store = createStore(db, { now: () => NOW });
-        const job = createAiUsageJobs({ store, now: () => NOW, config: { jobs: { aiUsageRollupDays: 1 } }, log: { warn() {} } });
+        const job = createAiUsageJobs({ store, now: () => NOW, config: { jobs: { aiUsageRollupDays: 1, aiUsageRetentionDays: KEEP } }, log: { warn() {} } });
         const raw = async ({ day, id, effort = 'low', charged = 0.008, receipt, who = A, paidBy = 'own_key' }) => {
             const outcome = await store.tx((tx) => ledger.recordUsage(tx, {
                 system: 'ai', run_id: id, subject: who, attribution: 'site:report', surface: 'ai.generate', provider: 'fixture',
@@ -72,8 +75,9 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
              FROM report_ai_usage_days WHERE day = ?::date ORDER BY subject, paid_by, effort`).all(day);
         const compact = (r) => [r.subject, r.paid_by, r.effort, Number(r.calls), ledger.money(r.charged_usd)];
         const read = async (day) => (await rows(day)).map(compact);
+        // The receipts not accounted yet: an accounted one (state 2) is counted in its day and only waits for the cutoff.
         const rawStates = (day) => db.prepare(
-            'SELECT run_id, rollup_state FROM report_ai_usage WHERE day = ?::date ORDER BY run_id',
+            'SELECT run_id, rollup_state FROM report_ai_usage WHERE day = ?::date AND rollup_state <> 2 ORDER BY run_id',
         ).all(day);
         // Simulate a deployed old meter: wholly pruned history, a partially retained bucket, an aggregate matching every surviving measure,
         // and an already typed legacy bucket. Some pending arrivals predate this migration.
@@ -153,8 +157,10 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
                 assert.ok(first.error, 'the roll-up insert was refused');
                 assert.deepEqual(await read(REFUSED), [[A, 'own_key', '', 1, 0.016]]);
                 assert.deepEqual(await rawStates(REFUSED), [{ run_id: 'refused-late', rollup_state: 0 }, { run_id: 'refused-old', rollup_state: 1 }]);
-                await ledger.prune(store, { now: NOW });
+                // The 90-day cutoff first adds what is pending on an expiring day: refused, the whole prune rolls back.
+                await assert.rejects(ledger.prune(store, { now: NOW }));
                 assert.equal((await rawStates(REFUSED)).length, 2, 'prune cannot delete either uncovered input');
+                assert.deepEqual(await read(REFUSED), [[A, 'own_key', '', 1, 0.016]]);
                 await admin.exec('ALTER TABLE report_ai_usage_days DROP CONSTRAINT fixture_refuses_typed');
                 assert.ok(!(await job.runOnce()).error);
                 assert.deepEqual(await read(REFUSED), [[A, 'own_key', '', 1, 0.016], [A, 'own_key', 'high', 1, 0.032]]);
@@ -219,10 +225,10 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.equal(personal.totals.charged_usd, 0.104);
         });
 
-        await check('a past-cutoff arrival between roll-up and prune stays queued and then is added once by concurrent retries', async () => {
+        await check('an arrival between roll-up and prune stays queued and then is added once by concurrent retries', async () => {
             await ledger.rollup(store, { days: 1 });
             await raw({ day: TYPED, id: 'between-passes', effort: 'high', charged: 0.008 });
-            await ledger.prune(store, { now: NOW });
+            await ledger.prune(store, { now: NOW, days: KEEP });
             assert.deepEqual(await rawStates(TYPED), [
                 { run_id: 'between-passes', rollup_state: 0 },
                 { run_id: 'typed-old', rollup_state: 3 },
@@ -230,7 +236,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             const two = await Promise.all([ledger.rollupDay(store, TYPED), ledger.rollupDay(store, TYPED)]);
             assert.deepEqual(two.sort(), [0, 1]);
             assert.deepEqual(await read(TYPED), [[A, 'own_key', 'high', 4, 0.08]]);
-            await ledger.prune(store, { now: NOW });
+            await ledger.prune(store, { now: NOW, days: KEEP });
             assert.deepEqual(await rawStates(TYPED), [{ run_id: 'typed-old', rollup_state: 3 }]);
             assert.deepEqual(await ledger.rollup(store, { days: 1 }), { days: 0, rows: 0, backfilled_days: 0 });
         });
@@ -260,13 +266,13 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.equal(injected, true);
             assert.deepEqual(await read(day), [[A, 'own_key', 'low', 1, 0.016]]);
             assert.equal(await store.tx((tx) => insert(tx, 'after-write', 0.008)), 'usage:recorded');
-            await ledger.prune(store, { now: NOW });
+            await ledger.prune(store, { now: NOW, days: KEEP });
             assert.deepEqual(await rawStates(day), [
                 { run_id: 'after-claim-before-write', rollup_state: 0 }, { run_id: 'after-write', rollup_state: 0 },
             ]);
             assert.deepEqual((await Promise.all([ledger.rollupDay(store, day), ledger.rollupDay(store, day)])).sort(), [0, 1]);
             assert.deepEqual(await read(day), [[A, 'own_key', 'low', 3, 0.056]]);
-            await ledger.prune(store, { now: NOW });
+            await ledger.prune(store, { now: NOW, days: KEEP });
             assert.deepEqual(await rawStates(day), []);
             assert.equal(await ledger.rollupDay(store, day), 0);
             assert.deepEqual(await rawStates(UNCERTAIN), [
@@ -282,7 +288,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
                 const refused = await job.runOnce();
                 assert.ok(refused.error, 'the upsert failed');
                 assert.deepEqual(await read(GONE), [[A, 'own_key', '', 3, 0.096], [A, 'own_key', 'low', 1, 0.008]]);
-                await ledger.prune(store, { now: NOW });
+                await ledger.prune(store, { now: NOW, days: KEEP });
                 assert.deepEqual(await rawStates(GONE), [{ run_id: 'gone-unlabeled-new', rollup_state: 0 }]);
                 await admin.exec('ALTER TABLE report_ai_usage_days DROP CONSTRAINT fixture_refuses_more_unknown');
                 const retried = await job.runOnce();
@@ -292,8 +298,25 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             });
         });
 
+        await check('one cutoff: the 90-day prune adds a pending expiring call once, then leaves no raw record before the floor', async () => {
+            const floor = ledger.rawFloor(NOW);
+            await raw({ day: TYPED, id: 'cutoff-pending', effort: 'high', charged: 0.008 });
+            assert.ok((await rawStates(UNCERTAIN)).some((r) => r.rollup_state === 3), 'an unresolved receipt waits before the cutoff');
+            const kept = [GONE, PARTIAL, COMPLETE, REFUSED, MISMATCH, OVERLAP, UNCERTAIN, BOUNDED, MIXED, EQUAL];
+            const before = await Promise.all(kept.map(read));
+            const out = await ledger.prune(store, { now: NOW });
+            assert.equal(out.floor, floor);
+            assert.equal(out.rolled, 1, 'the pending call is added in the prune itself');
+            assert.deepEqual(await read(TYPED), [[A, 'own_key', 'high', 5, 0.088]], 'added once');
+            assert.deepEqual(await Promise.all(kept.map(read)), before, 'the roll-ups stay; an uncertain receipt is never added');
+            const left = await db.prepare('SELECT COUNT(*)::int AS n FROM report_ai_usage WHERE day < ?::date').get(floor);
+            assert.equal(Number(left.n), 0, 'no raw record before the cutoff, unresolved ones included');
+            assert.equal((await ledger.prune(store, { now: NOW })).raw, 0);
+            assert.deepEqual(await ledger.rollup(store, { days: 1 }), { days: 0, rows: 0, backfilled_days: 0 });
+        });
+
         await check('account export does not expose roll-up bookkeeping', async () => {
-            const exported = await ledger.exportFor(store, A);
+            const exported = await ledger.exportFor(store, A, { now: NOW });
             assert.ok(exported.records.some((r) => r.run_id === 'newest'));
             assert.ok(exported.records.every((r) => !Object.hasOwn(r, 'rollup_state')));
         });

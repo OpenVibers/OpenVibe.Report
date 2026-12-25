@@ -53,12 +53,14 @@ never invents a zero and never throws a source error at the reader.
   `report_events`, `report_streams`, `report_frame_days`, `report_metric_days`, `report_metric_windows`,
   `report_metric_json`, `report_dimensions`, `report_shadow_runs` and `report_shadow_diffs`.
 - **The AI meter** in `migrations/0002_ai_usage.sql` and `0003_ai_usage_surface.sql`: `report_ai_usage` (raw calls)
-  and `report_ai_usage_days`; the consumer is `server/analytics/ai-usage.js`. Accounted raw calls normally age
-  out after 90 days. On upgrade, the old roll-up is the confirmed baseline: a receipt timestamp alone does not
+  and `report_ai_usage_days`; the consumer is `server/analytics/ai-usage.js`. Raw calls go after 90 days, one
+  cutoff (`rawFloor`); the prune first adds any call on an expiring day the roll-up has not counted yet, in the same
+  transaction. On upgrade, the old roll-up is the confirmed baseline: a receipt timestamp alone does not
   show what it read. Even an exact match across all saved measures does not identify the original calls. Calls
-  proven outside the snapshot are added once; uncertain receipts and the original aggregate are kept unchanged.
+  proven outside the snapshot are added once; uncertain receipts are never added, and the original aggregate is kept
+  unchanged when they age out with the rest.
   The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
-  before migration 0024 and restart those jobs only on the new version; the old jobs do not know this accounting state.
+  before migration 0026 and restart those jobs only on the new version; the old jobs do not know this accounting state.
 - **The AI Exchange aggregates** in `migrations/0005_ai_exchange.sql`: `report_ai_exchange_days` (day, model,
   provider access, requests, sandbox requests, the four token counts, exact nano-USD retail/shortfall/supply/margin),
   `report_ai_exchange_seen` (settlement ids already counted) and `report_ai_exchange_rejected` (invalid payloads).
@@ -283,9 +285,9 @@ project, money) is never stored. `/internal/` is loopback-only, and `POST /inter
 HMAC. See [SECURITY.md](SECURITY.md).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.496.0
-- openvibe-sdk: v0.246.0
-- openvibe-shared: v4.518.0
+- openvibe-contracts: v0.501.0
+- openvibe-sdk: v0.248.0
+- openvibe-shared: v4.524.0
 - openvibe-publishing: v1.16.0
 <!-- versions:end -->
 

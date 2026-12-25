@@ -18,6 +18,7 @@
  */
 
 const { recordPerformance, recordTask, performance } = require('./ai-performance');
+const { ERASE_LOCK, subjectForms, isErased, markErased } = require('../identity/erased');
 
 const GROUPS = { day: 'day', site: 'attribution', model: 'model', effort: 'effort', system: 'system', paid_by: 'paid_by' };
 /** The groups a person may ask for their own rows. */
@@ -67,6 +68,19 @@ const recordKey = (p) => `${String(p.system || 'ai')}|${p.run_id || p.turn_id ||
 /** The day of a timestamp (YYYY-MM-DD). */
 const dayOf = (v) => (v instanceof Date ? v : new Date(v)).toISOString().slice(0, 10);
 
+/**
+ * The first day the raw records are kept on: the one cutoff of the retention. prune() deletes the days before it,
+ * and the account export and a person's own rows read only from it, so an expired record is never answered with
+ * even when the prune has not run yet. A raw event copy of a call goes with its record, never on a date of its own.
+ */
+const rawFloor = (now = Date.now(), days = RAW_RETENTION_DAYS) => dayOf(Number(now) - Math.max(1, Number(days) || RAW_RETENTION_DAYS) * DAY_MS);
+
+/**
+ * The record key of a raw ai.call.recorded copy in report_events (alias e), the way recordKey() builds it. A copy
+ * whose key matches no record goes at once: the mismatch errs on the side of erasing.
+ */
+const COPY_KEY_SQL = "COALESCE(NULLIF(e.payload->>'system', ''), 'ai') || '|' || COALESCE(NULLIF(e.payload->>'run_id', ''), NULLIF(e.payload->>'turn_id', ''), '')";
+
 /** The Monday of the week a day falls in. */
 const weekOf = (day) => {
     const d = new Date(`${day}T00:00:00Z`);
@@ -103,7 +117,11 @@ async function recordUsage(t, payload, { occurredAt = null, source = 'events' } 
             p.error_class == null ? null : text(p.error_class, 60), p.fallbacks == null ? null : int(p.fallbacks),
             p.cache_hit === true ? true : p.cache_hit === false ? false : null, p.tool_calls == null ? null : int(p.tool_calls),
             p.region == null ? null : text(p.region, 40), at, day, String(source || 'events'));
-    if (!Number(r && r.changes)) return 'usage:duplicate';
+    if (!Number(r && r.changes)) {
+        // An erased person's call delivered late is not written (migrations/0023, server/identity/erased.js).
+        if (p.subject && await isErased(t, p.subject)) return 'usage:erased';
+        return 'usage:duplicate';
+    }
     await recordPerformance(t, p, day);
     await recordTask(t, p, day);
     return 'usage:recorded';
@@ -194,19 +212,22 @@ async function reconcileLegacy(t, day) {
     }
 }
 
+/** Reconcile legacy candidates, then claim and add the new calls of one day, inside the caller's transaction. */
+async function rollupDayIn(t, day) {
+    await reconcileLegacy(t, day);
+    let n = 0;
+    // Claim again for fresh deltas. A row arriving after this statement stays pending for the next pass.
+    const pending = await t.prepare(CLAIM_PENDING).all(day);
+    for (const r of pending) {
+        await addDay(t, r);
+        n += 1;
+    }
+    return n;
+}
+
 /** Claim, reconcile legacy candidates, and add new calls in one transaction, even on concurrent passes. */
 async function rollupDay(store, day) {
-    return store.tx(async (t) => {
-        await reconcileLegacy(t, day);
-        let n = 0;
-        // Claim again for fresh deltas. A row arriving after this statement stays pending for the next pass.
-        const pending = await t.prepare(CLAIM_PENDING).all(day);
-        for (const r of pending) {
-            await addDay(t, r);
-            n += 1;
-        }
-        return n;
-    });
+    return store.tx((t) => rollupDayIn(t, day));
 }
 
 /** Every pending day is due, regardless of age. Unresolved legacy rows wait for independent evidence. */
@@ -220,11 +241,28 @@ async function rollup(store, { days = 14 } = {}) {
     return { days: due.length, rows: n, backfilled_days: due.filter((r) => !recent.has(r.day)).length };
 }
 
-/** Don't remove uncovered raw rows, even if they arrived between the roll-up and the prune. */
+/**
+ * The raw records go after 90 days (rawFloor); the roll-ups stay. The raw event copies kept in report_events before
+ * 12-22 (the same calls, naming the person) go with their records in the same transaction: a copy is matched to its
+ * record by the record key, never by a date of its own, so a call and its copy can never expire on different days.
+ * One cutoff, and no call leaves uncounted: in the same transaction every expiring day that still has a pending call
+ * or a legacy candidate is rolled up first (rollupDayIn), then every record before the floor goes, an unresolved
+ * legacy receipt (state 3) included: its saved bucket stays the baseline, never guessed at. If that roll-up fails,
+ * nothing is deleted and the next pass retries.
+ */
 async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}) {
-    const floor = new Date(now - days * DAY_MS).toISOString().slice(0, 10);
-    const r = await store.db.prepare('DELETE FROM report_ai_usage WHERE day < ?::date AND rollup_state = 2').run(floor);
-    return { raw: Number(r && r.changes) || 0 };
+    const floor = rawFloor(now, days);
+    const run = typeof store.tx === 'function' ? (fn) => store.tx(fn) : (fn) => fn(store.db);
+    return await run(async (t) => {
+        const due = await t.prepare(
+            'SELECT DISTINCT day::text AS day FROM report_ai_usage WHERE day < ?::date AND rollup_state < 2 ORDER BY day').all(floor);
+        let rolled = 0;
+        for (const { day } of due) rolled += await rollupDayIn(t, day);
+        const r = await t.prepare('DELETE FROM report_ai_usage WHERE day < ?::date').run(floor);
+        const e = await t.prepare("DELETE FROM report_events e WHERE e.topic = 'ai.call.recorded'"
+            + ' AND NOT EXISTS (SELECT 1 FROM report_ai_usage u WHERE u.record_key = ' + COPY_KEY_SQL + ')').run();
+        return { raw: Number(r && r.changes) || 0, events: Number(e && e.changes) || 0, floor, rolled };
+    });
 }
 
 /** One row of a group, ready to be answered with. Only the effort group carries cost_per_call (the S10
@@ -354,12 +392,15 @@ async function openTotals(store, { from = null, to = null } = {}) {
 }
 
 /**
- * ADR-033: a person's own records and roll-ups, for the export of their account. The rows leave with the account.
+ * ADR-033: a person's own records and roll-ups, for the export of their account, in both forms a subject may be
+ * stored in (usr_… and user:usr_…), the same as the account export. The rows leave with the account.
  */
-async function exportFor(store, subject) {
+async function exportFor(store, subject, { now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('exportFor needs a subject');
-    const records = await store.db.prepare('SELECT * FROM report_ai_usage WHERE subject = ? ORDER BY at').all(subject);
-    const days = await store.db.prepare('SELECT * FROM report_ai_usage_days WHERE subject = ? ORDER BY day').all(subject);
+    const forms = subjectForms(subject);
+    // Only the records inside the retention: an expired one the prune has not reached yet is not exported.
+    const records = await store.db.prepare('SELECT * FROM report_ai_usage WHERE subject = ANY(?::text[]) AND day >= ?::date ORDER BY at').all(forms, rawFloor(now, retentionDays));
+    const days = await store.db.prepare('SELECT * FROM report_ai_usage_days WHERE subject = ANY(?::text[]) ORDER BY day').all(forms);
     return {
         subject,
         exported_at: new Date().toISOString(),
@@ -368,12 +409,24 @@ async function exportFor(store, subject) {
     };
 }
 
-/** ADR-033: the same rows are erased with the account. The roll-ups of other people are not touched. */
+/**
+ * ADR-033: the same rows are erased with the account, with any raw event copy of their calls, and the erasure stays:
+ * in one transaction under the erase lock, the subject is recorded erased (server/identity/erased.js) so a call
+ * delivered later, the roll-up after it or an older release's raw copy cannot write them again. The roll-ups of other
+ * people are not touched. The account deletion itself goes through server/identity/account-data.js.
+ */
 async function eraseFor(store, subject) {
     if (!subject) throw new TypeError('eraseFor needs a subject');
-    const records = await store.db.prepare('DELETE FROM report_ai_usage WHERE subject = ?').run(subject);
-    const days = await store.db.prepare('DELETE FROM report_ai_usage_days WHERE subject = ?').run(subject);
-    return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0 };
+    const forms = subjectForms(subject);
+    const run = typeof store.tx === 'function' ? (fn) => store.tx(fn) : (fn) => fn(store.db);
+    return await run(async (t) => {
+        await t.exec('SELECT pg_advisory_xact_lock($1::bigint)', [ERASE_LOCK]);
+        await markErased(t, [subject]);
+        const records = await t.prepare('DELETE FROM report_ai_usage WHERE subject = ANY(?::text[])').run(forms);
+        const days = await t.prepare('DELETE FROM report_ai_usage_days WHERE subject = ANY(?::text[])').run(forms);
+        const events = await t.prepare("DELETE FROM report_events WHERE topic = 'ai.call.recorded' AND payload->>'subject' = ANY(?::text[])").run(forms);
+        return { subject, records: Number(records && records.changes) || 0, days: Number(days && days.changes) || 0, events: Number(events && events.changes) || 0 };
+    });
 }
 
 // ── One person's own rows (plan L41 R1) ────────────────────────────────────────────────────────────────────────
@@ -566,12 +619,12 @@ function personInsights({ totals, by_paid_by, days, evidence = null }) {
  * or three plain lines. Raw records answer a range inside the 90-day retention; the roll-ups answer the part
  * beyond it, and `source` says which was read. A subject is required and is never taken from the query.
  */
-async function personUsage(store, { subject, from = null, to = null, group = 'day', now = Date.now() } = {}) {
+async function personUsage(store, { subject, from = null, to = null, group = 'day', now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('personUsage needs a subject');
     if (!PERSON_GROUPS.includes(group)) throw new RangeError('group must be one of ' + PERSON_GROUPS.join(', '));
     const range = personRange({ from, to, now });
     // The raw records run from the retention floor (the day prune keeps) to today; the roll-ups answer before it.
-    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const floor = rawFloor(now, retentionDays);
     const splits = [];
     if (range.from < floor) {
         splits.push({ table: 'report_ai_usage_days', measure: PERSON_MEASURES_DAYS, kind: 'rollups', from: range.from, to: range.to < addDays(floor, -1) ? range.to : addDays(floor, -1) });
@@ -640,10 +693,10 @@ function contractBody(result) {
  * OpenVibe.AI answers when it had no rate card or an unpriced one), and an account with no priced call has `value_usd: null`.
  * The subject comes from the caller's session, never from a query.
  */
-async function personAccounts(store, { subject, from = null, to = null, now = Date.now() } = {}) {
+async function personAccounts(store, { subject, from = null, to = null, now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('personAccounts needs a subject');
     const range = personRange({ from, to, now });
-    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const floor = rawFloor(now, retentionDays);
     const start = range.from > floor ? range.from : floor;
     const out = { source: 'raw', from: start, to: range.to, read_at: new Date(now).toISOString(), accounts: [] };
     if (range.to < floor) return out;
@@ -692,12 +745,13 @@ const LARGEST_MAX = 10;
  * the call did not name stays null, never a guess. The raw records reach back 90 days, so `from` is raised to the
  * retention floor and answered as the day it really starts. A subject is required and is never taken from the query.
  */
-async function personLargest(store, { subject, from = null, to = null, limit = 5, now = Date.now() } = {}) {
+async function personLargest(store, { subject, from = null, to = null, limit = 5, now = Date.now(), retentionDays = RAW_RETENTION_DAYS } = {}) {
     if (!subject) throw new TypeError('personLargest needs a subject');
     const range = personRange({ from, to, now });
-    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const kept = Math.max(1, Number(retentionDays) || RAW_RETENTION_DAYS);
+    const floor = rawFloor(now, kept);
     // A window that ends before the kept days asks for calls that were pruned: not an empty list, a 422.
-    if (range.to < floor) throw new RangeError(`single calls are kept ${RAW_RETENTION_DAYS} days: to must be on or after ${floor}`);
+    if (range.to < floor) throw new RangeError(`single calls are kept ${kept} days: to must be on or after ${floor}`);
     const fromDay = range.from > floor ? range.from : floor;
     const n = Math.max(1, Math.min(LARGEST_MAX, int(limit) || 5));
     const sql = 'SELECT day::text AS day, attribution, model, provider, list_cost_usd, charged_usd, tokens_input, tokens_output, tokens_cache_read'
@@ -722,19 +776,20 @@ async function personLargest(store, { subject, from = null, to = null, limit = 5
 }
 
 /** The ledger as one object: the routes, the job and the account tools share it. */
-function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
+function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETENTION_DAYS, log = console } = {}) {
     if (!store) return null;
+    const days = Math.max(1, Number(retentionDays) || RAW_RETENTION_DAYS);
     return {
         store,
         groups: PERSON_GROUPS,
         // read_at is when the meter answered: the moment the rows were read, not when the caller fixed its window.
         forPerson: async (opts = {}) => {
-            const out = await personUsage(store, { now: now(), ...opts });
+            const out = await personUsage(store, { now: now(), retentionDays: days, ...opts });
             return { ...out, read_at: new Date(now()).toISOString() };
         },
-        largestForPerson: (opts = {}) => personLargest(store, { now: now(), ...opts }),
+        largestForPerson: (opts = {}) => personLargest(store, { now: now(), retentionDays: days, ...opts }),
         accountsForPerson: async (opts = {}) => {
-            const out = await personAccounts(store, { now: now(), ...opts });
+            const out = await personAccounts(store, { now: now(), retentionDays: days, ...opts });
             return { ...out, read_at: new Date(now()).toISOString() };
         },
         usage: (opts = {}) => usage(store, opts),
@@ -742,14 +797,14 @@ function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
         openTotals: (opts = {}) => openTotals(store, opts),
         totalsOf,
         rollup: (opts = {}) => rollup(store, opts),
-        prune: (opts = {}) => prune(store, { now, ...opts }),
-        exportFor: (subject) => exportFor(store, subject),
+        prune: (opts = {}) => prune(store, { now: now(), days, ...opts }),
+        exportFor: (subject) => exportFor(store, subject, { now: now(), retentionDays: days }),
         eraseFor: (subject) => eraseFor(store, subject),
         recordUsage,
     };
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
+    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
     performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, periodText, personInsights,
 };

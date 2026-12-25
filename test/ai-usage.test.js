@@ -15,6 +15,8 @@ const SECRET = 'test-report-events-secret-32-characters-long';
 const ISSUER = 'https://openvibe.network';
 const NOW = Date.parse('2026-10-31T12:00:00.000Z');
 const SUBJECT = 'usr_01J0000000000000000000000A';
+// The S10 checks run after SUBJECT's account is erased, and an erasure stays (migrations/0023): their own person.
+const S10_SUBJECT = 'usr_01J0000000000000000000000D';
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -74,6 +76,8 @@ function delivery(event) {
             assert.strictEqual(again.status, 200, again.text);
             assert.strictEqual(again.json().duplicate, true, again.text);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 1, 'one row');
+            assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_events WHERE topic = 'ai.call.recorded'"), 0,
+                'no raw copy naming the person outlives its record');
         });
 
         await check('the same run under another event id is still one record', async () => {
@@ -136,16 +140,52 @@ function delivery(event) {
             assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
         });
 
+        await check('one cutoff: a call and its raw copy expire together, even when their timestamps straddle midnight UTC', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const store = t.ctx.store;
+            const floor = aiUsage.rawFloor(NOW);
+            assert.strictEqual(floor, '2026-08-02', 'the retention keeps 90 days back from the clock');
+            // Synthetic timestamps a second either side of the cutoff's midnight: the call's own time (payload.at)
+            // decides its record's day, the envelope's occurred_at was what dated the copy.
+            const pairs = [
+                { run: 'run_straddle_old', at: '2026-08-01T23:59:30.000Z', occurred: '2026-08-02T00:00:30.000Z' },
+                { run: 'run_straddle_new', at: '2026-08-02T00:00:30.000Z', occurred: '2026-08-01T23:59:30.000Z' },
+            ];
+            for (const p of pairs) {
+                await store.tx((tx) => aiUsage.recordUsage(tx, { subject: SUBJECT, system: 'ai', run_id: p.run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 1, output: 1, at: p.at }, { occurredAt: p.occurred }));
+                await db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES (?, 'ai', 'ai.call.recorded', ?, ?::jsonb)")
+                    .run(`evt_${p.run}`, p.occurred, JSON.stringify({ subject: SUBJECT, system: 'ai', run_id: p.run, at: p.at }));
+            }
+            // A copy whose record is already gone (or never matched one) never outlives it.
+            await db.prepare("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ('evt_orphan_copy', 'ai', 'ai.call.recorded', '2026-10-30T10:00:00Z', ?::jsonb)")
+                .run(JSON.stringify({ subject: SUBJECT, system: 'ai', run_id: 'run_without_record' }));
+
+            // Before any prune: the expired record is already out of the export.
+            const before = await aiUsage.exportFor(store, SUBJECT, { now: NOW });
+            const runs = (list) => list.map((r) => r.run_id).sort();
+            assert.ok(!runs(before.records).includes('run_straddle_old'), 'an expired raw record is not exported before the prune removes it');
+            assert.ok(runs(before.records).includes('run_straddle_new'), 'a record on the cutoff day is exported');
+
+            const out = await createAiUsageJobs({ config: t.config, store, now: () => NOW }).runOnce();
+            assert.strictEqual(out.raw_pruned, 1, JSON.stringify(out));
+            assert.strictEqual(out.events_pruned, 2, JSON.stringify(out));
+            const records = await db.prepare("SELECT run_id FROM report_ai_usage WHERE run_id LIKE 'run_straddle_%' ORDER BY run_id").all();
+            const copies = await db.prepare("SELECT payload->>'run_id' AS run_id FROM report_events WHERE topic = 'ai.call.recorded' ORDER BY 1").all();
+            assert.deepStrictEqual(records.map((r) => r.run_id), ['run_straddle_new'], 'the record before the cutoff went, the one on it stayed');
+            assert.deepStrictEqual(copies.map((r) => r.run_id), ['run_straddle_new'], 'each copy went or stayed with its own record');
+        });
+
         await check('ADR-033: the records and the roll-ups leave with the account', async () => {
             const aiUsage = require('../server/analytics/ai-usage');
             const store = t.ctx.store;
-            const exported = await aiUsage.exportFor(store, SUBJECT);
-            assert.strictEqual(exported.records.length, 1, 'the record is exported');
-            assert.strictEqual(exported.days.length, 1, 'the roll-up is exported');
+            const exported = await aiUsage.exportFor(store, SUBJECT, { now: NOW });
+            assert.strictEqual(exported.records.length, 2, 'the records inside the retention are exported');
+            assert.strictEqual(exported.days.length, 3, 'the roll-ups are exported (the day kept for good too)');
             assert.ok(!JSON.stringify(exported).includes('anthropic ...a1b2') === false, 'the export keeps what the record says');
             const erased = await aiUsage.eraseFor(store, SUBJECT);
-            assert.strictEqual(erased.records, 1, 'the record is erased');
-            assert.strictEqual(erased.days, 1, 'the roll-up is erased');
+            assert.strictEqual(erased.records, 2, 'the records are erased');
+            assert.strictEqual(erased.days, 3, 'the roll-ups are erased');
+            assert.strictEqual(erased.events, 1, 'the raw copy is erased');
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage'), 0);
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 0);
         });
@@ -157,10 +197,10 @@ function delivery(event) {
                 assert.strictEqual(r.status, 200, r.text);
                 assert.strictEqual(r.json().outcome, 'usage:recorded', r.text);
             };
-            await post({ ...usageEvent({ run_id: 'run_EFFORTLOW000000000001', effort: 'low', charged_usd: 0.001, list_cost_usd: 0.002 }), event_id: 'evt_EFFORT001' });
-            await post({ ...usageEvent({ run_id: 'run_EFFORTLOW000000000002', effort: 'low', charged_usd: 0.001, list_cost_usd: 0.002 }), event_id: 'evt_EFFORT002' });
-            await post({ ...usageEvent({ run_id: 'run_EFFORTHIGH00000000001', effort: 'high', charged_usd: 0.004, list_cost_usd: 0.008 }), event_id: 'evt_EFFORT003' });
-            await post({ ...usageEvent({ run_id: 'run_EFFORTNONE00000000001', effort: null, charged_usd: 0 }), event_id: 'evt_EFFORT004' });
+            await post({ ...usageEvent({ subject: S10_SUBJECT, run_id: 'run_EFFORTLOW000000000001', effort: 'low', charged_usd: 0.001, list_cost_usd: 0.002 }), event_id: 'evt_EFFORT001' });
+            await post({ ...usageEvent({ subject: S10_SUBJECT, run_id: 'run_EFFORTLOW000000000002', effort: 'low', charged_usd: 0.001, list_cost_usd: 0.002 }), event_id: 'evt_EFFORT002' });
+            await post({ ...usageEvent({ subject: S10_SUBJECT, run_id: 'run_EFFORTHIGH00000000001', effort: 'high', charged_usd: 0.004, list_cost_usd: 0.008 }), event_id: 'evt_EFFORT003' });
+            await post({ ...usageEvent({ subject: S10_SUBJECT, run_id: 'run_EFFORTNONE00000000001', effort: null, charged_usd: 0 }), event_id: 'evt_EFFORT004' });
             const jobs = createAiUsageJobs({ config: t.config, store: t.ctx.store, now: () => NOW });
             await jobs.runOnce();
             assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_ai_usage_days'), 3, 'one roll-up row per rung, the empty rung apart');
@@ -193,7 +233,7 @@ function delivery(event) {
 
         await check('S10: a person can read their own calls by effort, and no other group slips in', async () => {
             const aiUsage = require('../server/analytics/ai-usage');
-            const mine = await aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'effort', now: NOW });
+            const mine = await aiUsage.personUsage(t.ctx.store, { subject: S10_SUBJECT, group: 'effort', now: NOW });
             assert.deepStrictEqual(mine.rows.map((r) => r.key), ['high', 'low', 'unknown'], 'the empty rung reads unknown for a person');
             const byKey = Object.fromEntries(mine.rows.map((r) => [r.key, r]));
             assert.strictEqual(byKey.low.calls, 2);
@@ -201,21 +241,21 @@ function delivery(event) {
             assert.strictEqual(byKey.high.calls, 1);
             assert.strictEqual(byKey.high.cost_per_call, 0.004);
             assert.ok(!('cost_per_call' in mine.totals) && !('cost_per_call' in mine.by_paid_by.own_key), 'personal totals keep the published measure shape');
-            const legacy = await aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'model', now: NOW });
+            const legacy = await aiUsage.personUsage(t.ctx.store, { subject: S10_SUBJECT, group: 'model', now: NOW });
             assert.ok(legacy.rows.every((r) => !('cost_per_call' in r)), 'legacy personal rows keep their published shape');
-            await assert.rejects(() => aiUsage.personUsage(t.ctx.store, { subject: SUBJECT, group: 'bogus', now: NOW }), RangeError);
+            await assert.rejects(() => aiUsage.personUsage(t.ctx.store, { subject: S10_SUBJECT, group: 'bogus', now: NOW }), RangeError);
         });
 
         await check('S10: matching surviving calls do not reattribute pre-effort history', async () => {
             const aiUsage = require('../server/analytics/ai-usage');
             const store = t.ctx.store;
             // The pre-effort aggregate matches these raw values but carries no receipt membership.
-            await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLLOW000000001', subject: SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'low', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.002, charged_usd: 0.002, at: '2026-08-15T10:00:00.000Z' }));
-            await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLHIGH00000001', subject: SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.006, charged_usd: 0.006, at: '2026-08-15T11:00:00.000Z' }));
-            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, tokens_input, tokens_output, attempts, charged_usd, list_cost_usd) VALUES ('2026-08-15', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 2, 20, 2, 2, 0.008, 0.008)").run(SUBJECT);
+            await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLLOW000000001', subject: S10_SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'low', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.002, charged_usd: 0.002, at: '2026-08-15T10:00:00.000Z' }));
+            await store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_BACKFILLHIGH00000001', subject: S10_SUBJECT, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'high', paid_by: 'own_key', input: 10, output: 1, list_cost_usd: 0.006, charged_usd: 0.006, at: '2026-08-15T11:00:00.000Z' }));
+            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, tokens_input, tokens_output, attempts, charged_usd, list_cost_usd) VALUES ('2026-08-15', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 2, 20, 2, 2, 0.008, 0.008)").run(S10_SUBJECT);
             await db.prepare("UPDATE report_ai_usage SET rollup_state = 1 WHERE day = '2026-08-15'").run();
             // Already-pruned: a '' roll-up on 2026-07-01 with no raw left.
-            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, charged_usd, list_cost_usd) VALUES ('2026-07-01', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 1, 0, 0)").run(SUBJECT);
+            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, charged_usd, list_cost_usd) VALUES ('2026-07-01', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', '', 'own_key', 1, 0, 0)").run(S10_SUBJECT);
             const out = await aiUsage.rollup(store, { days: 1 });
             assert.ok(out.backfilled_days >= 1, 'the legacy candidates are examined outside the 1-day window: ' + JSON.stringify(out));
             const rec = await db.prepare("SELECT effort, calls FROM report_ai_usage_days WHERE day = '2026-08-15' ORDER BY effort").all();
@@ -224,8 +264,71 @@ function delivery(event) {
             assert.deepStrictEqual(retained.map((r) => Number(r.rollup_state)), [3, 3], 'both uncertain receipts are retained');
             const pruned = await db.prepare("SELECT effort, calls FROM report_ai_usage_days WHERE day = '2026-07-01'").all();
             assert.deepStrictEqual(pruned.map((r) => [r.effort, Number(r.calls)]), [['', 1]], 'already-pruned history stays the empty rung: nothing invented');
-            const mine = await aiUsage.personUsage(store, { subject: SUBJECT, from: '2026-07-01', to: '2026-07-01', group: 'effort', now: NOW });
+            const mine = await aiUsage.personUsage(store, { subject: S10_SUBJECT, from: '2026-07-01', to: '2026-07-01', group: 'effort', now: NOW });
             assert.deepStrictEqual(mine.rows.map((r) => r.key), ['unknown'], 'pruned history reads unknown for a person');
+        });
+
+        await check('a 30-day retention in a zone far from UTC: one cutoff, both subject forms before cleanup, and the erasure stays', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const { recordEvent } = require('../server/analytics/ingest');
+            const store = t.ctx.store;
+            const S = 'usr_01J0000000000000000000000B';
+            const RET = 30;
+            const runs = (list) => list.map((r) => r.run_id).sort();
+            const prevTz = process.env.TZ;
+            process.env.TZ = 'Pacific/Kiritimati';
+            await db.exec("SET TIME ZONE 'Pacific/Kiritimati'");
+            try {
+                assert.strictEqual(aiUsage.rawFloor(NOW, RET), '2026-10-01', 'the cutoff is a UTC day, whatever the zone');
+                const rec = (who, run, at) => store.tx((tx) => aiUsage.recordUsage(tx, { subject: who, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 1, output: 1, at }));
+                await rec(S, 'run_b_cutoff_day', '2026-10-01T00:00:30.000Z');
+                await rec(`user:${S}`, 'run_b_user_form', '2026-10-20T10:00:00.000Z');
+                await rec(S, 'run_b_expired', '2026-09-30T23:59:30.000Z');
+                // Before any cleanup: the export reads both forms and nothing before the cutoff.
+                const before = await aiUsage.exportFor(store, S, { now: NOW, retentionDays: RET });
+                assert.deepStrictEqual(runs(before.records), ['run_b_cutoff_day', 'run_b_user_form'], 'both forms inside the retention, the expired one out');
+                const jobs = createAiUsageJobs({ config: { ...t.config, jobs: { ...t.config.jobs, aiUsageRetentionDays: RET } }, store, now: () => NOW });
+                const out = await jobs.runOnce();
+                assert.ok(!out.error, JSON.stringify(out));
+                const left = await db.many("SELECT run_id FROM report_ai_usage WHERE run_id LIKE 'run_b_%' ORDER BY run_id");
+                assert.deepStrictEqual(runs(left), ['run_b_cutoff_day', 'run_b_user_form'], 'the prune keeps the same days the export answered for');
+                const after = await aiUsage.exportFor(store, S, { now: NOW, retentionDays: RET });
+                assert.deepStrictEqual(runs(after.records), runs(before.records), 'the export is the same before and after the cleanup');
+
+                const erased = await aiUsage.eraseFor(store, S);
+                assert.strictEqual(erased.records, 2, JSON.stringify(erased));
+                const late = await recordEvent(store, { event_id: 'evt_b_late', event_type: 'ai.call.recorded', source: 'ai', occurred_at: '2026-10-31T11:00:00.000Z',
+                    payload: { subject: `user:${S}`, system: 'ai', run_id: 'run_b_late', provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', input: 1, output: 1, at: '2026-10-31T11:00:00.000Z' } });
+                assert.strictEqual(late.outcome, 'usage:erased', 'a call delivered after the erasure is refused, in either form');
+                await db.exec("INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ('evt_b_n1', 'ai', 'ai.call.recorded', now(), $1::jsonb)",
+                    [JSON.stringify({ subject: S, system: 'ai', run_id: 'run_b_n1' })]);
+                await jobs.runOnce();
+                assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_ai_usage WHERE subject = ANY($1::text[])", [[S, `user:${S}`]]), 0, 'no record');
+                assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_ai_usage_days WHERE subject = ANY($1::text[])", [[S, `user:${S}`]]), 0, 'the roll-up after it names nobody erased');
+                assert.strictEqual(await db.value("SELECT COUNT(*)::int AS n FROM report_events WHERE payload->>'subject' = ANY($1::text[])", [[S, `user:${S}`]]), 0, "an older release's raw copy is refused");
+            } finally {
+                await db.exec('RESET TIME ZONE');
+                if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+            }
+        });
+
+        await check("a 30-day retention: the person's AI accounts and largest jobs read from the same cutoff, before any cleanup", async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const store = t.ctx.store;
+            const S = 'usr_01J0000000000000000000000C';
+            const RET = 30;
+            const ledger = aiUsage.createAiUsage({ store, now: () => NOW, retentionDays: RET });
+            const rec = (run, at, cost) => store.tx((tx) => aiUsage.recordUsage(tx, { subject: S, system: 'ai', run_id: run, provider: 'anthropic', model: 'claude-sonnet-4-5', paid_by: 'own_key', paid_by_detail: 'anthropic ...c0c0', input: 1, output: 1, list_cost_usd: cost, price_source: 'models', at }));
+            await rec('run_c_cutoff_day', '2026-10-01T00:00:30.000Z', 0.25);
+            await rec('run_c_expired', '2026-09-30T23:59:30.000Z', 0.75);
+            const largest = await ledger.largestForPerson({ subject: S, from: '2026-01-01' });
+            assert.strictEqual(largest.from, aiUsage.rawFloor(NOW, RET), 'the answer starts at the cutoff');
+            assert.deepStrictEqual(largest.calls.map((c) => c.cost_usd), [0.25], 'an expired, not yet pruned call is not listed');
+            await assert.rejects(() => ledger.largestForPerson({ subject: S, from: '2026-09-01', to: '2026-09-30' }), /kept 30 days/);
+            const accounts = await ledger.accountsForPerson({ subject: S, from: '2026-01-01' });
+            assert.strictEqual(accounts.from, aiUsage.rawFloor(NOW, RET));
+            assert.deepStrictEqual(accounts.accounts.map((a) => [a.calls, a.value_usd]), [[1, 0.25]], 'the expired call is not counted');
+            await aiUsage.eraseFor(store, S);
         });
 
         await check('unknown-vs-zero: a call without a price or a count is unpriced, never a verified $0 or a whole charge', async () => {
