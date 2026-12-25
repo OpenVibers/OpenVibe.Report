@@ -2,13 +2,15 @@
 /**
  * What the traffic pages and /api/v1/traffic read (plan AD.40): sums over report_traffic_days for a window of days.
  *
- *   summary(store, { days })            the network: people and bots by day, every bot, the machine files, every site
+ *   summary(store, { days, sort })      the network: people and bots by day, the 100 bots most by sort (requests|bytes)
+ *                                       with how many there are, the machine files, every site
  *   site(store, host, { days })         one site: the same, and its files with who read them and when
  *   bot(store, agent, { days })         one bot: its sites, what it reads, its answers, verified or not
  *
  * Every answer is counts: no address, no person.
  */
 const { WHO } = require('./agents');
+const { COMPANIES } = require('./companies');
 const { BROWSERS, SYSTEMS, DEVICES, APPS } = require('openvibe-shared/analytics/clients');
 
 const DAYS = [1, 7, 30, 90];
@@ -114,14 +116,23 @@ async function extras(store, D, host = null) {
     };
 }
 
-async function summary(store, { days = 7 } = {}) {
+// What /traffic's bot list is ranked by before its limit (Network's Crawlers page, #1732: "which ones are pulling the most
+// bandwidth"). Requests unless asked; the answer says which it used (bots_sort) and how many agents the window holds
+// (bots_count), counted by the same statement as the rows, so one snapshot says both which 100 and whether that is all.
+const BOT_SORTS = { requests: 'SUM(requests) DESC', bytes: 'SUM(bytes) DESC' };
+const BOT_LIMIT = 100;
+const botSortOf = (v) => (typeof v === 'string' && Object.prototype.hasOwnProperty.call(BOT_SORTS, v) ? v : 'requests');
+
+async function summary(store, { days = 7, sort = 'requests' } = {}) {
     const D = normaliseDays(days);
+    const botSort = botSortOf(sort);
     const q = (sql, ...args) => store.db.prepare(sql).all(...args);
     const [daily, bots, files, sites, kinds, readers] = await Promise.all([
         q(`SELECT day, who, SUM(requests) AS requests FROM report_traffic_days WHERE ${SINCE} GROUP BY day, who`, D),
         q(`SELECT agent, who, ${sumCols}, COUNT(DISTINCT host) AS sites, SUM(CASE WHEN verified = 'yes' THEN requests ELSE 0 END) AS verified_yes,
-             SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS verified_no, SUM(CASE WHEN kind = 'file' THEN requests ELSE 0 END) AS files
-           FROM report_traffic_days WHERE ${SINCE} AND who <> 'person' GROUP BY agent, who ORDER BY SUM(requests) DESC LIMIT 100`, D),
+             SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS verified_no, SUM(CASE WHEN kind = 'file' THEN requests ELSE 0 END) AS files,
+             COUNT(*) OVER () AS bot_groups
+           FROM report_traffic_days WHERE ${SINCE} AND who <> 'person' GROUP BY agent, who ORDER BY ${BOT_SORTS[botSort]}, agent, who LIMIT ${BOT_LIMIT}`, D),
         q(`SELECT path, ${sumCols}, COUNT(DISTINCT host) AS sites, SUM(CASE WHEN who = 'person' THEN requests ELSE 0 END) AS people
            FROM report_traffic_days WHERE ${SINCE} AND kind = 'file' GROUP BY path ORDER BY SUM(requests) DESC LIMIT 60`, D),
         q(`SELECT host, SUM(requests) AS requests, SUM(CASE WHEN who = 'person' THEN requests ELSE 0 END) AS people,
@@ -154,8 +165,13 @@ async function summary(store, { days = 7 } = {}) {
         totals: { ...W, ai: W.by_who.ai_crawler + W.by_who.ai_assistant, bot_share: W.total ? W.bots / W.total : null },
         daily: byDay(daily, D),
         ...(await extras(store, D)),
+        // Absent when it could not be read, never zeros (a failed read is not "sent nobody").
+        returns: await returns(store, { days: D }).then((x) => x.companies).catch(() => null),
         kinds: kinds.map((k) => ({ kind: k.kind, requests: num(k.requests), people: num(k.people) })).sort((a, b) => b.requests - a.requests),
         bots: bots.map((b) => ({ agent: b.agent, who: b.who, sites: num(b.sites), files: num(b.files), verified_yes: num(b.verified_yes), verified_no: num(b.verified_no), ...counts(b) })),
+        bots_sort: botSort,
+        // No row means the window holds no agent (the limit cannot leave every one out).
+        bots_count: bots.length ? num(bots[0].bot_groups) : 0,
         files: files.map((f) => ({ path: f.path, sites: num(f.sites), people: num(f.people), readers: topReaders.get(f.path) || [], ...counts(f) })),
         sites: sites.map((s) => ({ host: s.host, requests: num(s.requests), people: num(s.people), people_pages: num(s.people_pages), bots: num(s.requests) - num(s.people), ai: num(s.ai), files: num(s.files),
             browser_pages: browser.has(s.host) ? browser.get(s.host) : null })),
@@ -221,6 +237,40 @@ async function bot(store, agent, { days = 7 } = {}) {
     };
 }
 
+/**
+ * What crawlers bring back (12-23): per company (companies.js), what its bots read in the window beside the visits
+ * its products sent (people opening a page with that product as the referrer; the same person twice is two visits,
+ * nobody is kept). Requests that used the company's bot name from an address proven not to be theirs are left out of
+ * its reads and counted apart. Throws when a read fails: the caller decides what a failure shows.
+ *   → { days, companies: [{ company, pages, requests, bytes, pages_proven, claimed_elsewhere, sent, pages_per_visit, bots, sources }] }
+ */
+async function returns(store, { days = 7 } = {}) {
+    const D = normaliseDays(days);
+    const agents = COMPANIES.flatMap((c) => c.agents);
+    const sources = COMPANIES.flatMap((c) => c.sources);
+    const marks = (list) => list.map(() => '?').join(', ');
+    const [read, sent] = await Promise.all([
+        store.db.prepare(`SELECT agent, SUM(CASE WHEN kind = 'page' AND verified <> 'no' THEN requests ELSE 0 END) AS pages,
+             SUM(CASE WHEN verified <> 'no' THEN requests ELSE 0 END) AS requests, SUM(CASE WHEN verified <> 'no' THEN bytes ELSE 0 END) AS bytes,
+             SUM(CASE WHEN kind = 'page' AND verified = 'yes' THEN requests ELSE 0 END) AS pages_proven, SUM(CASE WHEN verified = 'no' THEN requests ELSE 0 END) AS claimed_elsewhere
+           FROM report_traffic_days WHERE ${SINCE} AND who <> 'person' AND agent IN (${marks(agents)}) GROUP BY agent`).all(D, ...agents),
+        store.db.prepare(`SELECT source, SUM(requests) AS requests FROM report_traffic_sources WHERE ${SINCE} AND source IN (${marks(sources)}) GROUP BY source`).all(D, ...sources),
+    ]);
+    const byAgent = new Map(read.map((r) => [r.agent, r]));
+    const bySource = new Map(sent.map((r) => [r.source, num(r.requests)]));
+    const companies = COMPANIES.map((c) => {
+        const sum = (k) => c.agents.reduce((a, n) => a + num(byAgent.has(n) ? byAgent.get(n)[k] : 0), 0);
+        const visits = c.sources.reduce((a, n) => a + (bySource.get(n) || 0), 0);
+        const pages = sum('pages');
+        return {
+            company: c.company, pages, requests: sum('requests'), bytes: sum('bytes'), pages_proven: sum('pages_proven'), claimed_elsewhere: sum('claimed_elsewhere'),
+            sent: visits, pages_per_visit: visits ? Math.round(pages / visits) : null,
+            bots: c.agents.filter((n) => byAgent.has(n) && num(byAgent.get(n).requests) > 0), sources: c.sources.filter((n) => bySource.get(n) > 0),
+        };
+    }).filter((c) => c.requests > 0 || c.sent > 0).sort((a, b) => b.pages - a.pages || b.sent - a.sent || a.company.localeCompare(b.company));
+    return { days: D, companies };
+}
+
 /** AI and agents (12-17, M17; plan-seo-agents): daily counts per site and kind — AI referrals,
  * Markdown twins, llms.txt fetches, MCP discovery, and crawlers proven by their published addresses.
  * Series are zero-filled over the window; counts only, never an address or a user agent. */
@@ -261,4 +311,4 @@ async function aiTraffic(store, { days = 30 } = {}) {
     };
 }
 
-module.exports = { summary, site, bot, aiTraffic, normaliseDays, DAYS };
+module.exports = { summary, site, bot, aiTraffic, returns, normaliseDays, DAYS, BOT_LIMIT };

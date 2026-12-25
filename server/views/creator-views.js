@@ -87,10 +87,11 @@ const SHARED_ACTIVITY_COUNTS = new Set(['views', 'bot_views', 'impressions', 'wa
 function activity(doc, { shared = false } = {}) {
     const t = doc.totals || {};
     const changes = doc.change_pct || {};
-    // The creator's own pages name a count Media did not send; the shared /u section still leaves it out.
+    // A count Media did not send reads Not reported on every page. The shared /u section names only the counts the
+    // creator chose to share, so a count outside that set never shows there, not even as Not reported.
     const keys = COUNTS.filter(([key]) => (!shared || SHARED_ACTIVITY_COUNTS.has(key)));
     if (!keys.some(([key]) => num(t[key]) != null)) return '';
-    const rows = keys.filter(([key]) => !shared || num(t[key]) != null)
+    const rows = keys
         .map(([key, label]) => {
             const trend = shared && key === 'bot_views' ? '' : change(changes[key]);
             return `<li class="rp-vw-step"><div class="rp-vw-step-h"><b>${esc(label)}</b><span class="rp-vw-step-n">${exactOr(t[key])}</span>${trend}</div></li>`;
@@ -428,8 +429,11 @@ ${kit.button({ label: 'Save', icon: 'check' })}
 </fieldset></form></section>`;
 }
 
-/** The public view numbers a creator chose to show, on their /u page (all from Media, through viewsDocs.meDoc). */
-function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 30 } = {}) {
+/**
+ * The public view numbers a creator chose to show, on their /u page (all from Media, through viewsDocs.meDoc). It says
+ * when they were read, like the creator's own pages; the window is already in the line above.
+ */
+function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 30, readAt = doc && doc.read_at } = {}) {
     const who = String(username || 'the creator');
     const from = doc && doc.from ? String(doc.from) : '';
     const to = doc && doc.to ? String(doc.to) : '';
@@ -437,7 +441,7 @@ function publicViewsSection(doc, { chartNow = Date.now(), username = '', days = 
     const head = `<section class="rp-vw-sec rp-vw-public" id="rp-u-views" aria-labelledby="rp-u-views-h"><h2 id="rp-u-views-h">Views, opened up</h2>
 <p class="rp-lede"><a href="/u/${encodeURIComponent(who)}">@${esc(who)}</a> chose to show their real view numbers: the public views everyone sees beside the people who actually watched.${window}</p>`;
     if (!doc || !doc.totals) return `${head}<p class="rp-fine">The view numbers did not answer just now.</p></section>`;
-    const body = `${head}
+    const body = `${head}${freshness(doc, readAt, { span: false })}
 ${headline(doc)}
 ${peopleSplit(doc)}
 ${publicVsReal(doc)}
@@ -450,7 +454,63 @@ ${crawlers(doc)}
     return body;
 }
 
-function viewsPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30, showReal = false, canShare = false, csv = false, error = '' } = {}) {
+/** A number rounded down to one significant figure under 1,000 and two above it, in short form: 347 → 300, 1,234 →
+ * 1.2K, 123,456 → 120K. Never more than the real number, so "+" (at least) is always true. */
+function roughDown(n) {
+    const whole = Math.floor(n);
+    const keep = whole < 1000 ? 1 : 2;
+    const step = 10 ** Math.max(0, String(whole).length - keep);
+    const x = Math.floor(whole / step) * step;
+    const short = (d, unit) => `${String(Math.floor((x / d) * 10) / 10).replace(/\.0$/, '')}${unit}`;
+    return x >= 1e9 ? short(1e9, 'B') : x >= 1e6 ? short(1e6, 'M') : x >= 1e3 ? short(1e3, 'K') : String(x);
+}
+
+/** A count as the share card says it (plan card 56): never exact. Below 10 is "Under 10", so a card never tells that
+ * one or two people watched; a count Media did not send is no figure at all (null), never a zero. */
+function roughCount(v) {
+    const n = num(v);
+    if (n == null || n < 0) return null;
+    return n < 10 ? 'Under 10' : `${roughDown(n)}+`;
+}
+
+/** Watch time for the card, in whole hours rounded down the same way. */
+function roughHours(seconds) {
+    const s = num(seconds);
+    if (s == null || s < 0) return null;
+    return s < 3600 ? 'Under 1' : `${roughDown(s / 3600)}+`;
+}
+
+/** The share card (REPORT_VIEWS_SHARE_CARD, off by default): the creator's own totals rounded down, with no viewer, item
+ * or site in it. Public views and watches keep their own labels, so nobody mistakes one for the other. Nothing leaves
+ * the page until the creator presses Share; the link it sends is the signed-out /views, never this private page.
+ * On one item's page `what` is its kind ("Clip"): the card says "Maker's clip", never the item's id or title, which
+ * can be unlisted. */
+function shareCard(doc, { name = '', days, what = '' }) {
+    const t = (doc && doc.totals) || {};
+    // The card is sent to other people, so a session with no name says no name: the page's "you" would read as the
+    // person receiving it.
+    const owner = String(name || '').trim();
+    const thing = String(what || '').trim().toLowerCase();
+    const who = thing ? (owner ? `${owner}'s ${thing}` : `${/^[aeiou]/.test(thing) ? 'An' : 'A'} ${thing}`) : owner;
+    // Only the counts the card shares decide whether it shows: impressions or people alone make /views non-empty, but a
+    // card of three zeros ("Under 10", "Under 1") would share nothing. No card until one of them is above zero.
+    if (!['views', 'watched', 'watch_seconds'].some((key) => num(t[key]) > 0)) return '';
+    const figures = [
+        ['Public views', roughCount(t.views), 'public views'],
+        ['Watched', roughCount(t.watched), 'watched'],
+        ['Hours watched', roughHours(t.watch_seconds), 'hours watched'],
+    ].filter(([, v]) => v);
+    const period = `Last ${Number(days)} days on OpenVibe`;
+    const said = ([, v, words]) => `${v.replace(/^Under/, 'under')} ${v === 'Under 1' ? 'hour watched' : words}`;
+    const line = `${who ? `${who}, last` : 'Last'} ${Number(days)} days on OpenVibe: ${figures.map(said).join(', ')}.`;
+    const url = require('./index').canon('/views');
+    return `<section class="rp-vw-sec" aria-labelledby="rp-vw-card-h"><h2 id="rp-vw-card-h">Share card</h2>
+<figure class="rp-vw-card"><figcaption><b>${esc(who || 'Views on OpenVibe')}</b><span>${esc(period)}</span></figcaption>
+<dl>${figures.map(([label, v]) => `<div><dt>${esc(label)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></figure>
+<p class="rp-vw-csv"><button type="button" class="rp-btn" data-ov-share-sheet data-title="${esc(thing ? `${who} on OpenVibe` : who ? `${who}'s views on OpenVibe` : 'Views on OpenVibe')}" data-url="${esc(url)}" data-text="${esc(line)}">Share</button> <span class="rp-fine">Rounded down, with no viewer names. Nothing is sent until you press Share.</span></p></section>`;
+}
+
+function viewsPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30, showReal = false, canShare = false, csv = false, card = false, error = '' } = {}) {
     const name = String((user && (user.display_name || user.username)) || 'you');
     const username = String((user && user.username) || '');
     // Media can be down while the creator still needs to turn their real numbers off: the switch is independent.
@@ -477,12 +537,13 @@ ${publicVsReal(doc)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${topItems(doc)}<div>${byKind(doc)}${bySite(doc)}${crawlers(doc)}</div></div>`}
+${card && !unavailable && !empty ? shareCard(doc, { name: String((user && (user.display_name || user.username)) || ''), days }) : ''}
 ${csv && !unavailable ? `<p class="rp-vw-csv"><a class="rp-btn is-quiet" href="/views.csv?days=${esc(String(days))}" download>Download CSV</a> <span class="rp-fine">Your counts day by day. Private to you: no viewer names or ids.</span></p>` : ''}
 ${fine(`/api/v1/views/me?days=${days}`)}`;
     return layout({ title: 'Your views', description: 'Your public views beside the people who really watched, by day, site and item.', body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-function viewsItemPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30, retention = null, csv = false } = {}) {
+function viewsItemPage({ chartNow = Date.now(), readAt = null, user, doc, days = 30, retention = null, csv = false, card = false } = {}) {
     const extra = `&service=${encodeURIComponent(doc.service)}&kind=${encodeURIComponent(doc.kind)}&id=${encodeURIComponent(doc.id)}`;
     const own = user && doc.creator && (user.subject_id === doc.creator || user.subject === doc.creator);
     const body = `<header class="rp-page-h rp-vw-head"><div><p class="rp-kicker"><a href="/views?days=${esc(days)}">Your views</a> · ${esc(serviceWord(doc.service))}</p><h1>${esc(kindWord(doc.kind))} ${esc(doc.id)}</h1>
@@ -496,6 +557,7 @@ ${curve(retention)}
 ${rates(doc)}
 <div class="rp-vw-cols">${activity(doc)}${daily(doc, chartNow)}</div>
 <div class="rp-vw-cols">${bySite(doc)}${crawlers(doc, { daySpark: true, chartNow })}</div>
+${card && own ? shareCard(doc, { name: String((user && (user.display_name || user.username)) || ''), days, what: kindWord(doc.kind) }) : ''}
 ${csv ? `<p class="rp-vw-csv"><a class="rp-btn is-quiet" href="${esc(`/views/i.csv?service=${encodeURIComponent(doc.service)}&kind=${encodeURIComponent(doc.kind)}&id=${encodeURIComponent(doc.id)}&days=${days}`)}" download>Download CSV</a> <span class="rp-fine">This item's counts day by day. Private to you: no viewer names or ids.</span></p>` : ''}
 ${fine(`/api/v1/views/item?days=${days}${extra}`)}`;
     return layout({ title: `${kindWord(doc.kind)} views`, description: 'One item\'s public views beside the people who really watched, and how far they got.', body, active: '/views', robots: 'noindex, nofollow' });
@@ -513,4 +575,4 @@ function viewsProblem({ title = 'Your views', text } = {}) {
     return layout({ title, body, active: '/views', robots: 'noindex, nofollow' });
 }
 
-module.exports = { viewsPage, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, publicVsReal, activeWatchers, showRealPanel, publicViewsSection };
+module.exports = { viewsPage, shareCard, roughCount, roughHours, viewsItemPage, viewsSignedOut, viewsProblem, watchTime, kindWord, rates, byKind, publicVsReal, activeWatchers, showRealPanel, publicViewsSection };

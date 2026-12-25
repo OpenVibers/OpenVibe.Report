@@ -23,6 +23,8 @@ const GROUPS = { day: 'day', site: 'attribution', model: 'model', effort: 'effor
 /** The groups a person may ask for their own rows. */
 const PERSON_GROUPS = Object.freeze(['day', 'week', 'month', 'provider', 'model', 'effort', 'surface', 'paid_by']);
 const RAW_RETENTION_DAYS = 90;
+/** The price sources that name a typed price, so a $0 under them is a price (ai.call.recorded@1 price_source). */
+const TYPED_PRICE_SOURCES = Object.freeze(['models', 'pricing', 'flat']);
 const DEFAULT_RANGE_DAYS = 30;
 const MAX_RANGE_DAYS = 400;
 const DAY_MS = 86400000;
@@ -31,6 +33,28 @@ const EMPTY = '';
 // The empty string as SQL writes it (two quotes), and one quote on its own.
 const SQL_EMPTY = String.fromCharCode(39, 39);
 const q = String.fromCharCode(39);
+
+/**
+ * What a raw record says about its own evidence (plan 107), by the same rule as the accounts table: a call is priced
+ * only under a typed price source (models, pricing, flat: a $0 there is a typed price) or with a recorded list cost.
+ * Any other call came with zeros for money it never knew, whatever source it names (empty, 'unknown', 'unpriced', or
+ * 'no cache price', which OpenVibe.AI's pricesOf() also answers when it had no rate card at all): its $0 is not a
+ * verified $0. A call with no token, image or media count at all came with no usage count: its 0 is not a verified zero.
+ */
+const PRICED_SQL = '(price_source IN (' + TYPED_PRICE_SOURCES.map((s) => q + s + q).join(', ') + ') OR list_cost_usd > 0)';
+const UNPRICED_SQL = '(NOT ' + PRICED_SQL + ')';
+const UNTOKENED_SQL = '(tokens_input + tokens_output + tokens_reasoning + tokens_cache_read + tokens_cache_write + images) = 0'
+    + ' AND audio_seconds = 0 AND video_seconds = 0';
+const EVIDENCE_RAW = 'SUM(CASE WHEN ' + UNPRICED_SQL + ' THEN 1 ELSE 0 END)::bigint AS unpriced,'
+    + ' SUM(CASE WHEN ' + UNTOKENED_SQL + ' THEN 1 ELSE 0 END)::bigint AS untokened';
+/**
+ * The same from the roll-ups. A row rolled up before the roll-ups kept their evidence (NULL) counts every call as
+ * unpriced, never as priced; its calls had no count when every count in the row is zero.
+ */
+const EVIDENCE_DAYS = 'SUM(COALESCE(unpriced_calls, calls))::bigint AS unpriced,'
+    + ' SUM(COALESCE(untokened_calls, CASE WHEN ' + UNTOKENED_SQL + ' THEN calls ELSE 0 END))::bigint AS untokened';
+/** The payers whose calls OpenVibe charges: an unpriced call on one of them makes the charge unknown. */
+const PAYING = Object.freeze(['openvibe_key', 'network_allowance']);
 
 const num = (v) => (v === null || v === undefined || v === '' ? 0 : (Number.isFinite(Number(v)) ? Number(v) : 0));
 const int = (v) => Math.trunc(num(v));
@@ -112,15 +136,26 @@ const CLAIM_PENDING = `WITH claimed AS (
     coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
     COUNT(*)::bigint AS calls,
     ${COUNT_FIELDS.slice(1).map((f) => `SUM(coalesce(${f}, 0))::bigint AS ${f}`).join(', ')},
-    ${[...TIME_FIELDS, ...COST_FIELDS].map((f) => `SUM(${f}) AS ${f}`).join(', ')}
+    ${[...TIME_FIELDS, ...COST_FIELDS].map((f) => `SUM(${f}) AS ${f}`).join(', ')},
+    ${EVIDENCE_RAW}
   FROM claimed GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9 ORDER BY 1, 2, 3, 4, 5, 6, 7, 8, 9`;
 
-const ADD_DAY = `INSERT INTO report_ai_usage_days (${DAY_KEY.concat(DAY_FIELDS).join(', ')})
-    VALUES (?::date, ${DAY_KEY.concat(DAY_FIELDS).slice(1).map(() => '?').join(', ')})
+// The evidence (plan 107) travels with every delta. A bucket rolled up before the roll-ups kept their evidence
+// (NULL) is not known: its old calls are written the way EVIDENCE_DAYS reads them (every call unpriced; no count
+// when every count in the row is zero) and the new calls add what their raw records say, so a late call into an
+// old bucket never turns its unknown price into a verified one.
+const EVIDENCE_FIELDS = ['unpriced_calls', 'untokened_calls'];
+const OLD = 'report_ai_usage_days.';
+const OLD_UNTOKENED = UNTOKENED_SQL.replace(/\b(tokens_\w+|images|audio_seconds|video_seconds)\b/g, OLD + '$1');
+const ADD_DAY = `INSERT INTO report_ai_usage_days (${DAY_KEY.concat(DAY_FIELDS, EVIDENCE_FIELDS).join(', ')})
+    VALUES (?::date, ${DAY_KEY.concat(DAY_FIELDS, EVIDENCE_FIELDS).slice(1).map(() => '?').join(', ')})
     ON CONFLICT (${DAY_KEY.join(', ')}) DO UPDATE SET
-    ${DAY_FIELDS.map((f) => `${f} = report_ai_usage_days.${f} + excluded.${f}`).join(', ')}, updated_at = now()`;
+    ${DAY_FIELDS.map((f) => `${f} = ${OLD}${f} + excluded.${f}`).join(', ')},
+    unpriced_calls = COALESCE(${OLD}unpriced_calls, ${OLD}calls) + excluded.unpriced_calls,
+    untokened_calls = COALESCE(${OLD}untokened_calls, CASE WHEN ${OLD_UNTOKENED} THEN ${OLD}calls ELSE 0 END) + excluded.untokened_calls,
+    updated_at = now()`;
 const addDay = (t, r) => t.prepare(ADD_DAY).run(...DAY_KEY.map((k) => r[k]),
-    ...DAY_FIELDS.map((f) => COST_FIELDS.includes(f) ? money(r[f]) : r[f]));
+    ...DAY_FIELDS.map((f) => COST_FIELDS.includes(f) ? money(r[f]) : r[f]), int(r.unpriced), int(r.untokened));
 
 const timeTolerance = (v) => Number.EPSILON * Math.max(1, Math.abs(v)) * 32;
 
@@ -387,10 +422,10 @@ const PERSON_BUCKETS = {
 /** The same measures from the raw records (one row per call) and from the roll-ups (one row per day and group). */
 const PERSON_MEASURES_RAW = 'COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved';
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_RAW;
 const PERSON_MEASURES_DAYS = 'SUM(calls)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved';
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_DAYS;
 
 /** One person's rows of one bucket from one table (the caller passes an internal table and measure). */
 async function personBuckets(store, { table, measure, bucket, subject, from, to }) {
@@ -440,6 +475,14 @@ function roundedPersonMeasure(m) {
     };
 }
 
+/** What one SQL row says about its evidence: the calls without a price and the calls without any count. */
+const emptyEvidence = () => ({ unpriced_calls: 0, untokened_calls: 0 });
+function addEvidence(total, r) {
+    total.unpriced_calls += int(r.unpriced);
+    total.untokened_calls += int(r.untokened);
+    return total;
+}
+
 /** The key of a bucket: the Monday for a week, the month for a month, 'unknown' for an empty provider or surface. */
 function personKey(group, bucket) {
     const value = bucket == null ? EMPTY : String(bucket);
@@ -451,17 +494,23 @@ function personKey(group, bucket) {
 /** What each way of paying cost over the same split of raw and roll-up tables. */
 async function paidByTotals(store, splits, subject) {
     const map = new Map();
+    const ev = new Map();
     for (const split of splits) {
         for (const r of await personBuckets(store, { ...split, bucket: 'paid_by', subject })) {
             const key = String(r.bucket == null ? EMPTY : r.bucket) || 'unknown';
             let m = map.get(key);
-            if (!m) { m = emptyPersonMeasure(); map.set(key, m); }
+            if (!m) { m = emptyPersonMeasure(); map.set(key, m); ev.set(key, emptyEvidence()); }
             addPersonMeasure(m, personMeasure(r));
+            addEvidence(ev.get(key), r);
         }
     }
     const out = {};
-    for (const [key, m] of [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) out[key] = roundedPersonMeasure(m);
-    return out;
+    const evidence = {};
+    for (const [key, m] of [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        out[key] = roundedPersonMeasure(m);
+        evidence[key] = ev.get(key);
+    }
+    return { out, evidence };
 }
 
 /** $0.41, or 'less than $0.01' — never a saving printed as $0.00. */
@@ -479,22 +528,36 @@ function periodText(days) {
     return `in the last ${days} days`;
 }
 
+const callsText = (n) => `${n} ${n === 1 ? 'call' : 'calls'}`;
+
 /**
  * Two or three plain lines worked out from the numbers — rules, never an AI call. With no calls there is one.
+ * The evidence (plan 107) keeps a missing price from reading as a verified $0 or a whole charge: a saving or a charge
+ * over unpriced calls is 'at least' or 'not known', and calls without any count get a line of their own.
  */
-function personInsights({ totals, by_paid_by, days }) {
+function personInsights({ totals, by_paid_by, days, evidence = null }) {
     if (!totals.calls) return ['No AI calls in this window.'];
     const own = by_paid_by.own_key || { calls: 0 };
     const share = Math.round((own.calls / totals.calls) * 100);
+    const unpriced = evidence && evidence.totals ? int(evidence.totals.unpriced_calls) : 0;
+    const untokened = evidence && evidence.totals ? int(evidence.totals.untokened_calls) : 0;
+    const unpricedPaid = evidence && evidence.by_paid_by
+        ? PAYING.reduce((s, k) => s + (evidence.by_paid_by[k] ? int(evidence.by_paid_by[k].unpriced_calls) : 0), 0) : 0;
     const lines = [];
     if (share >= 100) lines.push('All your calls ran on your own keys, so no fee.');
     else if (share > 0) lines.push(`${share}% of your calls ran on your own keys, so no fee on those.`);
     else lines.push('None of your calls ran on your own keys.');
-    if (totals.saved_usd > 0) lines.push(`The cache saved you ${usdText(totals.saved_usd)} ${periodText(days)}.`);
+    if (totals.saved_usd > 0) lines.push(`The cache saved you ${unpriced ? 'at least ' : ''}${usdText(totals.saved_usd)} ${periodText(days)}.`);
+    else if (unpriced) lines.push(`No cache savings on the priced calls; for ${callsText(unpriced)} without a price they are not known.`);
     else lines.push('No cache savings in this window.');
-    if (totals.fee_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, including ${usdText(totals.fee_usd)} in fees.`);
+    if (unpricedPaid) {
+        lines.push(totals.charged_usd > 0
+            ? `Your priced calls cost ${usdText(totals.charged_usd)}${totals.fee_usd > 0 ? `, including ${usdText(totals.fee_usd)} in fees` : ''}; ${callsText(unpricedPaid)} OpenVibe pays for had no price, so the whole charge is not known.`
+            : `What OpenVibe charged is not known: ${callsText(unpricedPaid)} it pays for had no price.`);
+    } else if (totals.fee_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, including ${usdText(totals.fee_usd)} in fees.`);
     else if (totals.charged_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, with no fee.`);
     else lines.push('OpenVibe charged you nothing for these calls.');
+    if (untokened) lines.push(`${callsText(untokened)} came without a token count; the tokens shown leave ${untokened === 1 ? 'it' : 'them'} out.`);
     return lines;
 }
 
@@ -518,12 +581,14 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
     }
     const source = splits.length === 2 ? 'raw+rollups' : splits[0].kind;
     const map = new Map();
+    const ev = new Map();
     for (const split of splits) {
         for (const r of await personBuckets(store, { ...split, bucket: PERSON_BUCKETS[group], subject })) {
             const key = personKey(group, r.bucket);
             let m = map.get(key);
-            if (!m) { m = emptyPersonMeasure(); map.set(key, m); }
+            if (!m) { m = emptyPersonMeasure(); map.set(key, m); ev.set(key, emptyEvidence()); }
             addPersonMeasure(m, personMeasure(r));
+            addEvidence(ev.get(key), r);
         }
     }
     // Only the effort group's rows carry cost_per_call; legacy groups, totals and by_paid_by keep the
@@ -534,8 +599,126 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
         return row;
     });
     const totals = roundedPersonMeasure(rows.reduce((t, r) => addPersonMeasure(t, r), emptyPersonMeasure()));
-    const by_paid_by = await paidByTotals(store, splits, subject);
-    return { group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days }), source };
+    const paid = await paidByTotals(store, splits, subject);
+    const by_paid_by = paid.out;
+    // The evidence beside the measures (plan 107): which calls had no price or no count, per row, per payer and in all.
+    const evidence = {
+        totals: [...ev.values()].reduce((t, e) => ({ unpriced_calls: t.unpriced_calls + e.unpriced_calls, untokened_calls: t.untokened_calls + e.untokened_calls }), emptyEvidence()),
+        rows: Object.fromEntries(ev),
+        by_paid_by: paid.evidence,
+    };
+    // The roll-ups are as fresh as their last roll-up, not as the read: say when that was.
+    let rollupsAt = null;
+    const rolled = splits.find((s) => s.kind === 'rollups');
+    if (rolled) {
+        const r = (await store.db.prepare('SELECT MAX(updated_at) AS at FROM report_ai_usage_days WHERE subject = ? AND day >= ?::date AND day <= ?::date')
+            .all(subject, rolled.from, rolled.to))[0];
+        rollupsAt = r && r.at ? new Date(r.at).toISOString() : null;
+    }
+    return {
+        group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days, evidence }), source,
+        range: { from: range.from, to: range.to, days: range.days }, evidence, rollups_at: rollupsAt,
+    };
+}
+
+/**
+ * The answer as report.ai-usage-me-result publishes it: the window, the evidence and the read times stay with the
+ * pages that render them (the contract is closed); the insight lines already say what the evidence means.
+ */
+function contractBody(result) {
+    const { range, evidence, rollups_at: rollupsAt, read_at: readAt, ...body } = result || {};
+    return body;
+}
+
+/**
+ * One person's AI accounts (plan 107): each way of paying and the key or plan behind it (`paid_by_detail`, for
+ * example 'claude-max' or 'anthropic ...a1b2'), what its calls were worth at the list prices each call was priced
+ * with (`list_cost_usd`), what the meter says the payer was charged, and where the prices came from (`price_source`,
+ * `price_date`). Only the raw records name the key or plan, so the range starts no earlier than the 90-day retention
+ * and `from` says where it really starts. A call with no price source and no list cost has no price: it is counted
+ * in `unpriced_calls`, never as a $0 value (so is a $0 call under 'no cache price' or 'unpriced', which
+ * OpenVibe.AI answers when it had no rate card or an unpriced one), and an account with no priced call has `value_usd: null`.
+ * The subject comes from the caller's session, never from a query.
+ */
+async function personAccounts(store, { subject, from = null, to = null, now = Date.now() } = {}) {
+    if (!subject) throw new TypeError('personAccounts needs a subject');
+    const range = personRange({ from, to, now });
+    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    const start = range.from > floor ? range.from : floor;
+    const out = { source: 'raw', from: start, to: range.to, read_at: new Date(now).toISOString(), accounts: [] };
+    if (range.to < floor) return out;
+    // Priced: a typed source (a $0 typed price is a price) or a recorded cost. OpenVibe.AI also names 'no cache
+    // price' and 'unpriced' when it had no rate card or an unpriced one; those calls are only priced by a cost.
+    // The rule is the evidence rule above (PRICED_SQL), so this table and the meter's evidence agree on every call.
+    const pricedSql = PRICED_SQL;
+    const rows = await store.db.prepare('SELECT paid_by, COALESCE(paid_by_detail, ' + SQL_EMPTY + ') AS detail, price_source,'
+        + ' ' + pricedSql + ' AS priced, COUNT(*)::bigint AS calls,'
+        + ' SUM(list_cost_usd) AS value, SUM(charged_usd) AS charged, SUM(fee_usd) AS fee,'
+        + ' MIN(price_date) AS first_price, MAX(price_date) AS last_price FROM report_ai_usage'
+        + ' WHERE subject = ? AND day >= ?::date AND day <= ?::date GROUP BY paid_by, detail, price_source, ' + pricedSql).all(subject, start, range.to);
+    const map = new Map();
+    for (const r of rows) {
+        const paidBy = String(r.paid_by || EMPTY) || 'unknown';
+        const detail = String(r.detail || EMPTY).slice(0, 80);
+        const key = `${paidBy}|${detail}`;
+        let a = map.get(key);
+        if (!a) { a = { paid_by: paidBy, detail: detail || null, calls: 0, priced_calls: 0, unpriced_calls: 0, value_usd: 0, charged_usd: 0, fee_usd: 0, prices: [] }; map.set(key, a); }
+        const calls = int(r.calls);
+        const source = String(r.price_source || EMPTY);
+        const priced = r.priced === true || r.priced === 't' || r.priced === 1 ? calls : 0;
+        a.calls += calls;
+        a.priced_calls += priced;
+        a.unpriced_calls += calls - priced;
+        a.value_usd += num(r.value);
+        a.charged_usd += num(r.charged);
+        a.fee_usd += num(r.fee);
+        if (priced) a.prices.push({ source: source || null, calls: priced, first_day: r.first_price || null, last_day: r.last_price || null });
+    }
+    out.accounts = [...map.values()].map((a) => ({
+        ...a,
+        value_usd: a.priced_calls ? money(a.value_usd) : null,
+        charged_usd: money(a.charged_usd),
+        fee_usd: money(a.fee_usd),
+        prices: a.prices.sort((x, y) => y.calls - x.calls || String(x.source).localeCompare(String(y.source))),
+    })).sort((x, y) => (y.value_usd || 0) - (x.value_usd || 0) || y.calls - x.calls || `${x.paid_by}|${x.detail}`.localeCompare(`${y.paid_by}|${y.detail}`));
+    return out;
+}
+
+const LARGEST_MAX = 10;
+
+/**
+ * One person's most expensive calls in a range (plan 107, "Your largest AI jobs"): one row per call, read from the
+ * raw records, the costliest first. Only calls with a cost the meter recorded above zero are listed; a model or site
+ * the call did not name stays null, never a guess. The raw records reach back 90 days, so `from` is raised to the
+ * retention floor and answered as the day it really starts. A subject is required and is never taken from the query.
+ */
+async function personLargest(store, { subject, from = null, to = null, limit = 5, now = Date.now() } = {}) {
+    if (!subject) throw new TypeError('personLargest needs a subject');
+    const range = personRange({ from, to, now });
+    const floor = addDays(dayOf(now), -RAW_RETENTION_DAYS);
+    // A window that ends before the kept days asks for calls that were pruned: not an empty list, a 422.
+    if (range.to < floor) throw new RangeError(`single calls are kept ${RAW_RETENTION_DAYS} days: to must be on or after ${floor}`);
+    const fromDay = range.from > floor ? range.from : floor;
+    const n = Math.max(1, Math.min(LARGEST_MAX, int(limit) || 5));
+    const sql = 'SELECT day::text AS day, attribution, model, provider, list_cost_usd, charged_usd, tokens_input, tokens_output, tokens_cache_read'
+        + ' FROM report_ai_usage WHERE subject = ? AND day >= ?::date AND day <= ?::date AND list_cost_usd > 0'
+        + ' ORDER BY list_cost_usd DESC, at DESC, record_key LIMIT ?';
+    const rows = fromDay > range.to ? [] : await store.db.prepare(sql).all(subject, fromDay, range.to, n);
+    const named = (v) => (v == null || String(v).trim() === '' ? null : String(v));
+    return {
+        from: fromDay, to: range.to, source: 'raw',
+        calls: rows.map((r) => ({
+            day: String(r.day).slice(0, 10),
+            site: named(String(r.attribution || '').replace(/^site:/, '')),
+            model: named(r.model),
+            provider: named(r.provider),
+            cost_usd: money(r.list_cost_usd),
+            charged_usd: money(r.charged_usd),
+            input_tokens: int(r.tokens_input),
+            output_tokens: int(r.tokens_output),
+            cached_tokens: int(r.tokens_cache_read),
+        })),
+    };
 }
 
 /** The ledger as one object: the routes, the job and the account tools share it. */
@@ -544,7 +727,16 @@ function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
     return {
         store,
         groups: PERSON_GROUPS,
-        forPerson: (opts = {}) => personUsage(store, { now: now(), ...opts }),
+        // read_at is when the meter answered: the moment the rows were read, not when the caller fixed its window.
+        forPerson: async (opts = {}) => {
+            const out = await personUsage(store, { now: now(), ...opts });
+            return { ...out, read_at: new Date(now()).toISOString() };
+        },
+        largestForPerson: (opts = {}) => personLargest(store, { now: now(), ...opts }),
+        accountsForPerson: async (opts = {}) => {
+            const out = await personAccounts(store, { now: now(), ...opts });
+            return { ...out, read_at: new Date(now()).toISOString() };
+        },
         usage: (opts = {}) => usage(store, opts),
         performance: (opts = {}) => performance(store, { now: now(), ...opts }),
         openTotals: (opts = {}) => openTotals(store, opts),
@@ -558,6 +750,6 @@ function createAiUsage({ store, now = () => Date.now(), log = console } = {}) {
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personRange, totalsOf, daily, openTotals,
+    recordKey, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
     performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, periodText, personInsights,
 };
