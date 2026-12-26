@@ -5,6 +5,7 @@
  * fixture's own expected numbers: the network totals, the day series, every site, every channel by day, and the
  * Billing revenue read (stubbed) that Report quotes rather than calculates.
  */
+const { hideSmallCounts } = require('../server/analytics/small-counts');
 const assert = require('assert');
 const { testDb } = require('./helpers/db');
 const { createStore } = require('../server/db');
@@ -54,6 +55,19 @@ function billingStub() {
             assert.deepStrictEqual(got.coins, expected.coins);
             assert.deepStrictEqual(got.live, expected.live);
             assert.deepStrictEqual(got.busiest_pages_24h, expected.busiest_pages_24h);
+        });
+
+        await check('a day of one to four views stored long ago is in no sum of the open answer, this window or the one before', async () => {
+            const at = (back) => new Date(NOW - back * 86_400_000).toISOString().slice(0, 10);
+            const put = async (back, value) => await store.db.prepare(`INSERT INTO report_metric_days (metric, scope, scope_id, day, value, unit, source)
+                VALUES ('pageviews', 'site', 'old-small', ?, ?, 'count', 'test')`).run(at(back), value);
+            await Promise.all([[0, 40], [1, 3], [8, 20], [9, 2]].map(([back, value]) => put(back, value)));
+            try {
+                const answer = hideSmallCounts(await reportStats(store, 7, { now: () => NOW }));   // as analytics.stats answers it
+                const site = answer.sites.find((x) => x.id === 'old-small');
+                assert.deepStrictEqual([site.pageviews, site.pageviews_prev, site.change_pct], [40, 20, 100], '43 and 22 would give the 3 and the 2 back');
+                assert.deepStrictEqual(site.daily.map((d) => d.n), [null, 40]);
+            } finally { await store.db.prepare("DELETE FROM report_metric_days WHERE scope_id = 'old-small'").run(); }
         });
 
         await check('every site: page views, change, daily series, visitors and 24-hour traffic', async () => {

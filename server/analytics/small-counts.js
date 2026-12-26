@@ -6,31 +6,25 @@
  * A page-view or tool-open count of one to four is withheld (null): a tiny count can point at one person's visit.
  * Zero and five-and-up are published. Other counts (accounts, coins, live totals) keep the source's own numbers.
  *
- * Withholding a cell is not enough when the totals it adds into stay visible: a site with `pageviews: 43` and
- * `daily: [3, 40]` would give the 3 back as 43 - 40. So a total is published only when none of its parts is
- * withheld; every visible number is then a sum of visible cells, and no difference of them rebuilds a hidden one.
- * The parts, as OpenVibe.Network and Report's own query build them:
+ * A total is always published, and it leaves out what is withheld: a site with `daily: [3, 40]` shows `[null, 40]` and
+ * the total 40, never 43, so no difference of the numbers gives the 3 back. That is how OpenVibe.Network adds its own
+ * answer up (server/stats/open.js: "the total is the sum of the rows the page shows"), for this window and for the
+ * windows before it, and so does Report's own answer (query.js reportStats). An answer from either keeps every total it
+ * has. The window before is not in an answer's days, so only its source can leave a small day out of it. A small day that
+ * is in the answer leaves every sum it is part of here:
  *
  *   site/tool  pageviews      every day of its `daily` (the window)
- *              pageviews_prev the window before it
  *              opens_24h      today's day (UTC, from generated_at)
  *              opens_7d       today and the six days before
- *              opens_prev_7d  the seven days before those
+ *              opens_prev_7d  the seven days before those, as far as the window holds them
  *   network    pageviews_daily[day]  every site's count on that day
- *              totals.pageviews      every site's pageviews and every network day
- *              totals.pageviews_prev every site's pageviews_prev
+ *              totals.pageviews      every site's pageviews
  *
- * The answers are read together: ?days=7|30|90 is open to anyone, and so is the same answer on an earlier day. A
- * total over days before this answer's own `daily` holds days another answer publishes one by one: the week before a
- * seven-day answer is in the thirty-day `daily`, the thirty days before a thirty-day answer are in the ninety-day one,
- * and every window before is the `daily` of the same answer one window earlier (the ninety days before today were the
- * ninety-day `daily` of ninety days ago). A small day withheld there is given back by that total minus its published
- * days, and its withheld state cannot be seen from this answer. So such a total is withheld (present and null):
- * `pageviews_prev` always, `opens_prev_7d` unless its seven days lie inside the window. A change against it is
- * withheld with it (see hidePct).
+ * 2026-12-26: before, a total was withheld as soon as one of its parts was. With sixty sites and thirty days there is
+ * always a small day somewhere, so every network day, every total and most sites came out empty, and the feed's card
+ * read "Page views, 30 days: 0".
  *
- * A percentage is withheld when either side is withheld, or when it would give a small side back (see hidePct).
- * Running the rule twice changes nothing.
+ * A percentage follows the two published sides (see showPct). Running the rule twice changes nothing.
  */
 const MIN_PUBLISHED = 5;
 const DAY_MS = 86_400_000;
@@ -45,20 +39,20 @@ function publishCount(v) {
     return n >= MIN_PUBLISHED ? n : null;
 }
 
+/** The change between two published sides, as OpenVibe.Network rounds it; null when there is nothing to compare with. */
+function change(now, before) { return now != null && before > 0 ? Math.round(((now - before) / before) * 100) : null; }
+
 /**
- * A change and the side it is shown beside give the other side back (prev = now / (1 + pct / 100)). So a change is
- * withheld when its current side is not shown, its earlier side is withheld (present and null), or its earlier side
- * lies outside this answer's days (`earlierOutside`): that side, rebuilt from the change, is the same cross-window
- * total as a sent one. When the answer leaves an earlier side inside the window out altogether (not withheld, just
- * not sent), the change is withheld only when the side it gives back is a small count: a change rounded to a whole
- * percent rebuilds a one-to-four side far closer than half a view, so rounding it to the nearest view finds every one
- * of them. A change that gives back no number (0 now, -100%) discloses none.
+ * A change and the side it is shown beside give the other side back (prev = now / (1 + pct / 100)). So where a side lost
+ * a withheld part (`cut`), the change is worked out again from the two sides as published. When the earlier side was not
+ * sent, the source's change stays unless the side it gives back is a one-to-four count.
  */
-function hidePct(map, nowKey, prevKey, pctKey, earlierOutside = false) {
+function showPct(map, nowKey, prevKey, pctKey, cut) {
     if (!map || !has(map, pctKey) || map[pctKey] == null) return;
     const now = map[nowKey];
-    if (now == null || earlierOutside) { map[pctKey] = null; return; }
-    if (has(map, prevKey)) { if (map[prevKey] == null) map[pctKey] = null; return; }
+    if (now == null) { map[pctKey] = null; return; }
+    if (has(map, prevKey)) { if (map[prevKey] == null || cut) map[pctKey] = change(now, map[prevKey]); return; }
+    if (cut) { map[pctKey] = null; return; }
     const ratio = 1 + Number(map[pctKey]) / 100;
     if (!Number.isFinite(ratio)) { map[pctKey] = null; return; }
     if (Number(now) === 0 && ratio === 0) return;
@@ -67,28 +61,29 @@ function hidePct(map, nowKey, prevKey, pctKey, earlierOutside = false) {
 }
 
 /**
- * The withheld days of a series: a row whose count is not publishable (one to four, or already withheld as null).
- * `undated` is set when such a row carries no usable day, so every range it might belong to is treated as hit.
+ * A total without the part that is withheld from it. What is left is a count like any other: one to four hides. When
+ * nothing but withheld counts was in it, it is unknown (null), never a zero that reads as measured.
  */
-function hiddenDays() { return { days: new Set(), undated: false }; }
-function markHidden(set, day) { if (isDay(day)) set.days.add(day); else set.undated = true; }
-function anyHidden(set) { return set.undated || set.days.size > 0; }
-function hiddenIn(set, from, to) {
-    if (set.undated) return true;
-    for (const d of set.days) if (d >= from && d <= to) return true;
-    return false;
+function without(total, part) {
+    if (total == null || total === '' || !Number.isFinite(Number(total))) return null;
+    const left = Math.max(0, Number(total) - part);
+    return part > 0 && left === 0 ? null : publishCount(left);
 }
 
-/** Withholds each small cell of a day series and the cells `alsoHidden` names; records what it withheld. */
-function hideSeries(series, hidden, alsoHidden = null) {
-    if (!Array.isArray(series)) return series;
-    return series.map((row) => {
+/** A series with its small days withheld, and what was withheld on which day (`undated`: a row without a usable day). */
+function hideSeries(series, taken = null) {
+    const hidden = { days: new Map(), undated: 0 };
+    if (!Array.isArray(series)) return { series, hidden };
+    const out = series.map((row) => {
         if (!row || typeof row !== 'object') return row;
-        let n = publishCount(row.n);
-        if (n != null && alsoHidden && (alsoHidden.undated || alsoHidden.days.has(row.day))) n = null;
-        if (n == null) markHidden(hidden, row.day);
+        const raw = row.n == null || row.n === '' || !Number.isFinite(Number(row.n)) ? null : Number(row.n);
+        const n = raw == null ? null : without(raw, taken ? taken.get(row.day) || 0 : 0);
+        if (raw != null && n == null) {
+            if (isDay(row.day)) hidden.days.set(row.day, (hidden.days.get(row.day) || 0) + raw); else hidden.undated += raw;
+        }
         return { ...row, n };
     });
+    return { series: out, hidden };
 }
 
 /** The UTC day the answer was computed on: the day `opens_24h` and the rolling seven days end. Null when unknown. */
@@ -97,75 +92,66 @@ function todayOf(stats) {
     return Number.isFinite(at) ? new Date(at).toISOString().slice(0, 10) : null;
 }
 
-/** The first day of the answer's own window (`window_days` ending today), or null when either is unknown. */
-function windowStartOf(stats, today) {
-    const days = Number(stats && stats.window_days);
-    return today && Number.isInteger(days) && days > 0 ? shiftDay(today, -(days - 1)) : null;
-}
-
-/**
- * One site or tool: its small cells and every window total that holds one of them, or that reaches before the
- * window (its days are another answer's cells, not checked here). Returns what it withheld.
- */
-function hideItem(item, today, windowStart) {
-    const cells = hiddenDays();
-    if (item.daily != null) item.daily = hideSeries(item.daily, cells);
-    // A range ending today, without a known today, cannot be placed: any withheld day withholds it. A range before
-    // today is published only when it is placed inside the window and holds no withheld day.
-    const outside = (back, len) => back > 0 && (!today || !windowStart || shiftDay(today, -(back + len - 1)) < windowStart);
-    const range = (back, len) => {
-        if (outside(back, len)) return true;
-        return today ? hiddenIn(cells, shiftDay(today, -(back + len - 1)), shiftDay(today, -back)) : anyHidden(cells);
+/** One site or tool: its small days, and every sum without them. Returns the withheld days and what its total lost. */
+function hideItem(item, today) {
+    const { series, hidden } = hideSeries(item.daily);
+    if (item.daily != null) item.daily = series;
+    const all = [...hidden.days.values()].reduce((a, n) => a + n, 0) + hidden.undated;
+    /** What was withheld from `back` days ago over `len` days; a day that cannot be placed counts in every range. */
+    const inRange = (back, len) => {
+        if (!today) return all;
+        const from = shiftDay(today, -(back + len - 1)), to = shiftDay(today, -back);
+        return [...hidden.days].reduce((a, [d, n]) => a + (d >= from && d <= to ? n : 0), hidden.undated);
     };
-    const parts = {
-        pageviews: anyHidden(cells),
-        pageviews_prev: true,           // the window before: always before this answer's days
-        opens_24h: range(0, 1),
-        opens_7d: range(0, 7),
-        opens_prev_7d: range(7, 7),
-    };
-    const withheld = { cells, pageviews: false };
-    for (const [field, partHidden] of Object.entries(parts)) {
+    const lost = { days: hidden.days, total: 0 };
+    const cut = {};
+    const parts = { pageviews: all, pageviews_prev: 0, opens_24h: inRange(0, 1), opens_7d: inRange(0, 7), opens_prev_7d: inRange(7, 7) };
+    for (const [field, part] of Object.entries(parts)) {
         if (!has(item, field)) continue;
-        const shown = publishCount(item[field]);
-        const out = partHidden ? null : shown;
-        if (out == null && item[field] != null) withheld[field] = true;
-        item[field] = out;
+        const raw = item[field];
+        item[field] = without(raw, part);
+        cut[field] = item[field] !== raw;
+        if (field === 'pageviews' && raw != null && Number.isFinite(Number(raw))) lost.total = Number(raw) - (item[field] || 0);
     }
-    hidePct(item, 'pageviews', 'pageviews_prev', 'change_pct', true);
-    hidePct(item, 'opens_7d', 'opens_prev_7d', 'growth_7d_pct', outside(7, 7));
-    return withheld;
+    // A tool has no window total: its change is its seven days' one.
+    const week = cut.opens_7d || cut.opens_prev_7d;
+    if (has(item, 'pageviews')) showPct(item, 'pageviews', 'pageviews_prev', 'change_pct', cut.pageviews || cut.pageviews_prev);
+    else showPct(item, 'opens_7d', 'opens_prev_7d', 'change_pct', week);
+    showPct(item, 'opens_7d', 'opens_prev_7d', 'growth_7d_pct', week);
+    return lost;
 }
 
-/** A copy of the open stats answer with every small page-view/tool count withheld, and every total that holds one. */
+/** A copy of the open stats answer with every small page-view/tool count withheld, and every total without them. */
 function hideSmallCounts(stats) {
     if (!stats || typeof stats !== 'object' || Array.isArray(stats)) return stats;
     const out = JSON.parse(JSON.stringify(stats));
     const today = todayOf(out);
-    const windowStart = windowStartOf(out, today);
 
     // The sites add up into the network's days and totals; the tools are counted on their own hosts and do not.
-    const siteCells = hiddenDays();
-    let siteTotalHidden = false;
+    const siteDays = new Map();
+    let siteTotals = 0;
     for (const key of ['sites', 'tools']) {
         for (const item of Array.isArray(out[key]) ? out[key] : []) {
             if (!item || typeof item !== 'object') continue;
-            const withheld = hideItem(item, today, windowStart);
+            const lost = hideItem(item, today);
             if (key !== 'sites') continue;
-            for (const d of withheld.cells.days) siteCells.days.add(d);
-            if (withheld.cells.undated) siteCells.undated = true;
-            if (withheld.pageviews || anyHidden(withheld.cells)) siteTotalHidden = true;
+            for (const [d, n] of lost.days) siteDays.set(d, (siteDays.get(d) || 0) + n);
+            siteTotals += lost.total;
         }
     }
 
-    const networkCells = hiddenDays();
-    if (out.pageviews_daily != null) out.pageviews_daily = hideSeries(out.pageviews_daily, networkCells, siteCells);
+    let networkDays = 0;
+    if (out.pageviews_daily != null) {
+        const { series, hidden } = hideSeries(out.pageviews_daily, siteDays);
+        out.pageviews_daily = series;
+        // An answer without its sites: the small network days leave the total here instead of through a site.
+        if (!Array.isArray(out.sites) || !out.sites.length) networkDays = [...hidden.days.values()].reduce((a, n) => a + n, 0) + hidden.undated;
+    }
     if (out.totals && typeof out.totals === 'object') {
-        const totalHidden = siteTotalHidden || anyHidden(networkCells);
-        if (has(out.totals, 'pageviews')) out.totals.pageviews = totalHidden ? null : publishCount(out.totals.pageviews);
-        // The network's window before: every site's window before, so before this answer's days too.
-        if (has(out.totals, 'pageviews_prev')) out.totals.pageviews_prev = null;
-        hidePct(out.totals, 'pageviews', 'pageviews_prev', 'change_pct', true);
+        const { pageviews: now, pageviews_prev: before } = out.totals;
+        if (has(out.totals, 'pageviews')) out.totals.pageviews = without(out.totals.pageviews, siteTotals + networkDays);
+        if (has(out.totals, 'pageviews_prev')) out.totals.pageviews_prev = publishCount(out.totals.pageviews_prev);
+        showPct(out.totals, 'pageviews', 'pageviews_prev', 'change_pct', out.totals.pageviews !== now || out.totals.pageviews_prev !== before);
     }
     return out;
 }
