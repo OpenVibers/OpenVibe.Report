@@ -33,7 +33,7 @@ async function start() {
     const { app, ctx } = await createApp();
     const { config } = ctx;
 
-    const jobs = createAnalyticsJobs({ config, analytics: ctx.analytics, shadow: ctx.shadow, network: ctx.network, log: ctx.log });
+    const jobs = createAnalyticsJobs({ config, analytics: ctx.analytics, shadow: ctx.shadow, network: ctx.network, now: ctx.now, log: ctx.log });
     // The AI meter's job (plan L40/L41): the daily roll-ups, off under drill mode.
     const aiUsageJobs = createAiUsageJobs({ config, store: ctx.store, now: ctx.now, log: ctx.log });
     // Traffic (plan AD.40): every site's requests from the host's nginx log, people and bots apart.
