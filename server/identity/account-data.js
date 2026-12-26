@@ -32,6 +32,7 @@
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 const aiUsage = require('../analytics/ai-usage');
+const { eraseChannelDays } = require('../analytics/channel-days');
 const { ERASE_LOCK, subjectForms, markErased } = require('./erased');
 const creatorStreams = require('./creator-streams');
 const { eraseCreator } = require('../analytics/raw-events');
@@ -102,14 +103,22 @@ async function exportAiUsage(db, subject, { now, retentionDays, rowLimit = ROW_L
 }
 
 /**
- * Inside the deletion's transaction, after the table map: the tombstones, the raw AI call copies, the share rows, the
- * other copies of the creator's stream facts and, last, the creator's streams.
+ * Inside the deletion's transaction, after the table map: the tombstones, a creator's channel day counts, the raw AI
+ * call copies, the share rows, the other copies of the creator's stream facts and, last, the creator's streams.
  * A share row names its owner and members by canonical subject: the person's own reports' shares go, and so does every
  * place they are named on someone else's. Children first: members, transfers and requests.
  */
 async function eraseExtra(t, subjects, counts) {
     // The tombstones first: every later write naming the account or an alias is refused from here on.
     await markErased(t, subjects);
+    // The creator's per-channel day counts are stored under their usernames, not their id: they go here, while the
+    // stream rows and raw copies that say which names and days were theirs are still here (eraseCreator and
+    // eraseStreams, below, remove those).
+    const days = await eraseChannelDays(t, subjects);
+    if (counts && typeof counts.add === 'function') {
+        counts.add(counts.erased, 'channel_days', days.erased);
+        counts.add(counts.retained, 'channel_days_shared', days.retained);
+    }
     for (const subject of subjects) {
         // A share names its person as { type, id }; the id is whatever the writing service sent, so both forms.
         const forms = subjectForms(subject);
