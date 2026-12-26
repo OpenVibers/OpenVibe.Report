@@ -91,6 +91,11 @@ function load(env = process.env) {
         // through openvibe-sdk/share and starting as Only me. Off until an operator sets REPORT_REPORT_VIEWS=1.
         reportViews: env.REPORT_REPORT_VIEWS === '1',
 
+        // Landing pages (plan card 108): which page section each arrival opened, by the site that sent it, counted by
+        // the traffic collector and shown only to staff at /traffic/sites/:host/arrivals. Off until an operator sets
+        // REPORT_TRAFFIC_LANDINGS=1: off, nothing is counted and the page is a 404.
+        trafficLandings: bool(env.REPORT_TRAFFIC_LANDINGS, false),
+
         // The monthly transparency report's inputs, checked for staff (/staff/transparency, plan new 112): off until
         // an operator sets REPORT_TRANSPARENCY_INPUTS=1. Private and never cached; it publishes nothing.
         transparencyInputs: env.REPORT_TRANSPARENCY_INPUTS === '1',
