@@ -10,12 +10,12 @@
   "domain": "openvibe.report",
   "contracts": "openvibe-contracts v0.507.0",
   "sdk": "openvibe-sdk v0.254.0",
-  "shared": "openvibe-shared v4.531.0",
+  "shared": "openvibe-shared v4.532.0",
   "packages": [
     "openvibe-contracts v0.507.0",
     "openvibe-publishing v1.18.0",
     "openvibe-sdk v0.254.0",
-    "openvibe-shared v4.531.0",
+    "openvibe-shared v4.532.0",
     "pg v8.23.1",
     "pglite v0.5.13 (dev)"
   ],
