@@ -17,6 +17,7 @@ const { gracefulStop } = require('openvibe-sdk/service');
 function createLifecycle({ server, exit, signals, ctx } = {}) {
     const jobs = ctx && ctx.jobs;
     const store = ctx && ctx.store;
+    let jobsStopped = Promise.resolve();
     return gracefulStop({
         name: 'OpenVibe.Report',
         server,
@@ -24,9 +25,24 @@ function createLifecycle({ server, exit, signals, ctx } = {}) {
         exit,
         signals,
         deadlineMs: 10_000,
-        stop: [() => (jobs ? jobs.stop() : undefined), () => (ctx && ctx.searchIndex ? ctx.searchIndex.stop() : undefined)],
-        close: [() => (store ? store.close() : undefined)],
+        // Stop admitting background work at once, and let it settle while the
+        // independent four-second HTTP drain runs. Close the database only
+        // after both the drain and the background rollbacks have finished.
+        stop: [() => {
+            jobsStopped = Promise.resolve(jobs ? jobs.stop() : undefined);
+            jobsStopped.catch(() => {}); // close phase observes any rejection
+        }, () => (ctx && ctx.searchIndex ? ctx.searchIndex.stop() : undefined)],
+        close: [() => jobsStopped, () => (store ? store.close() : undefined)],
     });
+}
+
+/** The same group the process lifecycle stops; do not release the pool while one is still settling. */
+function combineJobs(jobs, ...others) {
+    return { ...jobs, stop: async () => {
+        const settled = await Promise.allSettled([jobs, ...others].map((job) => Promise.resolve().then(() => job.stop())));
+        const failed = settled.find((r) => r.status === 'rejected');
+        if (failed) throw failed.reason;
+    } };
 }
 
 /**
@@ -55,7 +71,7 @@ async function start() {
     const aiUsageJobs = createAiUsageJobs({ config, store: ctx.store, now: ctx.now, log: ctx.log });
     // Traffic (plan AD.40): every site's requests from the host's nginx log, people and bots apart.
     const trafficJobs = createTrafficJobs({ config, store: ctx.store, log: ctx.log });
-    const allJobs = { ...jobs, stop: async () => { jobs.stop(); aiUsageJobs.stop(); trafficJobs.stop(); } };
+    const allJobs = combineJobs(jobs, aiUsageJobs, trafficJobs);
     ctx.jobs = allJobs;
     jobs.start();
     aiUsageJobs.start();
@@ -87,4 +103,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { start, createLifecycle, subscriptionsOf };
+module.exports = { start, createLifecycle, combineJobs, subscriptionsOf };

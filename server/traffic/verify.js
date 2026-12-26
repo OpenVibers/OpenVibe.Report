@@ -19,34 +19,47 @@ const dnsPromises = require('dns').promises;
 const DAY = 24 * 60 * 60 * 1000;
 const TIMEOUT_MS = 2500;
 
-function withTimeout(promise) {
-    let timer;
-    return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), TIMEOUT_MS); })])
-        .finally(() => clearTimeout(timer));
+function withTimeout(promise, signal) {
+    signal?.throwIfAborted();
+    let timer, abort;
+    const waits = [promise, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), TIMEOUT_MS); })];
+    if (signal) waits.push(new Promise((_, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+    }));
+    return Promise.race(waits).finally(() => {
+        clearTimeout(timer);
+        if (abort) signal.removeEventListener('abort', abort);
+    });
 }
 
 function createVerifier({ dns = dnsPromises, now = () => Date.now(), max = 20000, fetchImpl = null, lists = null, listTtlMs = DAY } = {}) {
     const cache = new Map();   // `${suffixes}|${address}` → { answer, at }
 
-    async function check(address, suffixes) {
+    async function check(address, suffixes, signal) {
+        signal?.throwIfAborted();
         let names;
-        try { names = await withTimeout(dns.reverse(address)); } catch (err) {
+        try { names = await withTimeout(dns.reverse(address), signal); } catch (err) {
+            signal?.throwIfAborted();
             return err && (err.code === 'ENOTFOUND' || err.code === 'ENODATA') ? 'no' : '';
         }
         const host = (names || []).map((n) => String(n).toLowerCase().replace(/\.$/, '')).find((n) => suffixes.some((s) => n.endsWith(s)));
         if (!host) return 'no';
         try {
+            signal?.throwIfAborted();
             const family = address.includes(':') ? 6 : 4;
-            const back = await withTimeout(family === 6 ? dns.resolve6(host) : dns.resolve4(host));
+            const back = await withTimeout(family === 6 ? dns.resolve6(host) : dns.resolve4(host), signal);
             return (back || []).includes(address) ? 'yes' : 'no';
         } catch (err) {
+            signal?.throwIfAborted();
             return err && (err.code === 'ENOTFOUND' || err.code === 'ENODATA') ? 'no' : '';
         }
     }
 
     /** Published prefix lists by key (12-17, M17): fetched at most once a day; failures verify nobody. */
     const listCache = new Map();
-    async function prefixesFor(key) {
+    async function prefixesFor(key, signal) {
+        signal?.throwIfAborted();
         const hit = listCache.get(key);
         if (hit && now() - hit.at < listTtlMs) return hit.prefixes;
         if (lists && Array.isArray(lists[key])) {
@@ -58,28 +71,32 @@ function createVerifier({ dns = dnsPromises, now = () => Date.now(), max = 20000
         if (!def) return [];
         try {
             const fetcher = fetchImpl || globalThis.fetch;
-            const res = await fetcher(def.url, { headers: { accept: 'application/json, text/plain' }, signal: AbortSignal.timeout(10000) });
+            const res = await fetcher(def.url, { headers: { accept: 'application/json, text/plain' }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000) });
             if (!res || !res.ok) throw new Error(`status ${res && res.status}`);
             const prefixes = parsePrefixList(await res.text());
+            signal?.throwIfAborted();
             listCache.set(key, { at: now(), prefixes });
             return prefixes;
         } catch {
+            signal?.throwIfAborted();
             listCache.set(key, { at: now(), prefixes: [] });
             return [];
         }
     }
 
-    return async function verify(address, suffixes) {
+    return async function verify(address, suffixes, { signal } = {}) {
+        signal?.throwIfAborted();
         if (suffixes && !Array.isArray(suffixes) && suffixes.cidr) {
             if (!address) return '';
-            const prefixes = await prefixesFor(String(suffixes.cidr));
+            const prefixes = await prefixesFor(String(suffixes.cidr), signal);
             return prefixes.some((cidr) => ipInCidr(String(address), cidr)) ? 'yes' : '';
         }
         if (!address || !Array.isArray(suffixes) || !suffixes.length) return '';
         const key = `${suffixes.join(',')}|${address}`;
         const hit = cache.get(key);
         if (hit && now() - hit.at < DAY) return hit.answer;
-        const answer = await check(String(address), suffixes);
+        const answer = await check(String(address), suffixes, signal);
+        signal?.throwIfAborted();
         if (answer) {
             if (cache.size >= max) cache.delete(cache.keys().next().value);
             cache.set(key, { answer, at: now() });

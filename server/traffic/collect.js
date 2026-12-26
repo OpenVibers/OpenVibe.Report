@@ -13,6 +13,7 @@
  * for (paths.js), the status, bytes and time. The client address is used for the check and dropped.
  */
 const fs = require('fs');
+const { setImmediate: yieldTurn } = require('node:timers/promises');
 const { classify } = require('./agents');
 const { kindOf } = require('./paths');
 const { sourceOf, countryOf, AI_SOURCES } = require('./sources');
@@ -69,8 +70,21 @@ function trafficEntry(line) {
     return { d, t, host };
 }
 
+// Only the external lookup may be detached on stop. Never race the transaction
+// itself: its callback could otherwise continue writing after rollback.
+function lookupUntilStop(work, signal) {
+    if (!signal) return work;
+    signal.throwIfAborted();
+    let abort;
+    const stopped = new Promise((_, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+    });
+    return Promise.race([work, stopped]).finally(() => signal.removeEventListener('abort', abort));
+}
+
 function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared, landings = false, keepAliveMs } = {}) {
-    let running = false;
+    let active = null;
     const pagePaths = new Map();   // `${day}|${host}` → Set of page paths already kept
     const sourceNames = new Map(); // `${day}|${host}` → Set of sources already kept
 
@@ -95,10 +109,14 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
     }
 
     /** Parsed lines → aggregated rows keyed by day, site, who, agent, verified, kind and path. */
-    async function aggregate(lines) {
+    async function aggregate(lines, { signal, onRecent = recent ? (row) => recent.add(row) : null } = {}) {
+        signal?.throwIfAborted();
+        let scanned = 0;
         const parsed = [];
         const checks = new Map();   // `${address}|${agent}` → suffixes
         for (const line of lines) {
+            if (signal && ++scanned % 2048 === 0) await yieldTurn();
+            signal?.throwIfAborted();
             const entry = trafficEntry(line);
             if (!entry) continue;
             const { d, t, host } = entry;
@@ -110,15 +128,26 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                 uriPath: String(d.u || '').split('?')[0], cc: countryOf(d.cc), client: who.who === 'person' && what.kind === 'page' ? clientOf(d.ua) : null };
             if (row.verify && row.address) checks.set(`${row.address}|${row.agent}`, row.verify);
             parsed.push(row);
-            if (recent) recent.add(row);   // the last ten minutes of bots (now.js): "Right now" and the hammering alert
+            if (onRecent) onRecent(row);
         }
         const answers = new Map();
         const pending = [...checks.entries()];
         for (let i = 0; i < pending.length; i += 8) {
+            signal?.throwIfAborted();
             await Promise.all(pending.slice(i, i + 8).map(async ([key, suffixes]) => {
-                answers.set(key, await verify(key.slice(0, key.lastIndexOf('|')), suffixes).catch(() => ''));
+                try {
+                    const work = Promise.resolve().then(() => {
+                        signal?.throwIfAborted();
+                        return verify(key.slice(0, key.lastIndexOf('|')), suffixes, { signal });
+                    });
+                    answers.set(key, await lookupUntilStop(work, signal));
+                } catch (err) {
+                    signal?.throwIfAborted();
+                    answers.set(key, '');
+                }
             }));
         }
+        signal?.throwIfAborted();
         const rows = new Map();
         const aiDays = new Map();
         const bumpAi = (r, kind, name) => {
@@ -128,10 +157,13 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
             aiDays.set(key, x);
         };
         for (const r of parsed) {
+            if (signal && ++scanned % 2048 === 0) await yieldTurn();
+            signal?.throwIfAborted();
             const verified = r.verify ? (answers.get(`${r.address}|${r.agent}`) || '') : '';
             let path = r.path;
             if (r.kind === 'page' && path) {
                 const kept = await knownPages(r.day, r.host);
+                signal?.throwIfAborted();
                 if (!kept.has(path)) {
                     if (kept.size >= MAX_PAGE_PATHS) path = '/…'; else kept.add(path);
                 }
@@ -165,10 +197,13 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         const sources = new Map(), countries = new Map(), hours = new Map(), clients = new Map(), landed = new Map();
         const bump = (map, key, base) => { const x = map.get(key) || { ...base, requests: 0 }; x.requests += 1; map.set(key, x); };
         for (const r of parsed) {
+            if (signal && ++scanned % 2048 === 0) await yieldTurn();
+            signal?.throwIfAborted();
             if (r.who === 'person' && r.kind === 'page' && r.status < 400) {
                 let source = sourceOf(r.ref, r.host, r.query);
                 if (source) {
                     const kept = await knownSources(r.day, r.host);
+                    signal?.throwIfAborted();
                     if (!kept.has(source)) { if (kept.size >= MAX_SOURCES) source = '(other)'; else kept.add(source); }
                     bump(sources, `${r.day}|${r.host}|${source}`, { day: r.day, host: r.host, source });
                     if (landings && r.section) bump(landed, [r.day, r.host, source, r.section].join('\u0001'), { day: r.day, host: r.host, source, path: r.section });
@@ -189,8 +224,9 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
     }
 
     // Both callers supply a transaction: the totals and their checkpoint must commit together.
-    async function writeRows(rows) {
+    async function writeRows(rows, signal) {
         for (const a of rows.days) {
+            signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_days (day, host, who, agent, verified, kind, path, requests, ok, redirects, missing, refused, errors, bytes, ms, first_at, last_at)
                 VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz)
                 ON CONFLICT (day, host, who, agent, verified, kind, path) DO UPDATE SET
@@ -203,34 +239,41 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                     new Date(a.first).toISOString(), new Date(a.last).toISOString());
         }
         for (const x of rows.sources || []) {
+            signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_sources (day, host, source, requests) VALUES (?::date, ?, ?, ?)
                 ON CONFLICT (day, host, source) DO UPDATE SET requests = report_traffic_sources.requests + EXCLUDED.requests`).run(x.day, x.host, x.source, x.requests);
         }
         for (const x of rows.countries || []) {
+            signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_countries (day, host, people, country, requests) VALUES (?::date, ?, ?, ?, ?)
                 ON CONFLICT (day, host, people, country) DO UPDATE SET requests = report_traffic_countries.requests + EXCLUDED.requests`).run(x.day, x.host, x.people, x.country, x.requests);
         }
         for (const x of rows.clients || []) {
+            signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_clients (day, host, browser, version, os, device, app, requests) VALUES (?::date, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (day, host, browser, version, os, device, app) DO UPDATE SET requests = report_traffic_clients.requests + EXCLUDED.requests`)
                 .run(x.day, x.host, x.browser, x.version, x.os, x.device, x.app, x.requests);
         }
         for (const x of rows.landings || []) {
+            signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_landings (day, host, source, path, requests) VALUES (?::date, ?, ?, ?, ?)
                 ON CONFLICT (day, host, source, path) DO UPDATE SET requests = report_traffic_landings.requests + EXCLUDED.requests`).run(x.day, x.host, x.source, x.path, x.requests);
         }
         for (const x of rows.aiDays || []) {
+            signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_ai_days (day, host, kind, name, requests) VALUES (?::date, ?, ?, ?, ?)
                 ON CONFLICT (day, host, kind, name) DO UPDATE SET requests = report_traffic_ai_days.requests + EXCLUDED.requests`).run(x.day, x.host, x.kind, x.name, x.requests);
         }
         for (const x of rows.hours || []) {
+            signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_hours (hour, host, who, requests) VALUES (?::timestamptz, ?, ?, ?)
                 ON CONFLICT (hour, host, who) DO UPDATE SET requests = report_traffic_hours.requests + EXCLUDED.requests`).run(x.hour, x.host, x.who, x.requests);
         }
     }
 
     const incident = createIncidentLedger(store, trafficEntry, { keepAliveMs });
-    async function collectOnce() {
+    async function collectOnce(signal, committedRecent) {
+        signal.throwIfAborted();
         if (!fs.existsSync(file)) return { skipped: 'no_log' };
         let st;
         try { st = fs.statSync(file); } catch { return { skipped: 'no_log' }; }
@@ -272,28 +315,58 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         // without one never takes its lock or reads the old rotations: on 2026-12-26 that reading, inside this
         // transaction, outlived the connection's idle limit, and Report counted no traffic for twelve hours.
         const shared = lines.some(incident.inGap);
-        if (shared) await incident.lock(file);
-        const rows = await aggregate(shared ? await incident.filterLive(lines) : lines);
-        await writeRows(rows);
+        if (shared) await incident.lock(file, signal);
+        signal.throwIfAborted();
+        const selected = shared ? await incident.filterLive(lines, signal) : lines;
+        const rows = await aggregate(selected, { signal, onRecent: recent ? (row) => committedRecent.push(row) : null });
+        await writeRows(rows, signal);
+        signal.throwIfAborted();
         await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines, updated_at) VALUES (?, ?, ?, ?, now())
             ON CONFLICT (source) DO UPDATE SET inode = EXCLUDED.inode, position = EXCLUDED.position, lines = report_traffic_cursor.lines + EXCLUDED.lines, updated_at = now()`)
             .run(SOURCE, savedInode, position, lines.length);
+        signal.throwIfAborted();
         return { lines: lines.length, rows: rows.days.length };
     }
 
     async function runOnce() {
         if (!file) return { skipped: 'no_log' };
-        if (running) return { skipped: 'running' };
-        running = true;
-        try {
-            // Crawlers are looked up (reverse DNS) between the first read and the first write: after a gap that is many
-            // lookups, longer than the database lets a transaction ask nothing.
-            return await store.tx(() => incident.awake(collectOnce));
-        } catch (err) {
-            const msg = String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200);
-            log.warn('[OpenVibe.Report] traffic: the pass failed: ' + msg);
-            return { error: msg };
-        } finally { running = false; }
+        if (active) return { skipped: 'running' };
+        const controller = new AbortController();
+        const { signal } = controller;
+        const pass = { controller, promise: null };
+        active = pass;
+        const committedRecent = [];
+        pass.promise = (async () => {
+            try {
+                // Cancellation throws *inside* the transaction, and the keepalive
+                // finishes before the transaction is released. No writes can escape
+                // into a later retry after the pass is stopped.
+                const result = await store.tx(async () => {
+                    const out = await incident.awake(() => collectOnce(signal, committedRecent));
+                    signal.throwIfAborted();
+                    return out;
+                });
+                // The in-memory board describes committed traffic too.
+                if (recent) for (const row of committedRecent) { try { recent.add(row); } catch {} }
+                return result;
+            } catch (err) {
+                // The transaction did not commit; forget any capped keys it learned.
+                pagePaths.clear();
+                sourceNames.clear();
+                if (signal.aborted) return { skipped: 'stopped' };
+                const msg = String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200);
+                log.warn('[OpenVibe.Report] traffic: the pass failed: ' + msg);
+                return { error: msg };
+            }
+        })().finally(() => { if (active === pass) active = null; });
+        return pass.promise;
+    }
+
+    async function stop() {
+        const pass = active;
+        if (!pass) return;
+        pass.controller.abort(new Error('traffic pass stopped'));
+        await pass.promise; // rollback and keepalive teardown have completed
     }
 
     /** Daily counts older than `days` go (the totals by day are what the pages read). */
@@ -309,7 +382,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         return { pruned: r && r.changes != null ? r.changes : null };
     }
 
-    return { runOnce, prune, aggregate, writeRows };
+    return { runOnce, stop, prune, aggregate, writeRows };
 }
 
 module.exports = { createTrafficCollector, trafficEntry, wholeLines, statusBucket };
