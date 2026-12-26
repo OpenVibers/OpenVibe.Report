@@ -31,6 +31,7 @@ const viewsDocs = require('../views-docs');
 const trafficViews = require('../views/traffic');
 const traffic = require('../traffic/query');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
+const { hideSmallCounts } = require('../analytics/small-counts');
 const { isEveryoneEpisode } = require('../data/live');
 const { twinPath } = require('../agent-pages');
 const designViews = require('../views/design');
@@ -51,7 +52,8 @@ const COMPARE = 'https://openvibe.compare';
 
 /** The pages the agent layer twins: their data, then the view. Each returns { html } or null (nothing to show). */
 function createPublicPages({ config, sessionReports, network, live, bench, aiCatalogue = null, analytics = null, viewsData = null, store = null, now = () => Date.now() }) {
-    const numbers = (days) => (analytics ? analytics.stats(days) : network.stats(days));
+    // analytics.stats applies the small-count rule itself; only Network's bare answer needs it here.
+    const numbers = async (days) => (analytics ? analytics.stats(days) : hideSmallCounts(await network.stats(days)));
 
     async function home() {
         const [stats, rundown, topics] = await Promise.all([numbers(7), live.rundown(), live.topics()]);
@@ -144,7 +146,7 @@ function createPageRoutes(ctx) {
     const { live, bench, sessionReports, viewsData } = ctx;
     const r = express.Router();
     const publicPages = ctx.publicPages || createPublicPages(ctx);
-    const numbers = (days) => (ctx.analytics ? ctx.analytics.stats(days) : ctx.network.stats(days));
+    const numbers = async (days) => (ctx.analytics ? ctx.analytics.stats(days) : hideSmallCounts(await ctx.network.stats(days)));
     const datasetFor = async (req) => {
         const days = normaliseDays(req.query.days);
         const stats = await numbers(days);
@@ -378,12 +380,16 @@ function createPageRoutes(ctx) {
         const audience = await sharing.audienceOf(rep);
         const isOwner = Boolean(viewer && viewer.subject.id === rep.owner);
         const members = isOwner ? await sharing.memberSubjects(rep.id) : [];
+        // Its dated revisions (plan 106), for whoever may open it: what changed, never the old text. A read that failed
+        // is null, which the page says, so a report that was updated never passes for one that never was.
+        const revisions = typeof sessionReports.revisions === 'function' ? await sessionReports.revisions(rep.id).catch(() => null) : [];
         // Only a signed-out visitor's copy of a public report may be stored by a shared cache. A signed-in reader's
         // page carries their own parts — above all the owner's, which names the Share sheet's kind and id and the
         // people the report is shared with — and Cloudflare on our zones does not honour Vary or Authorization, so a
         // public header there could hand the owner's page to the next visitor. Signed in is always private, no-store.
-        const cacheControl = audience === 'public' && !viewer ? CACHE : 'private, no-store';
-        const html = views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members });
+        // A page that says its updates could not be read is never stored, so the notice goes once the read works.
+        const cacheControl = audience === 'public' && !viewer && revisions !== null ? CACHE : 'private, no-store';
+        const html = views.sessionReport({ report: rep, signedIn: Boolean(viewer), isOwner, audience, members, revisions });
         // The owner opened it (here, or through the Dock's link): its one unread mark clears, once the page is
         // rendered and only for a real view. A HEAD or a browser's prefetch/prerender shows nothing, so it leaves the
         // mark for the visit that does. A failure never costs the page.
@@ -670,7 +676,14 @@ function createPageRoutes(ctx) {
         // Their own reports, each with the audience it has now, and the default for the next one.
         const withAudience = reports ? await Promise.all(reports.map(async (r) => ({ ...r, audience: await sharing.audienceOf(r) }))) : null;
         const defaultAudience = subject && sessionReports ? (await sessionReports.defaultAudience(subject)) || 'private' : 'private';
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, chartNow: chartNow() }), 200, 'private, no-store');
+        // The refresh switch (plan 106) shows only with REPORT_SESSION_REVISIONS on; null keeps it off the page. A read
+        // that failed is 'unknown': the page says so and offers both choices instead of showing Off.
+        let refresh = null;
+        if (subject && sessionReports && ctx.config.sessionRevisions) {
+            const on = await sessionReports.refreshOnSource(subject);
+            refresh = on == null ? 'unknown' : on;
+        }
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, refresh, chartNow: chartNow() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {

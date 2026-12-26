@@ -4,14 +4,16 @@
  * Plan 109: a deleted creator's per-channel day counts (report_metric_days, scope 'channel', stored under the
  * username of the time) go with the account, through the same erase the account-events consumer runs. Every day only
  * the creator streamed on goes, whoever holds the name now; a day another person also streamed on under the name
- * stays. A stream that ends after the deletion adds nothing back, and deletions the previous release applied are
- * backfilled by migration 0025, which leaves the tombstone to eraseEarlier so that pass still erases the rest.
+ * stays. A stream that ends after the deletion adds nothing back (main's fence), and deletions the previous release
+ * applied are backfilled by migration 0027, after 0026 erased their streams; it leaves the tombstone to eraseEarlier so
+ * that pass still erases the rest.
  *   node test/channel-days-erase.test.js
  */
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { ids } = require('openvibe-contracts');
+const { createTestDb } = require('openvibe-sdk/testing');
 const { testDb } = require('./helpers/db');
 const { createStore } = require('../server/db');
 const { recordEvent } = require('../server/analytics/ingest');
@@ -150,61 +152,97 @@ function ended(streamId, channel, subject, startedAt, { eventId, messages = 10 }
             assert.strictEqual((await recordEvent(store, ended(15, 'eve', E, '2026-11-14T10:00:00.000Z'))).outcome, 'stream:recorded', 'no tombstone either');
         });
 
-        const sql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '0025_channel_days_erased.sql'), 'utf8');
-        const X = ids.newId('user');
-        const Y = ids.newId('user');
-        await check('a deletion the previous release applied is backfilled once by migration 0025', async () => {
+        await check("a stream whose row an anonymous correction left with no creator is still A's: its day goes (main #502's creatorStreamIds)", async () => {
+            const F = ids.newId('user');
+            await recordEvent(store, ended(50, 'anon_fix', F, '2026-11-15T10:00:00.000Z'));
+            // Live left channel.subject out of the corrected copy: the row now names no creator, only the first copy names F.
+            await recordEvent(store, ended(50, 'anon_fix', null, '2026-11-15T10:00:00.000Z', { eventId: 'evt_CHDAYS_ANONFIX' }));
+            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id = 50 AND creator_subject IS NULL'), 1);
+            const c = await data.erase([F]);
+            assert.deepStrictEqual(await rows('anon_fix'), [], 'the unnamed row is not "someone else\'s" stream');
+            assert.strictEqual(c.erased.channel_days, 7, JSON.stringify(c));
+            assert.strictEqual(c.retained.channel_days_shared || 0, 0, JSON.stringify(c));
+        });
+    } finally {
+        await testdatabase.close?.();
+    }
+
+    // Deletions applied before this release, in the order a deploy runs: the rows are there, migration 0026 (main #502)
+    // erases the streams and raw copies of every earlier deletion, then 0027 erases the day counts they left. The
+    // database is built from the migrations numbered below 0027 only, so a later migration changes nothing here.
+    const MIGRATIONS = path.join(__dirname, '..', 'migrations');
+    const MINE = '0027_channel_days_erased.sql';
+    const below = fs.mkdtempSync(path.join(require('os').tmpdir(), 'report-0027-'));
+    for (const f of fs.readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n < MINE)) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(below, f));
+    const old = await createTestDb({ migrations: below, store: process.env.REPORT_TEST_STORE || 'pglite', service: 'report', max: 4 });
+    const ostore = createStore(old.db);
+    const odb = ostore.db;
+    const orows = (name) => odb.many(`SELECT day::text AS day, COUNT(*)::int AS n FROM report_metric_days WHERE scope = 'channel' AND lower(scope_id) = $1 GROUP BY day ORDER BY day`, [name])
+        .then((r) => r.map((x) => `${x.day}:${x.n}`));
+    const sql0026 = fs.readFileSync(path.join(MIGRATIONS, '0026_erased_creators.sql'), 'utf8');
+    const sql = fs.readFileSync(path.join(MIGRATIONS, MINE), 'utf8');
+    const X = ids.newId('user');
+    const Y = ids.newId('user');
+    const Z = ids.newId('user');
+    try {
+        await check('a deletion the previous release applied is backfilled once by migration 0027, after 0026 erased its streams', async () => {
             // X deleted under a release before the erasure fences: the SDK erased its table map and recorded the
             // deletion, the channel day counts and X's stats snapshot stayed and no tombstone was written. B also
             // streamed under X's name on one of X's days, and Y never was deleted.
-            await recordEvent(store, ended(30, 'Old_X', X, '2026-10-01T10:00:00.000Z'));
-            await recordEvent(store, ended(31, 'old_x', X, '2026-10-02T23:30:00.000Z'));
-            await recordEvent(store, ended(32, 'old_x', B, '2026-10-02T08:00:00.000Z'));
-            await recordEvent(store, ended(33, 'x_first', X, '2026-10-03T10:00:00.000Z'));
-            await recordEvent(store, ended(33, 'old_x', X, '2026-10-03T10:00:00.000Z', { eventId: 'evt_CHDAYS_OLD_CORRECTED' }));
-            await recordEvent(store, ended(34, 'old_x', Y, '2026-10-04T10:00:00.000Z'));
+            await recordEvent(ostore, ended(30, 'Old_X', X, '2026-10-01T10:00:00.000Z'));
+            await recordEvent(ostore, ended(31, 'old_x', X, '2026-10-02T23:30:00.000Z'));
+            await recordEvent(ostore, ended(32, 'old_x', B, '2026-10-02T08:00:00.000Z'));
+            await recordEvent(ostore, ended(33, 'x_first', X, '2026-10-03T10:00:00.000Z'));
+            await recordEvent(ostore, ended(33, 'old_x', X, '2026-10-03T10:00:00.000Z', { eventId: 'evt_CHDAYS_OLD_CORRECTED' }));
+            await recordEvent(ostore, ended(34, 'old_x', Y, '2026-10-04T10:00:00.000Z'));
+            // B's own stream, corrected to another name: its count stays under the first name, which its first copy keeps.
+            await recordEvent(ostore, ended(37, 'b_first', B, '2026-10-05T10:00:00.000Z'));
+            await recordEvent(ostore, ended(37, 'bob', B, '2026-10-05T10:00:00.000Z', { eventId: 'evt_CHDAYS_B_CORRECTED' }));
             // A raw copy whose start time does not read as a time falls back to its event time and stops nothing.
-            await db.exec(`INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ('evt_CHDAYS_BADTIME', 'live', 'live.stream.ended', '2026-10-05T10:00:00Z',
+            await odb.exec(`INSERT INTO report_events (event_id, source, topic, occurred_at, payload) VALUES ('evt_CHDAYS_BADTIME', 'live', 'live.stream.ended', '2026-10-05T10:00:00Z',
                 jsonb_build_object('stream_id', 35, 'started_at', 'not a time', 'channel', jsonb_build_object('username', 'yy', 'subject', jsonb_build_object('type', 'user', 'id', '${Y}'))))`);
-            await db.prepare(`INSERT INTO report_me_stats (subject, username, display_name) VALUES (?, 'old_x', 'X')`).run(X);
-            await db.exec(`INSERT INTO account_data_events (id, kind, subject, outcome) VALUES ('del_${X.slice(4)}', 'deletion', '${X}', '{}'::jsonb)`);
-            await db.exec(sql);
-            assert.deepStrictEqual(await rows('old_x'), ['2026-10-02:7', '2026-10-04:7'], "X's own days go; B's mixed day and Y's day stay");
-            assert.deepStrictEqual(await rows('x_first'), [], 'the name of the first copy goes too');
-            // A still erased, B, C and D untouched by the backfill.
-            assert.deepStrictEqual(await rows('bob'), before.bob);
-            assert.deepStrictEqual(await rows('shared_day'), ['2026-11-05:7']);
-            // Run again: nothing more goes.
-            await db.exec(sql);
-            assert.deepStrictEqual(await rows('old_x'), ['2026-10-02:7', '2026-10-04:7']);
-        });
-
-        await check("the backfill writes no tombstone, so eraseEarlier still erases the rest of that deletion and fences it", async () => {
-            const tombstones = await db.value('SELECT COUNT(*)::int AS n FROM report_erased_subjects');
-            assert.strictEqual(await accountData.eraseEarlier(db), 1, 'X is still to be erased in full');
-            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_me_stats WHERE subject = $1', [X]), 0, "X's stats snapshot goes");
-            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_streams WHERE creator_subject = $1', [X]), 0, "X's stream rows go");
-            assert.strictEqual(await db.value('SELECT COUNT(*)::int AS n FROM report_erased_subjects'), tombstones + 1);
-            assert.strictEqual((await recordEvent(store, ended(36, 'old_x', X, '2026-10-06T10:00:00.000Z'))).outcome, 'ignored:erased', 'and X is fenced from now on');
-            assert.deepStrictEqual(await rows('old_x'), ['2026-10-02:7', '2026-10-04:7']);
-            assert.strictEqual(await accountData.eraseEarlier(db), 0, 'once');
-        });
-
-        await check("a deletion applied with the fences but without this erase (tombstone written, stream rows gone) is backfilled through the raw copies", async () => {
-            const Z = ids.newId('user');
-            await recordEvent(store, ended(40, 'zed', Z, '2026-10-07T10:00:00.000Z'));
-            await recordEvent(store, ended(41, 'zed', B, '2026-10-08T10:00:00.000Z'));
-            await db.tx(async (t) => {
+            await odb.exec(`INSERT INTO report_metric_days (metric, scope, scope_id, day, value, unit, source) VALUES ('streams', 'channel', 'yy', '2026-10-05', 1, 'count', 'live')`);
+            await odb.prepare(`INSERT INTO report_me_stats (subject, username, display_name) VALUES (?, 'old_x', 'X')`).run(X);
+            await odb.exec(`INSERT INTO account_data_events (id, kind, subject, outcome) VALUES ('del_${X.slice(4)}', 'deletion', '${X}', '{}'::jsonb)`);
+            // Z deleted under the release with tombstones but without the stream erasure: its stream rows went, its raw copies stayed.
+            await recordEvent(ostore, ended(40, 'zed', Z, '2026-10-07T10:00:00.000Z'));
+            await recordEvent(ostore, ended(41, 'zed', B, '2026-10-08T10:00:00.000Z'));
+            await odb.tx(async (t) => {
                 await markErased(t, [Z]);
                 await t.exec('DELETE FROM report_streams WHERE creator_subject = $1', [Z]);
                 await t.exec(`INSERT INTO account_data_events (id, kind, subject, outcome) VALUES ('del_${Z.slice(4)}', 'deletion', '${Z}', '{}'::jsonb)`);
             });
-            assert.deepStrictEqual(await rows('zed'), ['2026-10-07:7', '2026-10-08:7']);
-            await db.exec(sql);
-            assert.deepStrictEqual(await rows('zed'), ['2026-10-08:7'], "Z's day goes, B's stays");
+            const bob = await orows('bob');
+
+            await odb.exec(sql0026);
+            assert.strictEqual(await odb.value('SELECT COUNT(*)::int AS n FROM report_streams WHERE stream_id IN (30, 31, 33, 40)'), 0, "0026 erased X's and Z's streams");
+            assert.strictEqual(await odb.value(`SELECT COUNT(*)::int AS n FROM report_events WHERE payload->>'stream_id' IN ('30', '31', '33', '40')`), 0, 'and their raw copies');
+            assert.deepStrictEqual(await orows('old_x'), ['2026-10-01:7', '2026-10-02:7', '2026-10-04:7'], 'the day counts were still there');
+
+            await odb.exec(sql);
+            assert.deepStrictEqual(await orows('old_x'), ['2026-10-02:7', '2026-10-04:7'], "X's own days go; B's mixed day and Y's day stay");
+            assert.deepStrictEqual(await orows('x_first'), [], 'the name of the first copy goes too');
+            assert.deepStrictEqual(await orows('zed'), ['2026-10-08:7'], "Z's day goes, B's stays");
+            assert.deepStrictEqual(await orows('b_first'), ['2026-10-05:7'], "a living person's corrected stream keeps its first count");
+            assert.deepStrictEqual(await orows('bob'), bob, "B's own channel");
+            assert.deepStrictEqual(await orows('yy'), ['2026-10-05:1'], 'a copy with an unreadable start time still accounts for its event day');
+            // Run again: nothing more goes.
+            await odb.exec(sql);
+            assert.deepStrictEqual(await orows('old_x'), ['2026-10-02:7', '2026-10-04:7']);
+        });
+
+        await check('the backfill writes no tombstone, so eraseEarlier still erases the rest of that deletion and fences it', async () => {
+            const tombstones = await odb.value('SELECT COUNT(*)::int AS n FROM report_erased_subjects');
+            assert.strictEqual(await accountData.eraseEarlier(odb), 1, 'X is still to be erased in full');
+            assert.strictEqual(await odb.value('SELECT COUNT(*)::int AS n FROM report_me_stats WHERE subject = $1', [X]), 0, "X's stats snapshot goes");
+            assert.strictEqual(await odb.value('SELECT COUNT(*)::int AS n FROM report_erased_subjects'), tombstones + 1);
+            assert.strictEqual((await recordEvent(ostore, ended(36, 'old_x', X, '2026-10-06T10:00:00.000Z'))).outcome, 'ignored:erased', 'and X is fenced from now on');
+            assert.deepStrictEqual(await orows('old_x'), ['2026-10-02:7', '2026-10-04:7']);
+            assert.strictEqual(await accountData.eraseEarlier(odb), 0, 'once');
         });
     } finally {
-        await testdatabase.close?.();
+        await old.close?.();
+        fs.rmSync(below, { recursive: true, force: true });
     }
     done();
 })().catch((err) => { console.error(err); process.exit(1); });
