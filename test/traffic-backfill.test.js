@@ -240,6 +240,20 @@ const line = (time, url = '/') => JSON.stringify({
             assert.equal(asked, after, 'nothing is asked once the work is over');
         });
 
+        await check('a pass whose crawler lookups take long keeps its connection in use, and counts', async () => {
+            await prep(`TRUNCATE report_traffic_cursor, report_traffic_days, report_traffic_hours,
+                report_traffic_sources, report_traffic_countries, report_traffic_clients, report_traffic_ai_days`).run();
+            const log = path.join(dir, 'slow-lookup.log');
+            fs.writeFileSync(log, line('2026-12-26T08:00:00Z').replace(/"ua":"[^"]*"/, '"ua":"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"'));
+            let asked = 0;
+            const watched = { ...store, tx: store.tx, db: { ...store.db, prepare: (sql) => { if (/AS awake/.test(sql)) asked += 1; return store.db.prepare(sql); } } };
+            const slow = createTrafficCollector({ store: watched, file: log, recent: null, keepAliveMs: 5,
+                verify: async () => { while (asked < 3) await new Promise((r) => setTimeout(r, 2)); return 'yes'; } });
+            assert.deepEqual(await slow.runOnce(), { lines: 1, rows: 1 });
+            assert.ok(asked >= 3, 'the database was asked during the lookup');
+            assert.equal(await rows('report_traffic_days'), 1);
+        });
+
         await check('seeding the legacy receipts refuses logs that rotate while it reads them', async () => {
             await prep(`TRUNCATE report_traffic_cursor, report_traffic_days, report_traffic_hours,
                 report_traffic_sources, report_traffic_countries, report_traffic_clients, report_traffic_ai_days`).run();

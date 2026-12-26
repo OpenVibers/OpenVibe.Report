@@ -69,7 +69,7 @@ function trafficEntry(line) {
     return { d, t, host };
 }
 
-function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared, landings = false } = {}) {
+function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared, landings = false, keepAliveMs } = {}) {
     let running = false;
     const pagePaths = new Map();   // `${day}|${host}` → Set of page paths already kept
     const sourceNames = new Map(); // `${day}|${host}` → Set of sources already kept
@@ -229,7 +229,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         }
     }
 
-    const incident = createIncidentLedger(store, trafficEntry);
+    const incident = createIncidentLedger(store, trafficEntry, { keepAliveMs });
     async function collectOnce() {
         if (!fs.existsSync(file)) return { skipped: 'no_log' };
         let st;
@@ -286,7 +286,9 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         if (running) return { skipped: 'running' };
         running = true;
         try {
-            return await store.tx(collectOnce);
+            // Crawlers are looked up (reverse DNS) between the first read and the first write: after a gap that is many
+            // lookups, longer than the database lets a transaction ask nothing.
+            return await store.tx(() => incident.awake(collectOnce));
         } catch (err) {
             const msg = String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200);
             log.warn('[OpenVibe.Report] traffic: the pass failed: ' + msg);
