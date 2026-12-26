@@ -9,8 +9,9 @@
  * A total is always published, and it leaves out what is withheld: a site with `daily: [3, 40]` shows `[null, 40]` and
  * the total 40, never 43, so no difference of the numbers gives the 3 back. That is how OpenVibe.Network adds its own
  * answer up (server/stats/open.js: "the total is the sum of the rows the page shows"), for this window and for the
- * windows before it, so an answer that comes from there keeps every total it has; a source that still holds a small day
- * loses it here from every sum it is part of:
+ * windows before it, and so does Report's own answer (query.js reportStats). An answer from either keeps every total it
+ * has. The window before is not in an answer's days, so only its source can leave a small day out of it. A small day that
+ * is in the answer leaves every sum it is part of here:
  *
  *   site/tool  pageviews      every day of its `daily` (the window)
  *              opens_24h      today's day (UTC, from generated_at)
