@@ -558,12 +558,20 @@ function viewTable(title, rows, kind) {
 function viewsSection(v) {
     if (!v) return '';
     const items = v.items && v.items.rows || [];
-    const creators = v.creators && v.creators.rows || [];
     const sites = v.sites && v.sites.rows || [];
-    if (!items.length && !creators.length && !sites.length) return '';
+    if (!items.length && !sites.length) return '';
+    return viewSectionMarkup(viewTable('Top items', items, 'item') + viewTable('By site', sites, 'site'));
+}
+
+function creatorViewsSection(v) {
+    const rows = v && v.rows || [];
+    return rows.length ? viewSectionMarkup(viewTable('Creator views', rows, 'creator')) : '';
+}
+
+function viewSectionMarkup(tables) {
     return `<section aria-labelledby="rp-views-h"><h2 id="rp-views-h">Views and engaged viewers</h2>
 <p class="rp-fine">Counted by OpenVibe.Media for every kind: a Feed preview counts from one second, once per person per item per 30 minutes, and a viewer is engaged after 30 seconds or a third of the video (60 seconds live). The peak is the most people watching a live stream at once. A preview is the share of views that started in the Feed.</p>
-${viewTable('Top items', items, 'item')}${viewTable('Top creators', creators, 'creator')}${viewTable('By site', sites, 'site')}</section>`;
+${tables}</section>`;
 }
 
 /**
@@ -1012,7 +1020,7 @@ function channel({ username, recaps, views: v = null } = {}) {
     const list = (recaps && recaps.recaps) || [];
     const cards = list.slice(0, 30).map((x) => imgFallback.card({ href: `/after-show/${x.stream_id}`, title: x.headline || x.title || 'Stream', peek: x.headline && x.title ? x.title : '', type: 'stream', image: x.thumbnail_url, badge: x.grade ? `Grade ${x.grade}` : '', corner: n(x.duration_seconds) ? mins(x.duration_seconds) : '', count: n(x.peak_viewers) ? [x.peak_viewers, 'peak'] : null, when: x.ended_at ? ts(x.ended_at) : null }));
     const body = `<header class="rp-page-h"><p class="rp-kicker">After-show reports</p><h1${nameAttr({ username })}>${esc(username)}</h1><p class="rp-meta"><a href="https://openvibe.live/@${encodeURIComponent(username)}">Channel on OpenVibe.Live</a> · <a href="/rundown/s/${encodeURIComponent(username)}">In The Rundown</a></p></header>
-${viewsSection(v && v.rows ? { creators: v } : null)}
+${creatorViewsSection(v)}
 ${cards.length ? `<ul class="rp-grid">${cards.map((c) => `<li>${c}</li>`).join('')}</ul>` : kit.empty({ title: 'No reports yet', text: 'A report is written a few minutes after each stream ends.' })}`;
     return layout({ title: `${username}: after-show reports`, description: `How each of ${username}'s streams went.`, body, active: '/rundown', path: `/c/${encodeURIComponent(username)}` });
 }

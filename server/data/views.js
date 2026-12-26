@@ -53,6 +53,7 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         const timer = setTimeout(() => ctrl.abort(), budgetMs);
         try {
             const token = real ? await serviceToken() : null;
+            if (real && !token) return null;
             // The pinned SDK (0.216.0) does not forward by_hour/people/by_kind yet; pass those Media filters through `extra`
             // by appending them to the aggregate URL the SDK requests, until the pin reaches the release that does.
             const extras = new URLSearchParams();
@@ -175,15 +176,14 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
             if (!/^[a-z][a-z0-9-]{1,39}$/.test(String(service || '')) || !/^[a-z][a-z0-9_]{1,39}$/.test(String(kind || '')) || id == null || String(id).length > 200) return null;
             return fetchRetention({ service, kind, id });
         },
-        /** The three dimensions at once: items, creators and sites for the room's tables. */
+        /** The public dimensions: items and sites. A creator list requires a service or admin read. */
         async top(days = 30) {
-            const [items, creators, sites] = await Promise.all([
+            const [items, sites] = await Promise.all([
                 load({ scope: 'item', days, limit: 12 }),
-                load({ scope: 'creator', days, limit: 12 }),
                 load({ scope: 'site', days, limit: 24 }),
             ]);
-            if (!items && !creators && !sites) return null;
-            return { days, items, creators, sites };
+            if (!items && !sites) return null;
+            return { days, items, sites };
         },
     };
 }
