@@ -292,7 +292,7 @@ project, money) is never stored. `/internal/` is loopback-only, and `POST /inter
 HMAC. See [SECURITY.md](SECURITY.md).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.507.0
+- openvibe-contracts: v0.510.0
 - openvibe-sdk: v0.254.0
 - openvibe-shared: v4.532.0
 - openvibe-publishing: v1.18.0
