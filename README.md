@@ -175,7 +175,7 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
 
 ## Ingest and idempotency
 
-- `live.stream.ended` → one `report_streams` row (same fields as Network's `creator_streams`) and the channel/day
+- `live.stream.ended` (Report subscribes to it at boot, `subscriptionsOf` in [server/index.js](server/index.js)) → one `report_streams` row (same fields as Network's `creator_streams`) and the channel/day
   counts. A redelivered event id is a no-op; a corrected copy with a new event id replaces the stream and does not
   count it twice.
 - An account deletion erases the creator's `report_streams` rows, the raw `live.stream.*` copies in `report_events`
