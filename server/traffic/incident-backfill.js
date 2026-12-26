@@ -88,7 +88,7 @@ function createIncidentLedger(store, trafficEntry, { afterRead, keepAliveMs = 50
     async function awake(work) {
         let asking = null;
         const timer = setInterval(() => {
-            asking ||= Promise.resolve(store.db.prepare('SELECT 1 AS awake').get()).catch(() => {}).finally(() => { asking = null; });
+            asking ||= Promise.resolve().then(() => store.db.prepare('SELECT 1 AS awake').get()).catch(() => {}).finally(() => { asking = null; });
         }, keepAliveMs);
         try { return await work(); } finally { clearInterval(timer); await asking; }
     }
