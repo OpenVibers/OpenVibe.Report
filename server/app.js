@@ -383,6 +383,12 @@ async function createApp(opts = {}) {
         }));
     }
 
+    // ── Report views (/reports, REPORT_REPORT_VIEWS=1, off by default): saved, named views of the site stats ──
+    if (config.reportViews && store) {
+        const reportViews = require('./report-views').createReportViews({ store, config, log, numbers: (days) => (analytics ? analytics.stats(days) : network.stats(days)) });
+        app.use(require('./http/report-views').createReportViewRoutes({ config, reportViews, log }));
+    }
+
     // ── The door for the first-party services that ran an agent session (Codes, Actor, Live) ──
     if (sessionReports) app.use('/internal', createSessionReportRoutes({ config, sessionReports, log, verify: opts.verifyServiceToken }));
 

@@ -4,9 +4,10 @@
  * Account export and deletion → Report (ADR-033; openvibe-sdk/account-data; plan 7.10, 12-09). The rows a person owns
  * here are their agent session reports (report_sessions.owner), their default audience for them
  * (report_session_defaults) and the share rows of their reports, their own AI meter records and day roll-ups
- * (report_ai_usage[_days]), their private stats snapshot with its publish switches (report_me_stats) and, for a
- * creator, their ended streams (report_streams, read and erased by ./creator-streams). The network's metrics and the
- * Rundown pages are not a person's rows. The database stores bare usr_ ids.
+ * (report_ai_usage[_days]), their private stats snapshot with its publish switches (report_me_stats), their saved
+ * Report views (report_views, their share rows erased with the rest) and, for a creator, their ended streams
+ * (report_streams, read and erased by ./creator-streams). The network's metrics and the Rundown pages are not a
+ * person's rows. The database stores bare usr_ ids.
  *
  * The AI meter's raw copies: before 12-22 every ai.call.recorded payload was also kept in report_events, which names
  * the person. A deletion removes those copies too, so the export, the 90-day expiry and the erase all answer for the
@@ -51,6 +52,7 @@ const TABLES = [
     { table: 'report_ai_usage', subject: 'subject', value: subjectForms, file: null, erase: 'delete', says: 'your AI usage records' },
     { table: 'report_ai_usage_days', subject: 'subject', value: subjectForms, file: 'ai_usage_days.json', order: 'day', erase: 'delete', says: 'your AI usage day totals' },
     { table: 'report_me_stats', subject: 'subject', value: subjectForms, file: 'my_stats.json', order: 'updated_at', erase: 'delete', says: 'your own stats with what you chose to publish' },
+    { table: 'report_views', subject: 'owner', value: subjectForms, file: 'report_views.json', erase: 'delete', says: 'your saved Report views' },
 ];
 // Files the table map cannot read, in the order they follow TABLES in the copy and in the sentence that names them.
 const EXTRA = [

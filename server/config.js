@@ -87,6 +87,9 @@ function load(env = process.env) {
         // A share card on /views and on one item's /views/i (plan card 56): the creator's own totals rounded down, no
         // viewer names. Off until an operator sets REPORT_VIEWS_SHARE_CARD=1.
         viewsShareCard: env.REPORT_VIEWS_SHARE_CARD === '1',
+        // Report views (/reports, plan card 106): a signed-in person's saved, named views of the site stats, shared
+        // through openvibe-sdk/share and starting as Only me. Off until an operator sets REPORT_REPORT_VIEWS=1.
+        reportViews: env.REPORT_REPORT_VIEWS === '1',
 
         // The monthly transparency report's inputs, checked for staff (/staff/transparency, plan new 112): off until
         // an operator sets REPORT_TRANSPARENCY_INPUTS=1. Private and never cached; it publishes nothing.
