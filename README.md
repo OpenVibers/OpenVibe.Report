@@ -58,9 +58,12 @@ never invents a zero and never throws a source error at the reader.
   transaction. On upgrade, the old roll-up is the confirmed baseline: a receipt timestamp alone does not
   show what it read. Even an exact match across all saved measures does not identify the original calls. Calls
   proven outside the snapshot are added once; uncertain receipts are never added, and the original aggregate is kept
-  unchanged when they age out with the rest.
+  unchanged when they age out with the rest. Their raw records still go at the cutoff, but first their count, list
+  cost, charge and fee go into the `unresolved_*` columns of the saved bucket they may belong to (never into its
+  calls or money). The person's own reads then say the totals may be short by up to that many calls. The prune
+  deletes only accounted records, so a call written for an expired day during the prune waits for the next pass.
   The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
-  before migration 0026 and restart those jobs only on the new version; the old jobs do not know this accounting state.
+  before migration 0030 and restart those jobs only on the new version; the old jobs do not know this accounting state.
 - **The AI Exchange aggregates** in `migrations/0005_ai_exchange.sql`: `report_ai_exchange_days` (day, model,
   provider access, requests, sandbox requests, the four token counts, exact nano-USD retail/shortfall/supply/margin),
   `report_ai_exchange_seen` (settlement ids already counted) and `report_ai_exchange_rejected` (invalid payloads).

@@ -241,13 +241,51 @@ async function rollup(store, { days = 14 } = {}) {
     return { days: due.length, rows: n, backfilled_days: due.filter((r) => !recent.has(r.day)).length };
 }
 
+// An unresolved legacy receipt (state 3) leaves at the cutoff like any record, but what it says stays on the saved
+// bucket it may be part of: the legacy baseline (empty effort) first, else the bucket of its own rung. It is never
+// added to calls or money, so the confirmed total stays the baseline and the reads can say what it may leave out.
+const UNRESOLVED_FIELDS = ['unresolved_calls', 'unresolved_unpriced_calls', 'unresolved_list_cost_usd', 'unresolved_charged_usd', 'unresolved_fee_usd'];
+const FOLD_UNRESOLVED = `WITH gone AS (
+    DELETE FROM report_ai_usage WHERE day < ?::date AND rollup_state = 3 RETURNING *
+) SELECT day::text AS day, coalesce(subject, '') AS subject, attribution, system, surface,
+    coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
+    COUNT(*)::bigint AS calls, SUM(CASE WHEN ${UNPRICED_SQL} THEN 1 ELSE 0 END)::bigint AS unpriced,
+    SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd
+  FROM gone GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9 ORDER BY 1, 2, 3, 4, 5, 6, 7, 8, 9`;
+const ADD_UNRESOLVED = `UPDATE report_ai_usage_days SET
+    ${UNRESOLVED_FIELDS.map((f) => `${f} = ${f} + ?`).join(', ')}
+    WHERE ${DAY_KEY.map((k) => k === 'day' ? 'day = ?::date' : `${k} = ?`).join(' AND ')}`;
+// Without any saved bucket left for its key, the evidence gets a row of its own with no confirmed call in it.
+const NEW_UNRESOLVED = `INSERT INTO report_ai_usage_days (${DAY_KEY.concat(UNRESOLVED_FIELDS).join(', ')})
+    VALUES (?::date, ${DAY_KEY.concat(UNRESOLVED_FIELDS).slice(1).map(() => '?').join(', ')})
+    ON CONFLICT (${DAY_KEY.join(', ')}) DO UPDATE SET
+    ${UNRESOLVED_FIELDS.map((f) => `${f} = ${OLD}${f} + excluded.${f}`).join(', ')}`;
+
+async function foldUnresolved(t, floor) {
+    let n = 0;
+    for (const g of await t.prepare(FOLD_UNRESOLVED).all(floor)) {
+        const values = [int(g.calls), int(g.unpriced), money(g.list_cost_usd), money(g.charged_usd), money(g.fee_usd)];
+        const saved = await t.prepare(`SELECT effort FROM report_ai_usage_days WHERE ${LEGACY_WHERE} AND effort IN (?, ?)
+            ORDER BY effort <> ?, effort LIMIT 1 FOR UPDATE`).all(...LEGACY_KEY.map((k) => g[k]), EMPTY, g.effort, EMPTY);
+        if (saved.length) {
+            const target = { ...g, effort: saved[0].effort };
+            await t.prepare(ADD_UNRESOLVED).run(...values, ...DAY_KEY.map((k) => target[k]));
+        } else {
+            await t.prepare(NEW_UNRESOLVED).run(...DAY_KEY.map((k) => g[k]), ...values);
+        }
+        n += int(g.calls);
+    }
+    return n;
+}
+
 /**
  * The raw records go after 90 days (rawFloor); the roll-ups stay. The raw event copies kept in report_events before
  * 12-22 (the same calls, naming the person) go with their records in the same transaction: a copy is matched to its
  * record by the record key, never by a date of its own, so a call and its copy can never expire on different days.
  * One cutoff, and no call leaves uncounted: in the same transaction every expiring day that still has a pending call
  * or a legacy candidate is rolled up first (rollupDayIn), then every record before the floor goes, an unresolved
- * legacy receipt (state 3) included: its saved bucket stays the baseline, never guessed at. If that roll-up fails,
+ * legacy receipt (state 3) included: its saved bucket stays the baseline, never guessed at, and keeps what the receipt
+ * said in its unresolved_* columns (foldUnresolved), so a read can say the total may be short. If that roll-up fails,
  * nothing is deleted and the next pass retries.
  */
 async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}) {
@@ -258,10 +296,12 @@ async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}
             'SELECT DISTINCT day::text AS day FROM report_ai_usage WHERE day < ?::date AND rollup_state < 2 ORDER BY day').all(floor);
         let rolled = 0;
         for (const { day } of due) rolled += await rollupDayIn(t, day);
-        const r = await t.prepare('DELETE FROM report_ai_usage WHERE day < ?::date').run(floor);
+        const unresolved = await foldUnresolved(t, floor);
+        // Only accounted records go here: one written after this pass claimed its day waits for the next pass.
+        const r = await t.prepare('DELETE FROM report_ai_usage WHERE day < ?::date AND rollup_state = 2').run(floor);
         const e = await t.prepare("DELETE FROM report_events e WHERE e.topic = 'ai.call.recorded'"
             + ' AND NOT EXISTS (SELECT 1 FROM report_ai_usage u WHERE u.record_key = ' + COPY_KEY_SQL + ')').run();
-        return { raw: Number(r && r.changes) || 0, events: Number(e && e.changes) || 0, floor, rolled };
+        return { raw: (Number(r && r.changes) || 0) + unresolved, events: Number(e && e.changes) || 0, floor, rolled, unresolved };
     });
 }
 
@@ -475,10 +515,13 @@ const PERSON_BUCKETS = {
 /** The same measures from the raw records (one row per call) and from the roll-ups (one row per day and group). */
 const PERSON_MEASURES_RAW = 'COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_RAW;
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_RAW
+    + ', 0 AS unresolved, 0 AS unresolved_unpriced, 0 AS unresolved_charged';
 const PERSON_MEASURES_DAYS = 'SUM(calls)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_DAYS;
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_DAYS
+    + ', SUM(unresolved_calls)::bigint AS unresolved, SUM(unresolved_unpriced_calls)::bigint AS unresolved_unpriced,'
+    + ' SUM(unresolved_charged_usd) AS unresolved_charged';
 
 /** One person's rows of one bucket from one table (the caller passes an internal table and measure). */
 async function personBuckets(store, { table, measure, bucket, subject, from, to }) {
@@ -536,6 +579,18 @@ function addEvidence(total, r) {
     return total;
 }
 
+/**
+ * The calls the meter could not match to a saved day total before their raw records expired (foldUnresolved): they
+ * may be missing from the calls and the money. charged_usd is what the priced ones among them were charged.
+ */
+const emptyUnresolved = () => ({ calls: 0, unpriced_calls: 0, charged_usd: 0 });
+function addUnresolved(total, r) {
+    total.calls += int(r.unresolved);
+    total.unpriced_calls += int(r.unresolved_unpriced);
+    total.charged_usd = money(total.charged_usd + num(r.unresolved_charged));
+    return total;
+}
+
 /** The key of a bucket: the Monday for a week, the month for a month, 'unknown' for an empty provider or surface. */
 function personKey(group, bucket) {
     const value = bucket == null ? EMPTY : String(bucket);
@@ -589,7 +644,15 @@ const callsText = (n) => `${n} ${n === 1 ? 'call' : 'calls'}`;
  * over unpriced calls is 'at least' or 'not known', and calls without any count get a line of their own.
  */
 function personInsights({ totals, by_paid_by, days, evidence = null }) {
-    if (!totals.calls) return ['No AI calls in this window.'];
+    const unresolved = evidence && evidence.unresolved ? int(evidence.unresolved.calls) : 0;
+    // Calls from before the meter's upgrade it could not match to a saved day total: the totals may leave them out.
+    const unresolvedLine = () => {
+        const unpricedOnes = int(evidence.unresolved.unpriced_calls);
+        const worth = unpricedOnes >= unresolved ? 'with no price'
+            : `charged ${usdText(evidence.unresolved.charged_usd)}${unpricedOnes ? ` plus ${callsText(unpricedOnes)} with no price` : ''}`;
+        return `These totals may be short by up to ${callsText(unresolved)} (${worth}): the meter could not tell whether ${unresolved === 1 ? 'it was' : 'they were'} already in a day total saved before its upgrade.`;
+    };
+    if (!totals.calls) return unresolved ? ['No confirmed AI calls in this window.', unresolvedLine()] : ['No AI calls in this window.'];
     const own = by_paid_by.own_key || { calls: 0 };
     const share = Math.round((own.calls / totals.calls) * 100);
     const unpriced = evidence && evidence.totals ? int(evidence.totals.unpriced_calls) : 0;
@@ -610,6 +673,7 @@ function personInsights({ totals, by_paid_by, days, evidence = null }) {
     } else if (totals.fee_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, including ${usdText(totals.fee_usd)} in fees.`);
     else if (totals.charged_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, with no fee.`);
     else lines.push('OpenVibe charged you nothing for these calls.');
+    if (unresolved) lines.push(unresolvedLine());
     if (untokened) lines.push(`${callsText(untokened)} came without a token count; the tokens shown leave ${untokened === 1 ? 'it' : 'them'} out.`);
     return lines;
 }
@@ -635,8 +699,12 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
     const source = splits.length === 2 ? 'raw+rollups' : splits[0].kind;
     const map = new Map();
     const ev = new Map();
+    const unresolved = emptyUnresolved();
     for (const split of splits) {
         for (const r of await personBuckets(store, { ...split, bucket: PERSON_BUCKETS[group], subject })) {
+            addUnresolved(unresolved, r);
+            // A row holding only unresolved evidence has no confirmed call: it is not a bucket of its own.
+            if (!int(r.calls) && int(r.unresolved)) continue;
             const key = personKey(group, r.bucket);
             let m = map.get(key);
             if (!m) { m = emptyPersonMeasure(); map.set(key, m); ev.set(key, emptyEvidence()); }
@@ -657,6 +725,7 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
     // The evidence beside the measures (plan 107): which calls had no price or no count, per row, per payer and in all.
     const evidence = {
         totals: [...ev.values()].reduce((t, e) => ({ unpriced_calls: t.unpriced_calls + e.unpriced_calls, untokened_calls: t.untokened_calls + e.untokened_calls }), emptyEvidence()),
+        unresolved,
         rows: Object.fromEntries(ev),
         by_paid_by: paid.evidence,
     };

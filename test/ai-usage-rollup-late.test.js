@@ -42,7 +42,7 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
 (async () => {
     const existingMigrations = fs.mkdtempSync(path.join(os.tmpdir(), 'report-pre-reconcile-'));
     for (const file of fs.readdirSync(MIGRATIONS)) {
-        if (/^\d{4}_/.test(file) && file < '0026_') fs.copyFileSync(path.join(MIGRATIONS, file), path.join(existingMigrations, file));
+        if (/^\d{4}_/.test(file) && file < '0030_') fs.copyFileSync(path.join(MIGRATIONS, file), path.join(existingMigrations, file));
     }
     let t;
     let failed = 0;
@@ -313,6 +313,62 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.equal(Number(left.n), 0, 'no raw record before the cutoff, unresolved ones included');
             assert.equal((await ledger.prune(store, { now: NOW })).raw, 0);
             assert.deepEqual(await ledger.rollup(store, { days: 1 }), { days: 0, rows: 0, backfilled_days: 0 });
+        });
+
+        // The review's case: the saved bucket holds one pruned $0.016 call, a different surviving $0.016 call matches it on
+        // every measure and a fresh $0.008 call is added. The confirmed total is 2 calls / $0.024; the survivor's raw record
+        // still goes at the cutoff, but what it says stays on the bucket it may belong to, and the person is told.
+        await check('equal-metric-survivor-after-cutoff: the unresolved call is kept as evidence and disclosed, never lost or added', async () => {
+            const unresolvedOf = async (day) => (await db.prepare(`SELECT effort, unresolved_calls, unresolved_unpriced_calls,
+                    unresolved_list_cost_usd, unresolved_charged_usd, unresolved_fee_usd
+                 FROM report_ai_usage_days WHERE day = ?::date AND unresolved_calls > 0 ORDER BY subject, paid_by, effort`).all(day))
+                .map((r) => [r.effort, Number(r.unresolved_calls), Number(r.unresolved_unpriced_calls), ledger.money(r.unresolved_list_cost_usd),
+                    ledger.money(r.unresolved_charged_usd), ledger.money(r.unresolved_fee_usd)]);
+            assert.deepEqual(await read(EQUAL), [[A, 'own_key', '', 1, 0.016], [A, 'own_key', 'low', 1, 0.008]], 'the confirmed total is unchanged');
+            assert.deepEqual(await unresolvedOf(EQUAL), [['', 1, 0, 0.032, 0.016, 0.004]], 'the survivor is kept on its legacy baseline');
+            assert.deepEqual(await unresolvedOf(UNCERTAIN), [['', 2, 0, 0.064, 0.032, 0.008]]);
+            assert.deepEqual(await unresolvedOf(BOUNDED), [['high', 2, 0, 0.08, 0.04, 0.01]], 'a typed baseline keeps it on its own rung');
+            assert.deepEqual(await unresolvedOf(MIXED), [], 'an accounted call is never also unresolved');
+            const mine = await ledger.personUsage(store, { subject: A, group: 'effort', from: EQUAL, to: EQUAL, now: NOW });
+            assert.equal(mine.source, 'rollups');
+            assert.deepEqual(mine.rows.map((r) => [r.key, r.calls, r.charged_usd]), [['low', 1, 0.008], ['unknown', 1, 0.016]]);
+            assert.deepEqual([mine.totals.calls, mine.totals.charged_usd], [2, 0.024]);
+            assert.deepEqual(mine.evidence.unresolved, { calls: 1, unpriced_calls: 0, charged_usd: 0.016 });
+            assert.ok(mine.insights.some((l) => /may be short by up to 1 call \(charged \$0\.02\)/.test(l)), mine.insights.join(' | '));
+            assert.ok(ledger.contractBody(mine).insights.length === mine.insights.length, 'the disclosure travels in the published body');
+            const later = await ledger.prune(store, { now: NOW });
+            assert.deepEqual([later.raw, later.unresolved], [0, 0], 'a second prune folds nothing twice');
+            assert.deepEqual(await unresolvedOf(EQUAL), [['', 1, 0, 0.032, 0.016, 0.004]]);
+            const clean = await ledger.personUsage(store, { subject: A, group: 'effort', from: NEW, to: NEW, now: NOW });
+            assert.ok(clean.insights.every((l) => !/may be short/.test(l)), 'a window without unresolved calls says nothing of them');
+        });
+
+        await check('a call written for an expired day while the prune runs is not deleted uncounted', async () => {
+            const day = '2026-02-20';
+            const insert = (tx, id, charged) => ledger.recordUsage(tx, {
+                system: 'ai', run_id: id, subject: A, attribution: 'site:report', surface: 'ai.generate', provider: 'fixture',
+                model: 'fixture-model', effort: 'low', paid_by: 'own_key', at: day + 'T10:00:00.000Z', charged_usd: charged,
+            });
+            assert.equal(await store.tx((tx) => insert(tx, 'cutoff-before', 0.016)), 'usage:recorded');
+            let injected = false;
+            const interleaved = { tx: (fn) => store.tx((tx) => fn({
+                prepare(sql) {
+                    const stmt = tx.prepare(sql);
+                    if (!sql.startsWith('DELETE FROM report_ai_usage WHERE day <')) return stmt;
+                    return { run: async (...args) => {
+                        assert.equal(await insert(tx, 'cutoff-during', 0.032), 'usage:recorded');
+                        injected = true;
+                        return stmt.run(...args);
+                    } };
+                },
+            })) };
+            await ledger.prune(interleaved, { now: NOW });
+            assert.equal(injected, true);
+            assert.deepEqual(await read(day), [[A, 'own_key', 'low', 1, 0.016]]);
+            assert.deepEqual(await rawStates(day), [{ run_id: 'cutoff-during', rollup_state: 0 }], 'it waits for the next pass');
+            await ledger.prune(store, { now: NOW });
+            assert.deepEqual(await read(day), [[A, 'own_key', 'low', 2, 0.048]], 'the next cutoff adds it once');
+            assert.equal(Number((await db.prepare('SELECT COUNT(*)::int AS n FROM report_ai_usage WHERE day = ?::date').get(day)).n), 0);
         });
 
         await check('account export does not expose roll-up bookkeeping', async () => {

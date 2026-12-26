@@ -18,3 +18,14 @@ WHERE EXISTS (
 );
 
 CREATE INDEX report_ai_usage_pending_day ON report_ai_usage (day) WHERE rollup_state < 2;
+
+-- An unresolved receipt (state 3) may or may not be one of its saved bucket's calls. The 90-day cutoff still removes
+-- its raw record, but first adds what it says to the saved bucket it may belong to: never to calls or money, only
+-- to these columns, so a total can say how many calls and how much money it may be missing. Kept, exported and
+-- erased with the roll-up row they sit on.
+ALTER TABLE report_ai_usage_days
+    ADD COLUMN unresolved_calls bigint NOT NULL DEFAULT 0,
+    ADD COLUMN unresolved_unpriced_calls bigint NOT NULL DEFAULT 0,
+    ADD COLUMN unresolved_list_cost_usd double precision NOT NULL DEFAULT 0,
+    ADD COLUMN unresolved_charged_usd double precision NOT NULL DEFAULT 0,
+    ADD COLUMN unresolved_fee_usd double precision NOT NULL DEFAULT 0;
