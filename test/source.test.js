@@ -29,7 +29,9 @@ const { stats, expected, NOW, DAYS } = require('./fixtures/analytics');
             assert.strictEqual(report.config.source, 'report');
             const r = await report.get('/api/v1/stats?days=7');
             assert.strictEqual(r.status, 200);
-            assert.deepStrictEqual(r.json().totals, expected.totals);
+            // The window before and its change are withheld on the open answer (plan 109): their days are the
+            // daily of a longer or an earlier answer. Report's own read (metrics.test.js) still holds them.
+            assert.deepStrictEqual(r.json().totals, { ...expected.totals, pageviews_prev: null, change_pct: null });
             assert.strictEqual(r.json().totals.pageviews, 300);
             assert.notStrictEqual(r.json().totals.pageviews, 77408);
         });

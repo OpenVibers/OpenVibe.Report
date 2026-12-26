@@ -684,3 +684,10 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-h-slot { flex: 1 1 0; min-width: 0; }
 .rp-vw-h.rp-chart-pace { min-height: 2px; border: 1px dashed var(--room-accent); background: transparent; }
 .rp-pace-note { margin: 8px 0 0; font-size: .78rem; color: var(--text-secondary, #96a7c2); }
+
+/* Report views (/reports): the editor's section boxes are full 44 px rows; the fieldset is plain. */
+.rp-rv-form fieldset { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.rp-rv-form legend { padding: 0 0 4px; color: var(--text-muted, #7386a3); font-size: .9rem; }
+.rp-rv-form .ovk-check { min-height: 44px; align-items: center; cursor: pointer; }
+.rp-rv-form .ovk-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--room-accent); }
+.rp-rv-act .rp-btn { min-height: 44px; }

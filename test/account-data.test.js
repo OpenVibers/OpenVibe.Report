@@ -105,6 +105,14 @@ async function startNetworkStub() {
         await db.prepare(`INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('report', 'session-report', ?, ?::jsonb, 'private') ON CONFLICT DO NOTHING`)
             .run(prefixed.id, JSON.stringify({ type: 'user', id: `user:${A}` }));
         assert.strictEqual(await sharesNaming([`user:${A}`]), 1, 'the user: form report has its share row before the deletion');
+        // Each person saved a Report view, A once more in the user: form, and A shared theirs: A's views are in A's copy
+        // and go with the account (their share row too); B's stays.
+        await db.prepare("INSERT INTO report_views (id, owner, name, sections, days) VALUES (?, ?, 'Alice weekly view', 'live', 7)").run(`rpv_${ids.ulid()}`, A);
+        await db.prepare("INSERT INTO report_views (id, owner, name, sections, days) VALUES (?, ?, 'Alice prefixed view', 'live', 7)").run(`rpv_${ids.ulid()}`, `user:${A}`);
+        await db.prepare("INSERT INTO report_views (id, owner, name, sections, days) VALUES (?, ?, 'Bob monthly view', 'live', 30)").run(`rpv_${ids.ulid()}`, B);
+        const aView = await db.prepare('SELECT id FROM report_views WHERE owner = ?').get(A);
+        await db.prepare(`INSERT INTO shares (service, kind, resource_id, owner_subject, audience) VALUES ('report', 'report-view', ?, ?::jsonb, 'link')
+            ON CONFLICT (service, kind, resource_id) DO UPDATE SET audience = 'link'`).run(aView.id, JSON.stringify({ type: 'user', id: A }));
         const send = (ev, secret = SECRET) => t.get('/internal/account-events', { method: 'POST', body: bodyOf(ev), headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(bodyOf(ev), secret) } });
 
         await check('a bad signature is refused', async () => {
@@ -121,6 +129,7 @@ async function startNetworkStub() {
             assert.ok(text.includes('A builds a page'), "A's report is in it");
             assert.ok(!text.includes('B fixes a bug'), "B's is not");
             assert.ok(text.includes('view_visibility.json') && text.includes('alice_vis') && !text.includes('bob_vis'), "A's Show my real numbers consent is exported, B's is not");
+            assert.ok(text.includes('report_views.json') && text.includes('Alice weekly view') && text.includes('Alice prefixed view') && !text.includes('Bob monthly view'), "A's saved Report view is exported, B's is not");
             for (const file of ['ai_usage.json', 'ai_usage_days.json', 'my_stats.json']) assert.ok(text.includes(file), `${file} is in the export`);
             assert.ok(text.includes('run_alice_call') && text.includes('run_alice_call_snapshot'), "A's AI calls and own stats are exported");
             assert.ok(!text.includes('run_bob_call'), "B's are not");
@@ -157,6 +166,8 @@ async function startNetworkStub() {
             assert.deepStrictEqual(revisions.map((r) => r.owner), [B], "A's revisions are erased and B's remain");
             const consent = await t.ctx.store.db.prepare('SELECT subject FROM report_view_visibility').all();
             assert.deepStrictEqual(consent.map((r) => r.subject), [B], "A's consent row is erased and B's remains");
+            const views = await db.prepare('SELECT owner FROM report_views').all();
+            assert.deepStrictEqual(views.map((r) => r.owner), [B], "A's saved views, the user: form's too, are erased and B's remains");
             for (const table of ['report_ai_usage', 'report_ai_usage_days', 'report_me_stats']) {
                 const rows = await db.prepare(`SELECT subject FROM ${table}`).all();
                 assert.deepStrictEqual(rows.map((r) => r.subject), [B], `${table}: A's rows, its alias's and its user: form's are erased and B's remain`);
@@ -189,9 +200,10 @@ async function startNetworkStub() {
             await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, paid_by, calls) VALUES (?::date, ?, '', 'ai', '', 'x', 'y', 'own_key', 1)").run(RECENT_DAY, `user:${A2}`);
             await db.prepare('INSERT INTO report_view_visibility (subject, username, display_name, show_real) VALUES (?, ?, ?, true)').run(A2, 'alias_vis', 'Alias');
             await db.prepare("INSERT INTO report_session_defaults (owner_subject, audience, updated_at) VALUES (?, 'public', now())").run(A);
+            await db.prepare("INSERT INTO report_views (id, owner, name, sections, days) VALUES (?, ?, 'A late view', 'visits', 7)").run(`rpv_${ids.ulid()}`, `user:${A}`);
             const out = await t.ctx.sessionReports.write(report(A, 'A late report'));
             assert.strictEqual(out.erased, true, JSON.stringify(out));
-            for (const [table, column] of [['report_me_stats', 'subject'], ['report_ai_usage_days', 'subject'], ['report_view_visibility', 'subject'], ['report_session_defaults', 'owner_subject'], ['report_sessions', 'owner']]) {
+            for (const [table, column] of [['report_me_stats', 'subject'], ['report_ai_usage_days', 'subject'], ['report_view_visibility', 'subject'], ['report_session_defaults', 'owner_subject'], ['report_sessions', 'owner'], ['report_views', 'owner']]) {
                 const rows = await db.prepare(`SELECT ${column} AS who FROM ${table}`).all();
                 assert.ok(rows.every((r) => ![A, A2, `user:${A}`, `user:${A2}`].includes(r.who)), `${table} names nobody erased`);
             }

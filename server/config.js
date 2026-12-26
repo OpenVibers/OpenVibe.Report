@@ -87,6 +87,9 @@ function load(env = process.env) {
         // A share card on /views and on one item's /views/i (plan card 56): the creator's own totals rounded down, no
         // viewer names. Off until an operator sets REPORT_VIEWS_SHARE_CARD=1.
         viewsShareCard: env.REPORT_VIEWS_SHARE_CARD === '1',
+        // Report views (/reports, plan card 106): a signed-in person's saved, named views of the site stats, shared
+        // through openvibe-sdk/share and starting as Only me. Off until an operator sets REPORT_REPORT_VIEWS=1.
+        reportViews: env.REPORT_REPORT_VIEWS === '1',
 
         // Landing pages (plan card 108): which page section each arrival opened, by the site that sent it, counted by
         // the traffic collector and shown only to staff at /traffic/sites/:host/arrivals. Off until an operator sets
@@ -133,6 +136,10 @@ function load(env = process.env) {
             aiUsageIntervalMs: Math.max(60_000, int(env.REPORT_AI_USAGE_INTERVAL_MS, 60 * 60_000)),
             aiUsageRollupDays: Math.max(1, int(env.REPORT_AI_USAGE_ROLLUP_DAYS, 14)),
             aiUsageRetentionDays: Math.max(1, int(env.REPORT_AI_USAGE_RETENTION_DAYS, 90)),
+            // The raw event log (report_events, every topic): copies older than this many days are pruned (at least 7).
+            // Unset or 0 is off: nothing is pruned until an operator sets it (server/analytics/raw-events.js).
+            eventsRetentionDays: Math.max(0, int(env.REPORT_EVENTS_RETENTION_DAYS, 0)),
+            eventsPruneIntervalMs: Math.max(60_000, int(env.REPORT_EVENTS_PRUNE_INTERVAL_MS, 6 * 60 * 60_000)),
             // Traffic (plan AD.40): the host's nginx log of every request (snippets/ov-traffic.conf), read every minute.
             // No file (a laptop, a test) is no traffic, never an error.
             trafficLog: env.REPORT_TRAFFIC_LOG === '' ? null : (env.REPORT_TRAFFIC_LOG || '/var/log/nginx/ov-traffic.log'),

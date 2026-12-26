@@ -4,9 +4,10 @@
  * Account export and deletion → Report (ADR-033; openvibe-sdk/account-data; plan 7.10, 12-09). The rows a person owns
  * here are their agent session reports (report_sessions.owner), their default audience for them
  * (report_session_defaults) and the share rows of their reports, their own AI meter records and day roll-ups
- * (report_ai_usage[_days]), their private stats snapshot with its publish switches (report_me_stats) and, for a
- * creator, their ended streams (report_streams, read and erased by ./creator-streams). The network's metrics and the
- * Rundown pages are not a person's rows. The database stores bare usr_ ids.
+ * (report_ai_usage[_days]), their private stats snapshot with its publish switches (report_me_stats), their saved
+ * Report views (report_views, their share rows erased with the rest) and, for a creator, their ended streams
+ * (report_streams, read and erased by ./creator-streams). The network's metrics and the Rundown pages are not a
+ * person's rows. The database stores bare usr_ ids.
  *
  * The AI meter's raw copies: before 12-22 every ai.call.recorded payload was also kept in report_events, which names
  * the person. A deletion removes those copies too, so the export, the 90-day expiry and the erase all answer for the
@@ -25,12 +26,15 @@
  * release still writes, so neither the share half of a report write that finishes late nor an N-1 ingest brings the
  * person back; a session report's row and its share row commit in one transaction (server/session-reports.js). A
  * creator's ended streams carry it too (migrations/0024), so a late or corrected live.stream.ended naming an erased
- * creator leaves no row.
+ * creator leaves no row. The other copies of a creator's stream facts (the raw live.stream.* copies and the public
+ * dataset rows keyed by their id, ../analytics/raw-events) are erased with the account, and the creator's streams are
+ * fenced by id, so a later copy about one of them that does not name the creator writes nothing either.
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 const aiUsage = require('../analytics/ai-usage');
 const { ERASE_LOCK, subjectForms, markErased } = require('./erased');
 const creatorStreams = require('./creator-streams');
+const { eraseCreator } = require('../analytics/raw-events');
 
 const SERVICE = 'report';
 const ROW_LIMIT = 5000;
@@ -48,6 +52,7 @@ const TABLES = [
     { table: 'report_ai_usage', subject: 'subject', value: subjectForms, file: null, erase: 'delete', says: 'your AI usage records' },
     { table: 'report_ai_usage_days', subject: 'subject', value: subjectForms, file: 'ai_usage_days.json', order: 'day', erase: 'delete', says: 'your AI usage day totals' },
     { table: 'report_me_stats', subject: 'subject', value: subjectForms, file: 'my_stats.json', order: 'updated_at', erase: 'delete', says: 'your own stats with what you chose to publish' },
+    { table: 'report_views', subject: 'owner', value: subjectForms, file: 'report_views.json', erase: 'delete', says: 'your saved Report views' },
 ];
 // Files the table map cannot read, in the order they follow TABLES in the copy and in the sentence that names them.
 const EXTRA = [
@@ -97,8 +102,8 @@ async function exportAiUsage(db, subject, { now, retentionDays, rowLimit = ROW_L
 }
 
 /**
- * Inside the deletion's transaction, after the table map: the tombstones, the raw AI call copies, the share rows and,
- * last, the creator's streams.
+ * Inside the deletion's transaction, after the table map: the tombstones, the raw AI call copies, the share rows, the
+ * other copies of the creator's stream facts and, last, the creator's streams.
  * A share row names its owner and members by canonical subject: the person's own reports' shares go, and so does every
  * place they are named on someone else's. Children first: members, transfers and requests.
  */
@@ -121,9 +126,16 @@ async function eraseExtra(t, subjects, counts) {
             await t.exec(`DELETE FROM shares WHERE service='${SERVICE}' AND kind=$1 AND resource_id=$2`, [row.kind, row.resource_id]);
         }
     }
-    // Last, so any step above that reads the creator's streams still finds them. These are the rows the export carries.
+    const counted = counts && typeof counts.add === 'function' ? counts : { erased: null, add: () => {} };
+    // The other copies of the creator's stream facts: the raw live.stream.* copies and the public rows keyed by the
+    // id's hash, found through the streams below, which are still there (server/analytics/raw-events.js). It also
+    // fences those streams by id against a late copy that does not name the creator.
+    const { counts: streamCopies, streamIds } = await eraseCreator(t, subjects);
+    for (const [k, n] of Object.entries(streamCopies)) counted.add(counted.erased, k, n);
+    // Last, so any step above that reads the creator's streams still finds them. These are the rows the export carries:
+    // the rows naming the creator and every row of a stream found above (one an anonymous correction left unnamed).
     // An earlier-release deletion (eraseEarlier) sends no confirmation, so it has no counts to add to.
-    await creatorStreams.eraseStreams(t, subjects, counts && typeof counts.add === 'function' ? counts : { erased: null, add: () => {} });
+    await creatorStreams.eraseStreams(t, subjects, counted, streamIds);
 }
 
 /**

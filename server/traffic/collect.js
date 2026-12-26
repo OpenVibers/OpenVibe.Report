@@ -16,6 +16,7 @@ const fs = require('fs');
 const { classify } = require('./agents');
 const { kindOf } = require('./paths');
 const { sourceOf, countryOf, AI_SOURCES } = require('./sources');
+const { createIncidentLedger } = require('./incident-backfill');
 // The one reader of browsers for every site and Report (openvibe-shared 4.399.0).
 const { clientOf } = require('openvibe-shared/analytics/clients');
 
@@ -25,9 +26,10 @@ const MAX_SOURCES = 100;             // referring sites kept per site and day; t
 const HOURS_KEPT_DAYS = 15;
 const HOST = /^[a-z0-9][a-z0-9.-]{0,252}$/i;
 
-function readRange(file, start, end) {
+function readRange(file, start, end, inode) {
     const fd = fs.openSync(file, 'r');
     try {
+        if (String(fs.fstatSync(fd).ino) !== String(inode)) throw new Error('Traffic log rotated during the pass.');
         const len = Math.max(0, end - start);
         const buf = Buffer.alloc(len);
         let got = 0;
@@ -54,6 +56,17 @@ function statusBucket(s) {
     if (s >= 400 && s < 500) return 'refused';
     if (s >= 500) return 'errors';
     return null;
+}
+
+function trafficEntry(line) {
+    if (!line) return null;
+    let d;
+    try { d = JSON.parse(line); } catch { return null; }
+    if (!d || typeof d !== 'object') return null;
+    const t = Date.parse(d.t);
+    const host = String(d.h || '').toLowerCase().replace(/:\d+$/, '');
+    if (!Number.isFinite(t) || !HOST.test(host) || host === '_' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return null;
+    return { d, t, host };
 }
 
 function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared, landings = false } = {}) {
@@ -86,12 +99,9 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         const parsed = [];
         const checks = new Map();   // `${address}|${agent}` → suffixes
         for (const line of lines) {
-            if (!line) continue;
-            let d;
-            try { d = JSON.parse(line); } catch { continue; }
-            const t = Date.parse(d.t);
-            const host = String(d.h || '').toLowerCase().replace(/:\d+$/, '');
-            if (!Number.isFinite(t) || !HOST.test(host) || host === '_' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) continue;
+            const entry = trafficEntry(line);
+            if (!entry) continue;
+            const { d, t, host } = entry;
             const who = classify(d.ua);
             const what = kindOf(d.m, d.u);
             const row = { t, day: new Date(t).toISOString().slice(0, 10), host, who: who.who, agent: who.agent, kind: what.kind, path: what.path,
@@ -174,59 +184,97 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
             const hour = new Date(Math.floor(r.t / 3600000) * 3600000).toISOString();
             bump(hours, `${hour}|${r.host}|${r.who}`, { hour, host: r.host, who: r.who });
         }
-        const out = [...rows.values()];
-        out.sources = [...sources.values()];
-        out.countries = [...countries.values()];
-        out.hours = [...hours.values()];
-        out.clients = [...clients.values()];
-        out.landings = [...landed.values()];
-        out.aiDays = [...aiDays.values()];
-        return out;
+        return { days: [...rows.values()], sources: [...sources.values()], countries: [...countries.values()],
+            hours: [...hours.values()], clients: [...clients.values()], landings: [...landed.values()], aiDays: [...aiDays.values()] };
     }
 
-    async function save(rows, place) {
-        await store.tx(async () => {
-            for (const a of rows) {
-                await store.db.prepare(`INSERT INTO report_traffic_days (day, host, who, agent, verified, kind, path, requests, ok, redirects, missing, refused, errors, bytes, ms, first_at, last_at)
-                    VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz)
-                    ON CONFLICT (day, host, who, agent, verified, kind, path) DO UPDATE SET
-                        requests = report_traffic_days.requests + EXCLUDED.requests, ok = report_traffic_days.ok + EXCLUDED.ok,
-                        redirects = report_traffic_days.redirects + EXCLUDED.redirects, missing = report_traffic_days.missing + EXCLUDED.missing,
-                        refused = report_traffic_days.refused + EXCLUDED.refused, errors = report_traffic_days.errors + EXCLUDED.errors,
-                        bytes = report_traffic_days.bytes + EXCLUDED.bytes, ms = report_traffic_days.ms + EXCLUDED.ms,
-                        first_at = LEAST(report_traffic_days.first_at, EXCLUDED.first_at), last_at = GREATEST(report_traffic_days.last_at, EXCLUDED.last_at)`)
-                    .run(a.day, a.host, a.who, a.agent, a.verified, a.kind, a.path, a.requests, a.ok, a.redirects, a.missing, a.refused, a.errors, a.bytes, a.ms,
-                        new Date(a.first).toISOString(), new Date(a.last).toISOString());
+    // Both callers supply a transaction: the totals and their checkpoint must commit together.
+    async function writeRows(rows) {
+        for (const a of rows.days) {
+            await store.db.prepare(`INSERT INTO report_traffic_days (day, host, who, agent, verified, kind, path, requests, ok, redirects, missing, refused, errors, bytes, ms, first_at, last_at)
+                VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::timestamptz, ?::timestamptz)
+                ON CONFLICT (day, host, who, agent, verified, kind, path) DO UPDATE SET
+                    requests = report_traffic_days.requests + EXCLUDED.requests, ok = report_traffic_days.ok + EXCLUDED.ok,
+                    redirects = report_traffic_days.redirects + EXCLUDED.redirects, missing = report_traffic_days.missing + EXCLUDED.missing,
+                    refused = report_traffic_days.refused + EXCLUDED.refused, errors = report_traffic_days.errors + EXCLUDED.errors,
+                    bytes = report_traffic_days.bytes + EXCLUDED.bytes, ms = report_traffic_days.ms + EXCLUDED.ms,
+                    first_at = LEAST(report_traffic_days.first_at, EXCLUDED.first_at), last_at = GREATEST(report_traffic_days.last_at, EXCLUDED.last_at)`)
+                .run(a.day, a.host, a.who, a.agent, a.verified, a.kind, a.path, a.requests, a.ok, a.redirects, a.missing, a.refused, a.errors, a.bytes, a.ms,
+                    new Date(a.first).toISOString(), new Date(a.last).toISOString());
+        }
+        for (const x of rows.sources || []) {
+            await store.db.prepare(`INSERT INTO report_traffic_sources (day, host, source, requests) VALUES (?::date, ?, ?, ?)
+                ON CONFLICT (day, host, source) DO UPDATE SET requests = report_traffic_sources.requests + EXCLUDED.requests`).run(x.day, x.host, x.source, x.requests);
+        }
+        for (const x of rows.countries || []) {
+            await store.db.prepare(`INSERT INTO report_traffic_countries (day, host, people, country, requests) VALUES (?::date, ?, ?, ?, ?)
+                ON CONFLICT (day, host, people, country) DO UPDATE SET requests = report_traffic_countries.requests + EXCLUDED.requests`).run(x.day, x.host, x.people, x.country, x.requests);
+        }
+        for (const x of rows.clients || []) {
+            await store.db.prepare(`INSERT INTO report_traffic_clients (day, host, browser, version, os, device, app, requests) VALUES (?::date, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (day, host, browser, version, os, device, app) DO UPDATE SET requests = report_traffic_clients.requests + EXCLUDED.requests`)
+                .run(x.day, x.host, x.browser, x.version, x.os, x.device, x.app, x.requests);
+        }
+        for (const x of rows.landings || []) {
+            await store.db.prepare(`INSERT INTO report_traffic_landings (day, host, source, path, requests) VALUES (?::date, ?, ?, ?, ?)
+                ON CONFLICT (day, host, source, path) DO UPDATE SET requests = report_traffic_landings.requests + EXCLUDED.requests`).run(x.day, x.host, x.source, x.path, x.requests);
+        }
+        for (const x of rows.aiDays || []) {
+            await store.db.prepare(`INSERT INTO report_traffic_ai_days (day, host, kind, name, requests) VALUES (?::date, ?, ?, ?, ?)
+                ON CONFLICT (day, host, kind, name) DO UPDATE SET requests = report_traffic_ai_days.requests + EXCLUDED.requests`).run(x.day, x.host, x.kind, x.name, x.requests);
+        }
+        for (const x of rows.hours || []) {
+            await store.db.prepare(`INSERT INTO report_traffic_hours (hour, host, who, requests) VALUES (?::timestamptz, ?, ?, ?)
+                ON CONFLICT (hour, host, who) DO UPDATE SET requests = report_traffic_hours.requests + EXCLUDED.requests`).run(x.hour, x.host, x.who, x.requests);
+        }
+    }
+
+    const incident = createIncidentLedger(store, trafficEntry);
+    async function collectOnce() {
+        if (!fs.existsSync(file)) return { skipped: 'no_log' };
+        await incident.lock(file);
+        let st;
+        try { st = fs.statSync(file); } catch { return { skipped: 'no_log' }; }
+        const cur = await store.db.prepare('SELECT inode, position FROM report_traffic_cursor WHERE source = ?').get(SOURCE);
+        const inode = String(st.ino);
+        let savedInode = inode;
+        const lines = [];
+        let budget = maxBytes;
+        let position = 0;
+        if (cur && String(cur.inode) === inode) {
+            position = Number(cur.position) > st.size ? 0 : Number(cur.position);   // truncated: from the start
+        } else if (cur) {
+            // Rotated since the last pass: finish the old file (now <file>.1) from the saved place.
+            const oldPath = `${file}.1`;
+            const old = fs.statSync(oldPath, { throwIfNoEntry: false });
+            if (old && String(old.ino) === String(cur.inode) && Number(cur.position) < old.size) {
+                const start = Number(cur.position);
+                const end = Math.min(old.size, start + budget);
+                const buffer = readRange(oldPath, start, end, old.ino);
+                const got = wholeLines(buffer);
+                lines.push(...got.lines);
+                budget -= got.used;
+                if (end < old.size) {
+                    savedInode = String(old.ino);
+                    position = start + got.used;
+                } else {
+                    const tail = buffer.subarray(got.used).toString('utf8');
+                    if (trafficEntry(tail)) lines.push(tail);
+                    budget -= buffer.length - got.used;
+                }
             }
-            for (const x of rows.sources || []) {
-                await store.db.prepare(`INSERT INTO report_traffic_sources (day, host, source, requests) VALUES (?::date, ?, ?, ?)
-                    ON CONFLICT (day, host, source) DO UPDATE SET requests = report_traffic_sources.requests + EXCLUDED.requests`).run(x.day, x.host, x.source, x.requests);
-            }
-            for (const x of rows.countries || []) {
-                await store.db.prepare(`INSERT INTO report_traffic_countries (day, host, people, country, requests) VALUES (?::date, ?, ?, ?, ?)
-                    ON CONFLICT (day, host, people, country) DO UPDATE SET requests = report_traffic_countries.requests + EXCLUDED.requests`).run(x.day, x.host, x.people, x.country, x.requests);
-            }
-            for (const x of rows.clients || []) {
-                await store.db.prepare(`INSERT INTO report_traffic_clients (day, host, browser, version, os, device, app, requests) VALUES (?::date, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (day, host, browser, version, os, device, app) DO UPDATE SET requests = report_traffic_clients.requests + EXCLUDED.requests`)
-                    .run(x.day, x.host, x.browser, x.version, x.os, x.device, x.app, x.requests);
-            }
-            for (const x of rows.landings || []) {
-                await store.db.prepare(`INSERT INTO report_traffic_landings (day, host, source, path, requests) VALUES (?::date, ?, ?, ?, ?)
-                    ON CONFLICT (day, host, source, path) DO UPDATE SET requests = report_traffic_landings.requests + EXCLUDED.requests`).run(x.day, x.host, x.source, x.path, x.requests);
-            }
-            for (const x of rows.aiDays || []) {
-                await store.db.prepare(`INSERT INTO report_traffic_ai_days (day, host, kind, name, requests) VALUES (?::date, ?, ?, ?, ?)
-                    ON CONFLICT (day, host, kind, name) DO UPDATE SET requests = report_traffic_ai_days.requests + EXCLUDED.requests`).run(x.day, x.host, x.kind, x.name, x.requests);
-            }
-            for (const x of rows.hours || []) {
-                await store.db.prepare(`INSERT INTO report_traffic_hours (hour, host, who, requests) VALUES (?::timestamptz, ?, ?, ?)
-                    ON CONFLICT (hour, host, who) DO UPDATE SET requests = report_traffic_hours.requests + EXCLUDED.requests`).run(x.hour, x.host, x.who, x.requests);
-            }
-            await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines, updated_at) VALUES (?, ?, ?, ?, now())
-                ON CONFLICT (source) DO UPDATE SET inode = EXCLUDED.inode, position = EXCLUDED.position, lines = report_traffic_cursor.lines + EXCLUDED.lines, updated_at = now()`)
-                .run(SOURCE, place.inode, place.position, place.lines);
-        });
+        }
+        if (savedInode === inode && budget > 0 && position < st.size) {
+            const got = wholeLines(readRange(file, position, Math.min(st.size, position + budget), st.ino));
+            lines.push(...got.lines);
+            position += got.used;
+        }
+        const rows = await aggregate(await incident.filterLive(lines));
+        await writeRows(rows);
+        await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines, updated_at) VALUES (?, ?, ?, ?, now())
+            ON CONFLICT (source) DO UPDATE SET inode = EXCLUDED.inode, position = EXCLUDED.position, lines = report_traffic_cursor.lines + EXCLUDED.lines, updated_at = now()`)
+            .run(SOURCE, savedInode, position, lines.length);
+        return { lines: lines.length, rows: rows.days.length };
     }
 
     async function runOnce() {
@@ -234,35 +282,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         if (running) return { skipped: 'running' };
         running = true;
         try {
-            let st;
-            try { st = fs.statSync(file); } catch { return { skipped: 'no_log' }; }
-            const cur = await store.db.prepare('SELECT inode, position FROM report_traffic_cursor WHERE source = ?').get(SOURCE);
-            const inode = String(st.ino);
-            const lines = [];
-            let budget = maxBytes;
-            let position = 0;
-            if (cur && String(cur.inode) === inode) {
-                position = Number(cur.position) > st.size ? 0 : Number(cur.position);   // truncated: from the start
-            } else if (cur) {
-                // Rotated since the last pass: finish the old file (now <file>.1) from the saved place.
-                try {
-                    const old = fs.statSync(`${file}.1`);
-                    if (String(old.ino) === String(cur.inode) && Number(cur.position) < old.size) {
-                        const end = Math.min(old.size, Number(cur.position) + budget);
-                        const got = wholeLines(readRange(`${file}.1`, Number(cur.position), end));
-                        lines.push(...got.lines);
-                        budget -= got.used;
-                    }
-                } catch { /* the old file is gone: its rest is lost, the new one starts at 0 */ }
-            }
-            if (budget > 0 && position < st.size) {
-                const got = wholeLines(readRange(file, position, Math.min(st.size, position + budget)));
-                lines.push(...got.lines);
-                position += got.used;
-            }
-            const rows = await aggregate(lines);
-            await save(rows, { inode, position, lines: lines.length });
-            return { lines: lines.length, rows: rows.length };
+            return await store.tx(collectOnce);
         } catch (err) {
             const msg = String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200);
             log.warn('[OpenVibe.Report] traffic: the pass failed: ' + msg);
@@ -283,7 +303,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         return { pruned: r && r.changes != null ? r.changes : null };
     }
 
-    return { runOnce, prune };
+    return { runOnce, prune, aggregate, writeRows };
 }
 
-module.exports = { createTrafficCollector, wholeLines, statusBucket };
+module.exports = { createTrafficCollector, trafficEntry, wholeLines, statusBucket };
