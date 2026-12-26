@@ -28,11 +28,13 @@ const views = require('../server/views');
     assert.strictEqual(calls.length, 1, 'a second read is cached');
     const top = await client.top(7);
     assert.strictEqual(top.items.rows.length, 1);
-    assert.ok(calls.length >= 2);
+    assert.strictEqual(top.sites.rows.length, 1);
+    assert.deepStrictEqual(Object.keys(top).sort(), ['days', 'items', 'sites']);
+    assert.deepStrictEqual(calls.slice(1).map((url) => new URL(url).searchParams.get('scope')).sort(), ['item', 'site']);
     const down = createViewsClient({ config: { mediaUrl: 'http://offline.test' }, fetchImpl });
     assert.strictEqual(await down.creator('nadia', 7), null, 'a source that does not answer is null, not a zero');
 
-    // The room's tables show each dimension's numbers and the preview share.
+    // The room's tables show public dimensions and the preview share, even if a stale caller passes creator rows.
     const html = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
         days: 7,
@@ -43,7 +45,14 @@ const views = require('../server/views');
         },
     });
     assert.ok(html.includes('Views and engaged viewers'), 'the room has a views section');
-    assert.ok(html.includes('Top items') && html.includes('Top creators') && html.includes('By site'));
+    assert.ok(html.includes('Top items') && html.includes('By site'));
+    assert.ok(!html.includes('Top creators') && !html.includes('rp-v-creator'));
+    const legacyOnly = views.stats({
+        stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
+        days: 7,
+        views: { creators: source },
+    });
+    assert.ok(!legacyOnly.includes('id="rp-views-h"'), 'creator rows alone do not leave an empty summary heading');
     assert.ok(html.includes('From previews') && html.includes('50%'), 'the Feed share is the number Media gave');
     assert.ok(html.includes('Peak live'));
 
@@ -76,7 +85,7 @@ const views = require('../server/views');
     assert.ok(channel.includes('Views and engaged viewers'), 'a creator page shows their numbers');
 
     // The API answers from the same source.
-    const fake = { item: async () => source, creator: async () => source, site: async () => source, top: async () => ({ items: source, creators: source, sites: source }) };
+    const fake = { item: async () => source, creator: async () => source, site: async () => source, top: async () => ({ days: 30, items: source, sites: source }) };
     const app = express();
     app.use('/api/v1', require('../server/http/api').createApi({ viewsData: fake, network: null, live: null, config: {} }));
     const server = http.createServer(app);
@@ -89,6 +98,7 @@ const views = require('../server/views');
     assert.strictEqual(r.status, 200);
     r = await fetch(`${base}/views/top?days=30`);
     assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(Object.keys(await r.json()).sort(), ['days', 'items', 'sites']);
     r = await fetch(`${base}/views?scope=item&id=42`);
     assert.strictEqual(r.status, 404);
     server.close();

@@ -130,7 +130,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         return res.json(out);
     });
 
-    // The three dimensions the room's tables use, in one answer (items, creators, sites) — and, with ?site=, the
+    // The two public dimensions the room's tables use, in one answer (items, sites) — and, with ?site=, the
     // site's most-viewed items (public views; people only for the caller's own items or an admin). Public answers are
     // cached 60 s keyed by site, days and limit; an answer carrying real numbers is private, no-store.
     r.get('/views/top', async (req, res) => {
