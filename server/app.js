@@ -339,6 +339,29 @@ async function createApp(opts = {}) {
         }
     });
 
+    // The owner's switch for updates from the tool that wrote a report (plan 106, behind REPORT_SESSION_REVISIONS).
+    // Signed in, same-origin, and a plain form post works: it answers JSON to a script and goes back to /you otherwise.
+    app.post('/api/v1/me/session-reports/refresh', express.urlencoded({ extended: false, limit: '2kb' }), express.json({ limit: '2kb' }), async (req, res) => {
+        res.set('Cache-Control', 'private, no-store');
+        if (!config.sessionRevisions) return contracts.http.sendProblem(res, 404, 'route.not_found', { detail: 'No such API route', ctx: req.ov });
+        const viewer = sharing.viewerOf(req.user);
+        if (!viewer) return contracts.http.sendProblem(res, 401, 'auth.sign_in_required', { detail: 'Sign in to change this.', ctx: req.ov });
+        if (!req.headers['x-requested-with'] && !['same-origin', 'same-site'].includes(String(req.headers['sec-fetch-site'] || ''))) {
+            return contracts.http.sendProblem(res, 403, 'share.csrf', { detail: 'Cross-site request refused', ctx: req.ov });
+        }
+        if (!sessionReports) return contracts.http.sendProblem(res, 503, 'report.no_database', { detail: 'Report has no database in this process.', ctx: req.ov });
+        const raw = req.body ? req.body.on : undefined;
+        const on = raw === true || raw === '1' || raw === 'true';
+        try {
+            await sessionReports.setRefreshOnSource(viewer.subject.id, on);
+        } catch (err) {
+            log.error('[OpenVibe.Report] the session report refresh switch failed:', err && err.message ? String(err.message).slice(0, 200) : err);
+            return contracts.http.sendProblem(res, 500, 'report.refresh_failed', { detail: 'Your setting could not be saved.', ctx: req.ov });
+        }
+        if (req.headers['x-requested-with']) return res.json({ refresh_on_source: on });
+        return res.redirect(303, '/you#rp-you-sr');
+    });
+
     // ── Account export and deletion (ADR-033; plan 7.10): OpenVibe.Events delivers network.account.export_requested and
     // network.account.deleted here (loopback only, its own path; the raw body is read by the consumer itself). ──
     if (store && (opts.accountData !== null)) {
@@ -358,6 +381,12 @@ async function createApp(opts = {}) {
             now,
             onEvent: async (ev) => `ignored:${ev.event_type}`,
         }));
+    }
+
+    // ── Report views (/reports, REPORT_REPORT_VIEWS=1, off by default): saved, named views of the site stats ──
+    if (config.reportViews && store) {
+        const reportViews = require('./report-views').createReportViews({ store, config, log, numbers: (days) => (analytics ? analytics.stats(days) : network.stats(days)) });
+        app.use(require('./http/report-views').createReportViewRoutes({ config, reportViews, log }));
     }
 
     // ── The door for the first-party services that ran an agent session (Codes, Actor, Live) ──

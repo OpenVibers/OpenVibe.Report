@@ -311,4 +311,29 @@ async function aiTraffic(store, { days = 30 } = {}) {
     };
 }
 
-module.exports = { summary, site, bot, aiTraffic, returns, normaliseDays, DAYS, BOT_LIMIT };
+/**
+ * Where arrivals land on one site (plan card 108, staff only): each page section people opened first on arriving from
+ * another site (or none), with the sources that sent them. → { host, days, total, pageCount, pages: [{ path, arrivals,
+ * sources }] }. The total, the number of sections and each section's arrivals are summed by the database over every
+ * row of the window, so the 40 sections and 5 sources shown never shrink them.
+ * A failed read throws: the page answers 503 rather than show an empty list as "nobody arrived".
+ */
+async function landings(store, host, { days = 7 } = {}) {
+    const D = normaliseDays(days);
+    const h = String(host || '').toLowerCase();
+    const where = `FROM report_traffic_landings WHERE ${SINCE} AND host = ?`;
+    const all = await store.db.prepare(`SELECT COUNT(DISTINCT path) AS pages, SUM(requests) AS requests ${where}`).all(D, h);
+    const top = await store.db.prepare(`SELECT path, SUM(requests) AS requests ${where} GROUP BY path ORDER BY SUM(requests) DESC, path LIMIT 40`).all(D, h);
+    const ranked = await store.db.prepare(`SELECT path, source, requests FROM (SELECT path, source, SUM(requests) AS requests,
+        ROW_NUMBER() OVER (PARTITION BY path ORDER BY SUM(requests) DESC, source) AS place ${where} GROUP BY path, source) ranked
+        WHERE place <= 5 ORDER BY path, place`).all(D, h);
+    const pages = top.map((r) => ({ path: r.path, arrivals: num(r.requests), sources: [] }));
+    const byPath = new Map(pages.map((p) => [p.path, p]));
+    for (const r of ranked) {
+        const p = byPath.get(r.path);
+        if (p) p.sources.push({ source: r.source, requests: num(r.requests) });
+    }
+    return { host: h, days: D, total: num(all[0] && all[0].requests), pageCount: num(all[0] && all[0].pages), pages };
+}
+
+module.exports = { summary, site, bot, aiTraffic, returns, landings, normaliseDays, DAYS, BOT_LIMIT };

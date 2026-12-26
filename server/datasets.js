@@ -11,6 +11,7 @@
  *   datasetJsonLd(dataset) → schema.org Dataset JSON-LD with dated distributions
  */
 const { normaliseDays } = require('./data/source');
+const { publishCount } = require('./analytics/small-counts');
 const seo = require('openvibe-shared/seo');
 
 const LICENSE = 'https://creativecommons.org/licenses/by/4.0/';
@@ -31,8 +32,8 @@ function networkDaily(stats, { days = 30, base = 'https://openvibe.report' } = {
     const byDay = new Map();
     const add = (day, key, value) => {
         const d = cleanDay(day);
-        const v = amount(value);
-        if (!d || v == null) return;   // observed values only: a missing number is not a zero
+        const v = key === 'page_views' ? publishCount(value) : amount(value);
+        if (!d || v == null) return;   // observed values only; missing, hidden or a small page-view is not a zero
         const row = byDay.get(d) || { date: d, page_views: null, new_accounts: null };
         row[key] = v;
         byDay.set(d, row);

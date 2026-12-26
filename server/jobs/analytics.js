@@ -8,14 +8,20 @@
  *            Network answer is taken in and compared, so a rolling number that moved between two reads (the last
  *            24 hours' requests, today's pageviews) is not a difference
  *
- * Neither job runs when REPORT_JOBS=0. A failed pass logs one short line and leaves the last good data in place;
+ *   prune    drop the raw event copies (every topic) older than REPORT_EVENTS_RETENTION_DAYS, every
+ *            REPORT_EVENTS_PRUNE_INTERVAL_MS and at boot; only when that is set (server/analytics/raw-events.js)
+ *
+ * No job runs when REPORT_JOBS=0. A failed pass logs one short line and leaves the last good data in place;
  * the next pass retries. Overlapping passes in one process are skipped.
  */
-function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, network = null, log = console } = {}) {
+const rawEvents = require('../analytics/raw-events');
+
+function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, network = null, now = () => Date.now(), log = console } = {}) {
     const cfg = config.jobs || {};
     const timers = [];
     let ingestBusy = false;
     let shadowBusy = false;
+    let pruneBusy = false;
 
     async function runIngest() {
         if (!analytics || ingestBusy) return null;
@@ -54,6 +60,20 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
         } finally { shadowBusy = false; }
     }
 
+    async function runPrune() {
+        const days = rawEvents.retentionDays(cfg.eventsRetentionDays);
+        if (!days || !analytics || !analytics.store || pruneBusy) return null;
+        pruneBusy = true;
+        try {
+            const out = await rawEvents.pruneEvents(analytics.store, { days, now: now() });
+            if (out.pruned) log.log(`[OpenVibe.Report] prune: ${out.pruned} raw event(s) older than ${out.days} days`);
+            return out;
+        } catch (err) {
+            log.warn(`[OpenVibe.Report] prune failed: ${String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200)}`);
+            return null;
+        } finally { pruneBusy = false; }
+    }
+
     function every(ms, fn) {
         const t = setInterval(fn, ms);
         if (typeof t.unref === 'function') t.unref();
@@ -63,12 +83,13 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
     function start() {
         if (!cfg.enabled) return false;
         if (cfg.onBoot) {
-            const t = setTimeout(async () => { await runIngest(); await runShadow(); }, 2_000);
+            const t = setTimeout(async () => { await runIngest(); await runShadow(); await runPrune(); }, 2_000);
             if (typeof t.unref === 'function') t.unref();
             timers.push(t);
         }
         every(cfg.ingestIntervalMs || 5 * 60_000, runIngest);
         every(cfg.shadowIntervalMs || 15 * 60_000, runShadow);
+        if (rawEvents.retentionDays(cfg.eventsRetentionDays)) every(cfg.eventsPruneIntervalMs || 6 * 60 * 60_000, runPrune);
         return true;
     }
 
@@ -76,10 +97,10 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
         while (timers.length) { const t = timers.pop(); clearTimeout(t); clearInterval(t); }
         // Let an in-flight pass finish before the database closes (gracefulStop awaits this step).
         const until = Date.now() + 5_000;
-        while ((ingestBusy || shadowBusy) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+        while ((ingestBusy || shadowBusy || pruneBusy) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
     }
 
-    return { start, stop, runIngest, runShadow };
+    return { start, stop, runIngest, runShadow, runPrune };
 }
 
 module.exports = { createAnalyticsJobs };

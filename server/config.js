@@ -87,6 +87,14 @@ function load(env = process.env) {
         // A share card on /views and on one item's /views/i (plan card 56): the creator's own totals rounded down, no
         // viewer names. Off until an operator sets REPORT_VIEWS_SHARE_CARD=1.
         viewsShareCard: env.REPORT_VIEWS_SHARE_CARD === '1',
+        // Report views (/reports, plan card 106): a signed-in person's saved, named views of the site stats, shared
+        // through openvibe-sdk/share and starting as Only me. Off until an operator sets REPORT_REPORT_VIEWS=1.
+        reportViews: env.REPORT_REPORT_VIEWS === '1',
+
+        // Landing pages (plan card 108): which page section each arrival opened, by the site that sent it, counted by
+        // the traffic collector and shown only to staff at /traffic/sites/:host/arrivals. Off until an operator sets
+        // REPORT_TRAFFIC_LANDINGS=1: off, nothing is counted and the page is a 404.
+        trafficLandings: bool(env.REPORT_TRAFFIC_LANDINGS, false),
 
         // The monthly transparency report's inputs, checked for staff (/staff/transparency, plan new 112): off until
         // an operator sets REPORT_TRANSPARENCY_INPUTS=1. Private and never cached; it publishes nothing.
@@ -101,6 +109,11 @@ function load(env = process.env) {
         aiExchange: {
             enabled: bool(env.REPORT_AI_EXCHANGE, false),
         },
+
+        // Session report refresh (plan 106, off). When on, an owner may opt in on /you to let the tool that wrote a
+        // report send a newer version of it: the report is updated in place, its audience is kept, and a dated
+        // revision says what changed. Off: a repeat write answers the report that is there and changes nothing.
+        sessionRevisions: bool(env.REPORT_SESSION_REVISIONS, false),
 
         // OpenVibe.Events → Report: live.stream.ended and the frame beacon. The secret signs a delivery (comma
         // separated for rotation, 32+ characters each); unset makes POST /internal/events answer 503.
@@ -123,6 +136,10 @@ function load(env = process.env) {
             aiUsageIntervalMs: Math.max(60_000, int(env.REPORT_AI_USAGE_INTERVAL_MS, 60 * 60_000)),
             aiUsageRollupDays: Math.max(1, int(env.REPORT_AI_USAGE_ROLLUP_DAYS, 14)),
             aiUsageRetentionDays: Math.max(1, int(env.REPORT_AI_USAGE_RETENTION_DAYS, 90)),
+            // The raw event log (report_events, every topic): copies older than this many days are pruned (at least 7).
+            // Unset or 0 is off: nothing is pruned until an operator sets it (server/analytics/raw-events.js).
+            eventsRetentionDays: Math.max(0, int(env.REPORT_EVENTS_RETENTION_DAYS, 0)),
+            eventsPruneIntervalMs: Math.max(60_000, int(env.REPORT_EVENTS_PRUNE_INTERVAL_MS, 6 * 60 * 60_000)),
             // Traffic (plan AD.40): the host's nginx log of every request (snippets/ov-traffic.conf), read every minute.
             // No file (a laptop, a test) is no traffic, never an error.
             trafficLog: env.REPORT_TRAFFIC_LOG === '' ? null : (env.REPORT_TRAFFIC_LOG || '/var/log/nginx/ov-traffic.log'),

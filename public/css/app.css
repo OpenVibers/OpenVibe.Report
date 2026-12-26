@@ -158,6 +158,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 /* 6 touch targets (2026-10-29): chips are 44 px tall; the two headlines and section link gain vertical-only hit areas. */
 @media (pointer: coarse) {
   .rp-chips a, .rp-act .rp-btn { min-height: 44px; }
+  .rp-tabs a { display: inline-flex; align-items: center; min-height: 44px; }
   .rp-lead h2 a { position: relative; }
   .rp-lead h2 a::after { content: ''; position: absolute; left: 0; right: 0; top: -11px; bottom: -11px; }
   .rp-more { position: relative; }
@@ -176,6 +177,9 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .rp-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 0; }
 .rp-btn { display: inline-flex; align-items: center; min-height: 42px; padding: 0 18px; border-radius: 999px; background: var(--room-fill); color: var(--room-on) !important; font-weight: 700; font-size: .92rem; text-decoration: none; }
 .rp-btn.is-quiet { background: transparent; color: var(--room-strong) !important; border: 1px solid color-mix(in srgb, var(--room-accent) 45%, var(--border, #1f2d47)); }
+/* The owner's report settings on /you (default audience, updates from the tool): wraps at 390 px, 44 px targets. */
+.rp-share-default { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 4px; }
+.rp-share-default .rp-btn { min-height: 44px; cursor: pointer; font: inherit; }
 .rp-grid { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 18px; }
 .rp-scene-num { display: grid; gap: 6px; }
 .rp-scene-num .rp-pill { justify-self: start; }
@@ -680,3 +684,10 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-h-slot { flex: 1 1 0; min-width: 0; }
 .rp-vw-h.rp-chart-pace { min-height: 2px; border: 1px dashed var(--room-accent); background: transparent; }
 .rp-pace-note { margin: 8px 0 0; font-size: .78rem; color: var(--text-secondary, #96a7c2); }
+
+/* Report views (/reports): the editor's section boxes are full 44 px rows; the fieldset is plain. */
+.rp-rv-form fieldset { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.rp-rv-form legend { padding: 0 0 4px; color: var(--text-muted, #7386a3); font-size: .9rem; }
+.rp-rv-form .ovk-check { min-height: 44px; align-items: center; cursor: pointer; }
+.rp-rv-form .ovk-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--room-accent); }
+.rp-rv-act .rp-btn { min-height: 44px; }

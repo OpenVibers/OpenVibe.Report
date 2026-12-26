@@ -14,6 +14,7 @@
  */
 const { redact } = require('openvibe-sdk/redact');
 const contracts = require('openvibe-contracts');
+const { ERASE_LOCK, isErased } = require('./identity/erased');
 
 const ID_RE = /^rps_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SOURCES = new Set(['codes', 'actor', 'desk', 'node']);
@@ -195,8 +196,11 @@ function createSessionReports({ store, config, log = console, sharing = null, on
      * Store the report. Idempotent per (source, task ref): a repeat answers the report that is already there.
      * The share row is registered in the same request as the write, with the audience the report starts with; a
      * report that already has one keeps it (the owner's choice in the sheet is never overruled by a repeat write).
+     *
+     * `refresh: false` (writeStream's stream-only stand-in) never revises a report that is there: that body is not a
+     * newer version of anything, only Live's placeholder for a session no tool finished.
      */
-    async function write(body) {
+    async function write(body, { refresh = true } = {}) {
         if (!db) throw new Error('no database');
         const clean = cleanBody(body);
         const audience = await startingAudience(clean.owner, body && body.visibility);
@@ -211,9 +215,109 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         } catch (err) {
             const again = await db.prepare('SELECT id FROM report_sessions WHERE source = ? AND task_ref = ?')
                 .get(clean.source, clean.task_ref);
-            if (again) return { id: again.id, url: urlFor(again.id), created: false };
-            throw err;
+            if (!again) throw err;
+            const revision = refresh ? await revise(again.id, clean, body) : null;
+            return { id: again.id, url: urlFor(again.id), created: false, ...(revision ? { revision } : {}) };
         }
+    }
+
+    /**
+     * Whether the owner lets a newer version from the writing tool update their reports (plan 106; off). A read that
+     * failed is null, never false: /you must not tell an owner whose switch is On that it is Off.
+     */
+    async function refreshOnSource(owner) {
+        if (!db || !owner) return false;
+        try {
+            const row = await db.prepare('SELECT refresh_on_source FROM report_session_defaults WHERE owner_subject = ?').get(String(owner));
+            return Boolean(row && row.refresh_on_source);
+        } catch (err) {
+            log.warn(`[SessionReports] the refresh switch could not be read: ${err && err.message}`);
+            return null;
+        }
+    }
+
+    /** Turn that on or off. A new row keeps the Only me default, which is what no row means. */
+    async function setRefreshOnSource(owner, on) {
+        if (!db) throw new Error('no database');
+        await db.prepare(`INSERT INTO report_session_defaults (owner_subject, refresh_on_source, updated_at) VALUES (?, ?, now())
+            ON CONFLICT (owner_subject) DO UPDATE SET refresh_on_source = excluded.refresh_on_source, updated_at = now()`).run(String(owner), Boolean(on));
+        return Boolean(on);
+    }
+
+    /**
+     * A repeat write for a report that exists. Only with REPORT_SESSION_REVISIONS on, only for the same owner, only
+     * when that owner has opted in, and only for a newer version: the content is updated in place and one dated
+     * revision says what changed. An identical repeat changes nothing.
+     *
+     * Newer means a later ended_at than the stored one (the contract's own time of the version; it carries no other
+     * counter). An older retry, or a different body with the same ended_at whose order cannot be told, changes nothing,
+     * so a late retry never replaces a newer report.
+     *
+     * A field the version leaves out keeps what is stored; a field it names replaces it, and null or an empty list
+     * clears it (nextVersion). So a summary-only update keeps the proof, the steps and the review's notes.
+     *
+     * Everything is decided under locks in one transaction: the report row (FOR UPDATE: two updates queue and the
+     * second sees the first), the owner's switch (FOR SHARE: turning it off waits for, or wins over, an update that is
+     * running; it is never read before the transaction) and the share row (FOR SHARE: an audience change waits until
+     * this commits, then its own sync takes the Search copy where the new audience says). The audience (share row and
+     * old column), the stream and the creation date are never written, so a report never becomes more public by being
+     * refreshed; the Search copy is refreshed only for the audience read under that lock. The answer is the new
+     * revision number, or null.
+     *
+     * First of all the erase lock, shared (migrations/0023), before any row lock: an account deletion either finished
+     * before (its reports are gone, or the owner is in the tombstones, and nothing is written) or waits for this to
+     * commit and erases the update with the rest. Taking it later would deadlock against the deletion, which holds it
+     * and then waits for the report row this has locked.
+     */
+    async function revise(id, clean, body = {}) {
+        if (!config || !config.sessionRevisions) return null;
+        const out = await db.tx(async () => {
+            await db.prepare('SELECT pg_advisory_xact_lock_shared(?::bigint)').get(ERASE_LOCK);
+            if (await isErased(db, clean.owner)) return null;
+            const before = rowToReport(await db.prepare('SELECT * FROM report_sessions WHERE id = ? FOR UPDATE').get(id));
+            if (!before || before.owner !== clean.owner) return null;
+            const consent = await db.prepare('SELECT refresh_on_source FROM report_session_defaults WHERE owner_subject = ? FOR SHARE').get(String(clean.owner));
+            if (!consent || !consent.refresh_on_source) return null;
+            if (!isNewer(before.ended_at, clean.ended_at)) return null;
+            const next = nextVersion(before, body, clean);
+            const changes = changesBetween(before, next);
+            if (!changes.length) return null;
+            const share = await db.prepare('SELECT audience FROM shares WHERE service = ? AND kind = ? AND resource_id = ? FOR SHARE')
+                .get('report', 'session-report', id);
+            const audience = share && (shares.AUDIENCES || []).includes(share.audience) ? share.audience
+                : (typeof shares.audienceFor === 'function' ? shares.audienceFor(before.visibility) : 'private');
+            await db.prepare(`UPDATE report_sessions SET task_title = ?, task_url = ?, started_at = ?, ended_at = ?, worked_seconds = ?,
+                    outcome = ?, stopped_because = ?, summary = ?, timeline = ?::jsonb, outputs = ?::jsonb, proof = ?::jsonb,
+                    cost_usd = ?, models = ?::jsonb, highlights = ?::jsonb, updated_at = now() WHERE id = ?`)
+                .run(next.task_title, next.task_url, next.started_at, next.ended_at, next.worked_seconds, next.outcome,
+                    next.stopped_because, next.summary, JSON.stringify(next.timeline), JSON.stringify(next.outputs),
+                    JSON.stringify(next.proof), next.cost_usd, JSON.stringify(next.models), JSON.stringify(next.highlights), id);
+            const seq = await db.prepare('SELECT COALESCE(MAX(revision), 0) + 1 AS n FROM report_session_revisions WHERE report_id = ?').get(id);
+            const n = Number(seq && seq.n) || 1;
+            await db.prepare('INSERT INTO report_session_revisions (report_id, revision, owner, revised_at, changes) VALUES (?, ?, ?, now(), ?::jsonb)')
+                .run(id, n, clean.owner, JSON.stringify(changes));
+            // A report in Everyone has a Search copy: it follows the new text in this transaction, never at the next
+            // sweep. A savepoint keeps a failed sync from aborting the update; the hourly sweep is the backstop.
+            if (audience === 'public') {
+                try {
+                    const index = require('./search-index').instance && require('./search-index').instance();
+                    if (index && typeof index.syncReport === 'function') await db.tx(() => index.syncReport(id, audience));
+                } catch (err) { log.warn(`[SessionReports] the search copy of ${id} was not refreshed: ${err.message}`); }
+            }
+            return n;
+        });
+        return out || null;
+    }
+
+    /** A report's revisions, newest first: when and what changed. */
+    async function revisions(id) {
+        if (!db || !ID_RE.test(String(id || ''))) return [];
+        const rows = await db.prepare('SELECT revision, revised_at, changes FROM report_session_revisions WHERE report_id = ? ORDER BY revision DESC LIMIT 50').all(String(id));
+        return rows.map((r) => ({
+            revision: Number(r.revision),
+            revised_at: r.revised_at instanceof Date ? r.revised_at.toISOString() : String(r.revised_at),
+            changes: typeof r.changes === 'string' ? JSON.parse(r.changes) : (r.changes || []),
+        }));
     }
 
     /** Inside write()'s transaction: the report row, then its share row. */
@@ -310,6 +414,8 @@ function createSessionReports({ store, config, log = console, sharing = null, on
         if (!owner) throw new Error('the owner is missing');
         const title = (task && task.title) || 'An agent session';
         const ref = taskRef || agsId;
+        // The tool's own report can land between attachStream and this insert (the session and its stream end
+        // together). The stand-in then meets that report and must never replace it as if it were a newer version.
         return write({
             owner,
             source: source || 'desk',
@@ -328,7 +434,7 @@ function createSessionReports({ store, config, log = console, sharing = null, on
             stream: { ags_id: agsId, vod_id: vodId || null },
             visibility,
             stream_only: true,
-        });
+        }, { refresh: false });
     }
 
     /**
@@ -426,7 +532,105 @@ function createSessionReports({ store, config, log = console, sharing = null, on
     return {
         write, writeStream, get, getByTask, markRead, unreadFor, getWithAudience, listPublic, listPublicNewest, listPublicToday, listForOwner, attachStream, urlFor,
         defaultAudience, setDefaultAudience, startingAudience, listPublicMatchingTopic,
+        refreshOnSource, setRefreshOnSource, revisions,
     };
+}
+
+/** A value as JSON with its keys sorted: jsonb reorders keys, so a plain stringify would see a change that is not. */
+function canon(value) {
+    if (Array.isArray(value)) return '[' + value.map(canon).join(',') + ']';
+    if (value && typeof value === 'object' && !(value instanceof Date)) {
+        return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canon(value[k])).join(',') + '}';
+    }
+    return JSON.stringify(value === undefined ? null : value);
+}
+
+const at = (v) => { const t = v == null ? NaN : new Date(v).getTime(); return Number.isFinite(t) ? t : null; };
+const testsOf = (p) => (p && p.tests ? { passed: Number(p.tests.passed) || 0, failed: Number(p.tests.failed) || 0 } : null);
+
+/** True when a version's ended_at is later than the stored one's (an unknown stored time is older than any). */
+function isNewer(storedEnd, incomingEnd) {
+    const next = at(incomingEnd);
+    if (next === null) return false;
+    const prior = at(storedEnd);
+    return prior === null || next > prior;
+}
+
+const named = (o, k) => Boolean(o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined);
+
+/**
+ * The report a newer version leaves, in cleanBody's shape. The title, the summary and the end time are required and
+ * always come from the version. Every other field the version names (a value, null or an empty list) replaces the
+ * stored one, so a tool can clear a field; a field it leaves out keeps what is stored. Inside the proof the same holds
+ * for tests, screenshots and the review, and a review that leaves its notes out keeps the stored notes.
+ */
+function nextVersion(before, body, clean) {
+    const b = body && typeof body === 'object' ? body : {};
+    const task = b.task && typeof b.task === 'object' ? b.task : {};
+    const prior = before.proof && typeof before.proof === 'object' ? before.proof : {};
+    let proof;
+    if (!named(b, 'proof')) {
+        proof = { tests: prior.tests || null, screenshots: prior.screenshots || [], review: prior.review || null };
+    } else if (!b.proof || typeof b.proof !== 'object') {
+        proof = { tests: null, screenshots: [], review: null };
+    } else {
+        const p = b.proof;
+        let review = named(p, 'review') ? clean.proof.review : (prior.review || null);
+        if (review && named(p, 'review') && !named(p.review, 'notes')) review = { ...review, notes: (prior.review && prior.review.notes) || null };
+        proof = {
+            tests: named(p, 'tests') ? clean.proof.tests : (prior.tests || null),
+            screenshots: named(p, 'screenshots') ? clean.proof.screenshots : (prior.screenshots || []),
+            review,
+        };
+    }
+    const pick = (key, fromClean, stored) => (named(b, key) ? fromClean : stored);
+    return {
+        ...clean,
+        task_title: clean.task_title,
+        task_url: named(task, 'url') ? clean.task_url : (before.task.url || null),
+        started_at: pick('started_at', clean.started_at, before.started_at),
+        ended_at: clean.ended_at,
+        worked_seconds: pick('worked_seconds', clean.worked_seconds, before.worked_seconds),
+        outcome: ['done', 'stopped', 'failed'].includes(b.outcome) ? b.outcome : before.outcome,
+        stopped_because: pick('stopped_because', clean.stopped_because, before.stopped_because || null),
+        summary: clean.summary,
+        timeline: pick('timeline', clean.timeline, before.timeline),
+        outputs: pick('outputs', clean.outputs, before.outputs),
+        proof,
+        cost_usd: pick('cost_usd', clean.cost_usd, before.cost_usd),
+        models: pick('models', clean.models, before.models),
+        highlights: pick('highlights', clean.highlights, before.highlights),
+    };
+}
+
+/**
+ * What a newer version changed, as plain facts: a field's name, and the old and new value only where that is a word or
+ * a count (outcome, tests, steps, outputs, time, cost, the review's verdict). Text is never copied into a revision:
+ * "the summary was rewritten" says it changed without keeping the old words.
+ */
+function changesBetween(before, after) {
+    const out = [];
+    const ifDiff = (field, a, b, withValues = true) => { if (canon(a) !== canon(b)) out.push(withValues ? { field, from: a, to: b } : { field }); };
+    ifDiff('title', before.task.title, after.task_title, false);
+    ifDiff('task_link', before.task.url || null, after.task_url, false);
+    ifDiff('summary', before.summary, after.summary, false);
+    ifDiff('outcome', before.outcome, after.outcome);
+    ifDiff('stopped_because', before.stopped_because || null, after.stopped_because, false);
+    ifDiff('worked_seconds', before.worked_seconds, after.worked_seconds);
+    if (at(before.started_at) !== at(after.started_at) || at(before.ended_at) !== at(after.ended_at)) out.push({ field: 'times' });
+    if (canon(before.timeline) !== canon(after.timeline)) out.push({ field: 'steps', from: before.timeline.length, to: after.timeline.length });
+    if (canon(before.outputs) !== canon(after.outputs)) out.push({ field: 'outputs', from: before.outputs.length, to: after.outputs.length });
+    ifDiff('tests', testsOf(before.proof), testsOf(after.proof));
+    const verdict = (p) => (p && p.review && p.review.verdict) || null;
+    ifDiff('review', verdict(before.proof), verdict(after.proof));
+    const notes = (p) => (p && p.review && p.review.notes) || null;
+    ifDiff('review_notes', notes(before.proof), notes(after.proof), false);
+    const shots = (p) => ((p && p.screenshots) || []);
+    if (canon(shots(before.proof)) !== canon(shots(after.proof))) out.push({ field: 'screenshots', from: shots(before.proof).length, to: shots(after.proof).length });
+    ifDiff('cost_usd', before.cost_usd, after.cost_usd);
+    ifDiff('models', before.models, after.models, false);
+    ifDiff('highlights', before.highlights, after.highlights, false);
+    return out;
 }
 
 /** A topic or a report's text as words: lower case, accents folded, punctuation and markup gone. */
@@ -434,4 +638,4 @@ function normalizeTopic(value) {
     return String(value || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-module.exports = { createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE, SOURCES, TASK_REF_RE };
+module.exports = { changesBetween, nextVersion, isNewer, createSessionReports, cleanBody, scrub, scrubDeep, rowToReport, normalizeTopic, ID_RE, SOURCES, TASK_REF_RE };

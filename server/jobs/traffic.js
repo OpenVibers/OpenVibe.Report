@@ -11,7 +11,7 @@ const { createVerifier } = require('../traffic/verify');
 
 function createTrafficJobs({ config = {}, store = null, log = console, collector = null } = {}) {
     const cfg = config.jobs || {};
-    const c = collector || (store ? createTrafficCollector({ store, file: cfg.trafficLog, verify: createVerifier(), log }) : null);
+    const c = collector || (store ? createTrafficCollector({ store, file: cfg.trafficLog, verify: createVerifier(), log, landings: config.trafficLandings === true }) : null);
     let timer = null;
     let lastPrune = 0;
 

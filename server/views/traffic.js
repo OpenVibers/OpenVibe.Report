@@ -295,4 +295,24 @@ ${reads ? `<section aria-labelledby="tf-reads-h"><h2 id="tf-reads-h">${glyph('fi
     return layout({ title: `${d.agent} on OpenVibe`, description: `What ${d.agent} asks OpenVibe's sites for, and how often.`, body, active: '/traffic', path: `${base}${days === 7 ? '' : `?days=${days}`}` });
 }
 
-module.exports = { overview, siteView, botView, stacked, folded, rightNow };
+/**
+ * Where arrivals land (plan card 108): staff only, never cached, never indexed. Each page section people opened on
+ * arriving, with the sources that sent them. Kept apart from the public site page, which never shows it.
+ */
+function arrivalsView({ data: d, days = 7 }) {
+    const base = `${siteHref(d.host)}/arrivals`;
+    const rows = d.pages.map((p) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><code>${esc(p.path)}</code></span>`
+        + `<span role="cell" data-l="Arrivals">${exact(p.arrivals)} <span class="tf-muted">${share(p.arrivals, d.total)}</span></span>`
+        + `<span role="cell" data-l="From" class="tf-chips">${p.sources.map((s) => `<span class="tf-chip">${esc(s.source)} <b>${fmt(s.requests)}</b></span>`).join('')}</span></div>`);
+    const list = rows.length
+        ? folded('<div class="rp-table" role="table" aria-label="Landing pages">', '<div class="rp-tr rp-th" role="row"><span role="columnheader">Page</span><span role="columnheader">Arrivals</span><span role="columnheader">From</span></div>', rows)
+        : '<p class="rp-fine">No arrival was counted on this site in this window. Counting starts when landing pages are switched on, and older days stay empty.</p>';
+    const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="${esc(siteHref(d.host))}">${esc(d.host)}</a> · Staff only</p><h1>Where people land</h1>
+<p class="rp-lede">The page each person opened first when they came from another site or typed the address, and where they came from.</p>${tabs(base, days)}</header>
+<section class="rp-tiles" aria-label="In this window">${tile('Arrivals', fmt(d.total))}${tile('Landing pages', exact(d.pageCount))}</section>
+<section aria-labelledby="tf-land-h"><h2 id="tf-land-h">${glyph('list')}Landing pages</h2>${list}</section>
+<p class="rp-fine">Private to staff and not on the public page or API. Counts only: a page by its section ("/c/*"), its source by site name. No address, no person, and nothing links one request to another, so there are no exit pages or visits here.</p>`;
+    return layout({ title: `${d.host}: where people land`, description: 'Staff only.', robots: 'noindex, nofollow', body, active: '/traffic', path: `${base}${days === 7 ? '' : `?days=${days}`}` });
+}
+
+module.exports = { overview, siteView, botView, arrivalsView, stacked, folded, rightNow };

@@ -14,6 +14,7 @@
  * A table that has no rows is an empty answer, never a made-up zero; the caller falls back to its own fixed list.
  */
 const { reportStats } = require('./analytics/query');
+const { hideSmallCounts } = require('./analytics/small-counts');
 
 const TTL_MS = 5 * 60 * 1000;
 const MIN_PEOPLE = 3;
@@ -33,20 +34,39 @@ function lastDaily(daily) {
     return Array.isArray(daily) && daily.length ? n(daily[daily.length - 1].n) : null;
 }
 
-/** One destination in the shape both lists use: a label, a URL, an icon id, a reason, and the numbers behind them. */
-function destination(kind, row) {
+/** The sum of the published days of a seven-day series (withheld days are null and left out); null without any. */
+function publishedWeek(daily) {
+    if (!Array.isArray(daily)) return null;
+    const shown = daily.slice(-7).map((p) => n(p && p.n)).filter((v) => v != null);
+    return shown.length ? shown.reduce((a, v) => a + v, 0) : null;
+}
+
+/**
+ * One destination in the shape both lists use: a label, a URL, an icon id, a reason, and the numbers behind them.
+ * `month` is the same destination in the thirty-day answer, after the small-count rule: the week before is read only
+ * from it, where those seven days are inside its window and were checked for a withheld day.
+ */
+function destination(kind, row, month = null) {
     const id = idOf(row && row.id);
     const url = httpsUrl(row && (row.url || (row.host ? `https://${row.host}/` : null)));
     const name = words(row && (row.name || row.short || row.id), 80);
     if (!id || !url || !name) return null;
-    const opens24 = n(row.opens_24h) ?? lastDaily(row.daily);
-    const opens7 = n(row.opens_7d) ?? n(row.pageviews);
-    const opensPrev7 = n(row.opens_prev_7d) ?? n(row.pageviews_prev);
+    // A field the small-count rule withheld is present and null: it stays null, never refilled from a fallback.
+    const own = (k) => Object.prototype.hasOwnProperty.call(row, k);
+    const opens24 = own('opens_24h') ? n(row.opens_24h) : lastDaily(row.daily);
+    const opens7 = own('opens_7d') ? n(row.opens_7d) : n(row.pageviews);
+    // Never the window total before (pageviews_prev) or its change: in a seven-day answer that is the week the
+    // thirty-day `daily` publishes day by day, so it would give a withheld day back.
+    const opensPrev7 = n(row.opens_prev_7d) ?? (month ? n(month.opens_prev_7d) : null);
     const uses24 = n(row.uses_24h);
     const uses7 = n(row.uses_7d);
-    const growth = n(row.growth_7d_pct) ?? n(row.change_pct) ?? change(opens7, opensPrev7);
+    const growth = opens7 != null && opensPrev7 != null
+        ? n(row.growth_7d_pct) ?? (month ? n(month.growth_7d_pct) : null) ?? change(opens7, opensPrev7)
+        : null;
     // Page views lead; a person is worth five opens, so a small, clearly-used tool is not buried under one huge site.
-    const score = (opens7 || 0) + (uses7 || 0) * 5;
+    // A week withheld for a small day ranks by its published days: a sum of shown numbers, so the score never
+    // carries a withheld count.
+    const score = (opens7 ?? publishedWeek(row.daily) ?? 0) + (uses7 || 0) * 5;
     if (score <= 0) return null;
     return {
         id, kind, name, url,
@@ -96,16 +116,26 @@ function createPopularity({ store = null, now = () => Date.now(), ttlMs = TTL_MS
     async function buildPopular() {
         if (!db && !statsOf) return null;
         let body;
-        try { body = await stats(7); } catch (err) { warn('popular stats', err); return null; }
+        // The same small-count rule as /api/v1/stats (plan 109): the opens, growth and score are built from the
+        // published numbers only, so a one-to-four count is not in this public, CORS-open answer either.
+        try { body = hideSmallCounts(await stats(7)); } catch (err) { warn('popular stats', err); return null; }
         if (!body || typeof body !== 'object') return null;
+        // The week before, for growth: the seven-day answer withholds it (its days are before that window), the
+        // thirty-day one publishes it when none of its days is withheld. Without it there is no growth, not a guess.
+        let month = null;
+        try { month = hideSmallCounts(await stats(30)); } catch (err) { warn('popular stats (30 days)', err); }
+        const monthOf = (key, id) => {
+            const list = month && Array.isArray(month[key]) ? month[key] : [];
+            return list.find((x) => x && x.id === id) || null;
+        };
         const candidates = [];
         for (const site of Array.isArray(body.sites) ? body.sites : []) {
             if (!site || site.id === 'network') continue;   // the account desk is not a destination
-            const item = destination('site', site);
+            const item = destination('site', site, monthOf('sites', site.id));
             if (item) candidates.push(item);
         }
         for (const tool of Array.isArray(body.tools) ? body.tools : []) {
-            const item = destination('tool', tool);
+            const item = destination('tool', tool, monthOf('tools', tool.id));
             if (item) candidates.push(item);
         }
         candidates.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));

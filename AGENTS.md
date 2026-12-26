@@ -95,7 +95,8 @@ Public, CORS `*`, `Cache-Control: public, max-age=120` (popularity 300), 120 req
 `/ai/leaderboard`, `/ai/models/:id`, `/ai/providers`, `/ai/compare`, `/ai/picks`, `/design-health`, `/ai/usage/open`.
 Person: `GET /me/stats?days=`, `PUT /me/stats/published`, `GET /u/:name/stats`, `/me/session-reports`,
 `/me/session-reports/unread` (the owner's unread count and newest unread report; opening `/s/:id` as the owner clears
-it), `/session-reports[/:id]`. Staff: `GET /ai/exchange?from=&to=` (only with `REPORT_AI_EXCHANGE=1`).
+it), `/session-reports[/:id]`. Staff: `GET /ai/exchange?from=&to=` (only with `REPORT_AI_EXCHANGE=1`); the page
+`/traffic/sites/:host/arrivals` (landing pages by source, only with `REPORT_TRAFFIC_LANDINGS=1`, never in the public API).
 Internal (loopback): `POST /internal/events`, `GET|POST /internal/shadow`, `GET /internal/metrics?scope=&id=&days=`,
 `GET /internal/channels/:channel/analytics` (creator analytics plus Billing revenue).
 

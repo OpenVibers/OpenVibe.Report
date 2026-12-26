@@ -13,6 +13,7 @@
  */
 const query = require('./query');
 const ingest = require('./ingest');
+const { hideSmallCounts } = require('./small-counts');
 
 function createAnalytics({ config = {}, store = null, network = null, billing = null, now = () => Date.now(), log = console, aiExchange = false } = {}) {
     const source = config.source === 'report' ? 'report' : 'network';
@@ -25,8 +26,10 @@ function createAnalytics({ config = {}, store = null, network = null, billing = 
 
     async function stats(days) {
         try {
-            if (source === 'report') return store ? await query.reportStats(store, days, { now }) : null;
-            return network && typeof network.stats === 'function' ? await network.stats(days) : null;
+            const data = source === 'report'
+                ? (store ? await query.reportStats(store, days, { now }) : null)
+                : (network && typeof network.stats === 'function' ? await network.stats(days) : null);
+            return hideSmallCounts(data);
         } catch (err) { warn('stats', err); return null; }
     }
 
