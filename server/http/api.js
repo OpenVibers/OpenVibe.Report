@@ -30,6 +30,7 @@ const { findCatalogModel, makerOf } = require('../data/ai-join');
 const rateLimit = require('express-rate-limit');
 const contracts = require('openvibe-contracts');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
+const { hideSmallCounts } = require('../analytics/small-counts');
 const { createServiceAuth, CAPS } = require('../auth');
 const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS, contractBody } = require('../analytics/ai-usage');
 const { contractDocument } = require('../me-stats');
@@ -291,7 +292,8 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
 
     r.get('/stats', async (req, res) => {
         const days = normaliseDays(req.query.days);
-        const stats = analytics ? await analytics.stats(days) : await network.stats(days);
+        // analytics.stats applies the small-count rule itself; only Network's bare answer needs it here.
+        const stats = analytics ? await analytics.stats(days) : hideSmallCounts(await network.stats(days));
         if (!stats) return notFound(req, res, 'report.stats_not_found', 'The open numbers did not answer for this window.');
         return res.json(stats);
     });
