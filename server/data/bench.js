@@ -15,14 +15,16 @@
  * Reads are public and held for sixty seconds in this process. A read that has answered once keeps its copy
  * for as long as Bench is down: the client answers the last good one with the moment it was read (`at`) and
  * `stale: true`, so a board page stays a page — never an error page. A read that has never answered is null
- * after one short log line. A kind id, benchmark id, board type or model name that cannot exist is refused
+ * after one short log line. An explicit unpublished rating is absent for six hours, not an outage.
+ * A kind id, benchmark id, board type or model name that cannot exist is refused
  * before any request is made.
  */
-const { trim, requestJson, TIMEOUT_MS } = require('./source');
+const { trim, requestJson, TIMEOUT_MS, warn } = require('./source');
 const { createClient } = require('openvibe-sdk/core');
 const { createCompareClient: createSdkBench } = require('openvibe-sdk/compare');
 
 const TTL_MS = 60_000;
+const UNPUBLISHED_RATING_TTL_MS = 6 * 60 * 60_000;
 const KIND_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const BENCHMARK_RE = /^bmk_[0-9A-HJKMNP-TV-Z]{26}$/;
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:+\/~\-]{0,119}$/;
@@ -66,6 +68,7 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     // The last good copy of every read, kept beyond its minute so a Bench outage never empties a page. Kinds and
     // boards are a fixed small set; models are capped, the oldest inserted out first.
     const boards = new Map();
+    const ratingReads = new Map();
     const models = new Map();
     const catalog = new Map();
     const results = new Map();
@@ -79,17 +82,25 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     async function read(store, key, path, label, cap, loader = null) {
         const atMs = clock();
         const hit = store.get(key);
-        if (hit && hit.atMs + TTL_MS > atMs) return { data: hit.data, at: hit.at, stale: false };
+        if (hit && hit.data !== null && hit.atMs + TTL_MS > atMs) return { data: hit.data, at: hit.at, stale: false };
         if (hit && hit.retryAtMs > atMs) return hit.data === null ? null : { data: hit.data, at: hit.at, stale: true };
         let data = null;
         if (loader) {
             try { data = await loader(); }
-            catch (err) { log.warn(`[report] ${label} unavailable: ${String(err.message || err).slice(0, 160)}`); }
+            catch (err) {
+                // Only the typed HTTP 404 from the public rating endpoint says a rating is not published.
+                // A transient error (even one carrying that code) must keep the last good board instead.
+                if (err && err.status === 404 && err.code === 'bench.kind_not_found') {
+                    keep(store, key, { data: null, atMs: 0, at: null, retryAtMs: clock() + UNPUBLISHED_RATING_TTL_MS }, cap);
+                    warn(log, `${label} not published; checking again in six hours`);
+                    return null;
+                }
+                log.warn(`[report] ${label} unavailable: ${String(err.message || err).slice(0, 160)}`);
+            }
         } else data = await requestJson(`${baseUrl}${path}`, { fetchImpl, log, timeoutMs, label });
         if (data === null) {
             if (hit) hit.retryAtMs = atMs + TTL_MS;
-            // A miss with nothing kept is kept too, for the same minute (11-28: a board Bench does not have, chat.willing's
-            // Elo, was asked for and logged on every page view, 31 times in six hours).
+            // Transient misses with nothing kept also pause for the same minute.
             else keep(store, key, { data: null, atMs: 0, at: null, retryAtMs: atMs + TTL_MS }, cap);
             return hit && hit.data !== null ? { data: hit.data, at: hit.at, stale: true } : null;
         }
@@ -106,9 +117,12 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
     /** One kind's board: { board: { kind_id, category, period, type, rows } }. */
     async function board(kindId, type = 'elo') {
         if (!isKindId(kindId) || !BOARD_TYPES.includes(type)) return null;
-        return read(
+        const key = `board:${kindId}:${type}`;
+        // Concurrent readers share one rating request, so an absent rating cannot log twice before it is cached.
+        if (type === 'elo' && ratingReads.has(key)) return ratingReads.get(key);
+        const request = read(
             boards,
-            `board:${kindId}:${type}`,
+            key,
             `/api/v1/boards/${encodeURIComponent(kindId)}?type=${type}`,
             `bench board (${kindId}, ${type})`,
             500,
@@ -117,6 +131,10 @@ function createBenchClient({ config = {}, fetchImpl = globalThis.fetch, log = co
                 return { ...data, board: { ...data.board, rows: (data.board?.rows || []).filter((row) => row.games >= 20) } };
             } : null,
         );
+        if (type !== 'elo') return request;
+        ratingReads.set(key, request);
+        try { return await request; }
+        finally { ratingReads.delete(key); }
     }
 
     /** One model across every kind: { model, ratings, entries, total_cost_usd }. */
