@@ -131,6 +131,10 @@ function load(env = process.env) {
             aiUsageIntervalMs: Math.max(60_000, int(env.REPORT_AI_USAGE_INTERVAL_MS, 60 * 60_000)),
             aiUsageRollupDays: Math.max(1, int(env.REPORT_AI_USAGE_ROLLUP_DAYS, 14)),
             aiUsageRetentionDays: Math.max(1, int(env.REPORT_AI_USAGE_RETENTION_DAYS, 90)),
+            // The raw event log (report_events, every topic): copies older than this many days are pruned (at least 7).
+            // Unset or 0 is off: nothing is pruned until an operator sets it (server/analytics/raw-events.js).
+            eventsRetentionDays: Math.max(0, int(env.REPORT_EVENTS_RETENTION_DAYS, 0)),
+            eventsPruneIntervalMs: Math.max(60_000, int(env.REPORT_EVENTS_PRUNE_INTERVAL_MS, 6 * 60 * 60_000)),
             // Traffic (plan AD.40): the host's nginx log of every request (snippets/ov-traffic.conf), read every minute.
             // No file (a laptop, a test) is no traffic, never an error.
             trafficLog: env.REPORT_TRAFFIC_LOG === '' ? null : (env.REPORT_TRAFFIC_LOG || '/var/log/nginx/ov-traffic.log'),

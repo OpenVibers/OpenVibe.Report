@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * The JSON API: every route answers the source's document as it came, CORS-open and public for two minutes; a bad
- * parameter or a missing source is a 404 problem+json without a source call; the per-address limit answers 429.
+ * The JSON API: every route answers the source's document as it came (the stats after the small-count rule),
+ * CORS-open and public for two minutes; a bad parameter or a missing source is a 404 problem+json without a source
+ * call; the per-address limit answers 429.
  */
 const assert = require('assert');
 const { boot, check, done, defaults } = require('./helpers/boot');
@@ -12,8 +13,18 @@ const { boot, check, done, defaults } = require('./helpers/boot');
     try {
         await check('every API route answers the source JSON with CORS and the two-minute cache', async () => {
             const d = defaults();
+            // The open stats answer is the source's document after the small-count rule (plan 109): the window
+            // before and every change against it are withheld (present and null), since a longer or an earlier
+            // answer publishes those days one by one. Every other number comes through as it came.
+            const openStats = {
+                ...d.stats,
+                totals: { ...d.stats.totals, pageviews_prev: null, change_pct: null },
+                sites: d.stats.sites.map((s) => ({ ...s, change_pct: null })),
+            };
+            assert.strictEqual(openStats.totals.pageviews, 77408);
+            assert.strictEqual(openStats.sites[0].pageviews, 32000);
             const routes = [
-                ['/api/v1/stats?days=30', d.stats],
+                ['/api/v1/stats?days=30', openStats],
                 ['/api/v1/rundown', d.rundown],
                 ['/api/v1/rundown/topics', d.topics],
                 ['/api/v1/rundown/t/seattle', d.topic],
