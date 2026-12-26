@@ -42,7 +42,7 @@ function recordId(line) {
     return createHash('sha256').update(line.endsWith('\r') ? line.slice(0, -1) : line).digest('base64url');
 }
 
-function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
+function createIncidentLedger(store, trafficEntry, { afterRead, keepAliveMs = 5000 } = {}) {
     function incidentHour(line) {
         const time = trafficEntry(line)?.t;
         return time >= FROM && time < TO ? hourOf(time) : null;
@@ -77,6 +77,20 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
                     VALUES (?, ?, 0, ?) ON CONFLICT (source) DO UPDATE SET inode = EXCLUDED.inode, lines = EXCLUDED.lines`).run(key, data, this.counted);
             },
         };
+    }
+
+    const inGap = (line) => incidentHour(line) !== null;
+
+    /**
+     * Keeps the transaction's connection in use while logs are read or crawlers are looked up: the database ends a
+     * transaction that asks nothing for half a minute, and one day's rotation takes longer than that to read.
+     */
+    async function awake(work) {
+        let asking = null;
+        const timer = setInterval(() => {
+            asking ||= Promise.resolve(store.db.prepare('SELECT 1 AS awake').get()).catch(() => {}).finally(() => { asking = null; });
+        }, keepAliveMs);
+        try { return await work(); } finally { clearInterval(timer); await asking; }
     }
 
     async function seedLegacy(file, cursor) {
@@ -122,7 +136,7 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
                     else if (time >= FROM) found.push([hourOf(time), recordId(line)]);
                 }
                 if (!resumed) break;
-                receipts.push(...found);
+                for (const receipt of found) receipts.push(receipt);   // hundreds of thousands: a spread overflows the stack
             }
             afterRead?.();
             for (const { name, stat } of opened) {
@@ -149,7 +163,7 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
         const mutex = await store.db.prepare('SELECT inode FROM report_traffic_cursor WHERE source = ? FOR UPDATE').get(MUTEX);
         if (mutex.inode !== 'pending') return;
         const cursor = await store.db.prepare("SELECT inode, position FROM report_traffic_cursor WHERE source = 'nginx'").get();
-        if (cursor) await seedLegacy(file, cursor);
+        if (cursor) await awake(() => seedLegacy(file, cursor));
         await store.db.prepare("UPDATE report_traffic_cursor SET inode = 'ready' WHERE source = ?").run(MUTEX);
     }
 
@@ -166,7 +180,7 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
         return selected;
     }
 
-    return { lock, hourLedger, filterLive };
+    return { lock, hourLedger, filterLive, inGap, awake };
 }
 
 module.exports = { createIncidentLedger, recordId, rotationName, hourOf, HOUR, FROM, TO, RETAINED_ROTATIONS };

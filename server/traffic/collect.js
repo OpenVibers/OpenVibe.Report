@@ -232,7 +232,6 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
     const incident = createIncidentLedger(store, trafficEntry);
     async function collectOnce() {
         if (!fs.existsSync(file)) return { skipped: 'no_log' };
-        await incident.lock(file);
         let st;
         try { st = fs.statSync(file); } catch { return { skipped: 'no_log' }; }
         const cur = await store.db.prepare('SELECT inode, position FROM report_traffic_cursor WHERE source = ?').get(SOURCE);
@@ -252,7 +251,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                 const end = Math.min(old.size, start + budget);
                 const buffer = readRange(oldPath, start, end, old.ino);
                 const got = wholeLines(buffer);
-                lines.push(...got.lines);
+                for (const line of got.lines) lines.push(line);   // a spread of a whole pass overflows the stack
                 budget -= got.used;
                 if (end < old.size) {
                     savedInode = String(old.ino);
@@ -266,10 +265,15 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         }
         if (savedInode === inode && budget > 0 && position < st.size) {
             const got = wholeLines(readRange(file, position, Math.min(st.size, position + budget), st.ino));
-            lines.push(...got.lines);
+            for (const line of got.lines) lines.push(line);
             position += got.used;
         }
-        const rows = await aggregate(await incident.filterLive(lines));
+        // Only records of the December gap are shared with the archive replay (scripts/traffic-backfill.js). A pass
+        // without one never takes its lock or reads the old rotations: on 2026-12-26 that reading, inside this
+        // transaction, outlived the connection's idle limit, and Report counted no traffic for twelve hours.
+        const shared = lines.some(incident.inGap);
+        if (shared) await incident.lock(file);
+        const rows = await aggregate(shared ? await incident.filterLive(lines) : lines);
         await writeRows(rows);
         await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines, updated_at) VALUES (?, ?, ?, ?, now())
             ON CONFLICT (source) DO UPDATE SET inode = EXCLUDED.inode, position = EXCLUDED.position, lines = report_traffic_cursor.lines + EXCLUDED.lines, updated_at = now()`)

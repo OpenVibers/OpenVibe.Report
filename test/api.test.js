@@ -13,14 +13,9 @@ const { boot, check, done, defaults } = require('./helpers/boot');
     try {
         await check('every API route answers the source JSON with CORS and the two-minute cache', async () => {
             const d = defaults();
-            // The open stats answer is the source's document after the small-count rule (plan 109): the window
-            // before and every change against it are withheld (present and null), since a longer or an earlier
-            // answer publishes those days one by one. Every other number comes through as it came.
-            const openStats = {
-                ...d.stats,
-                totals: { ...d.stats.totals, pageviews_prev: null, change_pct: null },
-                sites: d.stats.sites.map((s) => ({ ...s, change_pct: null })),
-            };
+            // The open stats answer is the source's document after the small-count rule (plan 109): nothing in it is
+            // small, so every number and every change comes through as it came.
+            const openStats = d.stats;
             assert.strictEqual(openStats.totals.pageviews, 77408);
             assert.strictEqual(openStats.sites[0].pageviews, 32000);
             const routes = [

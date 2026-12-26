@@ -213,6 +213,33 @@ const line = (time, url = '/') => JSON.stringify({
             assert.deepEqual(await byHour(), expected);
         });
 
+        await check('a pass without a record of the gap neither takes the replay lock nor reads an old rotation, however many lines it has', async () => {
+            await prep(`TRUNCATE report_traffic_cursor, report_traffic_days, report_traffic_hours,
+                report_traffic_sources, report_traffic_countries, report_traffic_clients, report_traffic_ai_days`).run();
+            const log = path.join(dir, 'busy.log');
+            const later = line('2026-12-26T07:48:00Z', '/robots.txt');
+            fs.writeFileSync(log, later);
+            fs.writeFileSync(log + '.2.gz', 'not gzip: reading it would fail the pass');
+            const live = createTrafficCollector({ store, file: log, recent: null, maxBytes: 256 * 1024 * 1024 });
+            assert.equal((await live.runOnce()).lines, 1);
+            fs.appendFileSync(log, later.repeat(200_000));   // a spread of this many arguments overflows the stack
+            assert.equal((await live.runOnce()).lines, 200_000);
+            assert.equal(await rows('report_traffic_days'), 200_001);
+            assert.deepEqual((await prep("SELECT source FROM report_traffic_cursor").all()).map((r) => r.source), ['nginx']);
+        });
+
+        await check('a long read inside the transaction keeps its connection in use', async () => {
+            const { createIncidentLedger } = require('../server/traffic/incident-backfill');
+            const { trafficEntry } = require('../server/traffic/collect');
+            let asked = 0;
+            const quiet = { db: { prepare: (sql) => ({ get: async () => { asked += 1; assert.match(sql, /SELECT 1/); return {}; } }) } };
+            const ledger = createIncidentLedger(quiet, trafficEntry, { keepAliveMs: 5 });
+            assert.equal(await ledger.awake(async () => { while (asked < 3) await new Promise((r) => setImmediate(r)); return 'read'; }), 'read');
+            const after = asked;
+            await new Promise((r) => setTimeout(r, 25));
+            assert.equal(asked, after, 'nothing is asked once the work is over');
+        });
+
         await check('seeding the legacy receipts refuses logs that rotate while it reads them', async () => {
             await prep(`TRUNCATE report_traffic_cursor, report_traffic_days, report_traffic_hours,
                 report_traffic_sources, report_traffic_countries, report_traffic_clients, report_traffic_ai_days`).run();
