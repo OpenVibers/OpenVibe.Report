@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * Every page route: 200 with stub data, its own canonical and the two-minute public cache; a bad path parameter is a
+ * Every page route: 200 with stub data and its own canonical; public pages have the two-minute cache, while an
+ * after-show with Billing-dependent payment content is private and uncached. A bad path parameter is a
  * 404 without a source call; a source that answers nothing is a 404 (the home leaves that part out); every dynamic value is escaped.
  */
 const assert = require('assert');
@@ -19,15 +20,15 @@ const { boot, check, done, defaults } = require('./helpers/boot');
             ['/rundown/t/seattle', ['Seattle', 'A headline', 'A take']],
             ['/rundown/e/7', ['A written-up stream', 'The logline.', 'A segment']],
             ['/rundown/s/goosely', ['goosely', 'A written-up stream', 'Seattle']],
-            ['/after-show/7', ['Seattle Today', 'After-show report', '>@goosely</a>']],
+            ['/after-show/7', ['Seattle Today', 'After-show report', '>@goosely</a>'], 'private, no-store'],
             ['/c/goosely', ['goosely', 'Seattle Today', 'A tiny but mighty vibe', 'Grade A']],
         ];
-        for (const [path, expected] of pages) {
-            await check(`GET ${path}: 200 text/html, public for two minutes, the model in the page`, async () => {
+        for (const [path, expected, cache = 'public, max-age=120'] of pages) {
+            await check(`GET ${path}: 200 text/html, ${cache}, the model in the page`, async () => {
                 const r = await t.get(path);
                 assert.strictEqual(r.status, 200);
                 assert.match(r.headers.get('content-type') || '', /^text\/html/);
-                assert.strictEqual(r.headers.get('cache-control'), 'public, max-age=120');
+                assert.strictEqual(r.headers.get('cache-control'), cache);
                 assert.ok(r.text.startsWith('<!doctype html>'), 'not a whole document');
                 assert.match(r.text, /<meta name="robots" content="index, follow">/);
                 for (const value of expected) assert.ok(r.text.includes(value), `missing ${value}`);

@@ -113,6 +113,7 @@ const sessionReports = {
         sso,
         analytics,
         aiUsage,
+        billing: { paymentsOpen: async () => true },
         sessionReports,
         env: { REPORT_NETWORK_USERNAMES: '1', OV_NETWORK_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }) },
     });
