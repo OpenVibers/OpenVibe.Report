@@ -46,6 +46,10 @@ const views = require('../server/views');
     });
     assert.ok(html.includes('Views and engaged viewers'), 'the room has a views section');
     assert.ok(html.includes('Top items') && html.includes('Site engagement is in the site table below.'));
+    const siteRow = JSON.parse(/<script id="rp-site-data" type="application\/json">([^<]+)<\/script>/.exec(html)[1]);
+    assert.deepStrictEqual(siteRow.map((r) => [r.id, r.mediaViews, r.engaged, r.previewShare, r.peak]), [['network', 120, 40, 50, 3]],
+        'media-site-measures-survive: Media\'s site row is kept with every measure when Network lists no sites');
+    assert.ok(html.includes('<td>120</td><td>40</td><td>50%</td><td>3</td>'), 'and the table shows them');
     assert.ok(!html.includes('Top creators') && !html.includes('rp-v-creator'));
     const legacyOnly = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },

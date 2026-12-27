@@ -54,6 +54,7 @@ const { createViewsClient } = require('../server/data/views');
                 } else {
                     assert.match(r.text, /Top items/);
                     assert.match(r.text, /Site engagement is in the site table below/);
+                    assert.match(r.text, kind === 'html' ? /OpenVibe\.Network<\/span><\/td>(<td>[^<]*<\/td>)*<td>120<\/td><td>50%<\/td>/ : /OpenVibe\.Network \|[^\n]*\| 120 \| 50% \|/, 'the Media-only site row itself is on the page, with its measures');
                     assert.doesNotMatch(r.text, /Top creators|rp-v-creator/);
                 }
             });
