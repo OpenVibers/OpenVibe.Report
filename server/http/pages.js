@@ -157,6 +157,8 @@ function createPageRoutes(ctx) {
     const chartNow = ctx.now || Date.now;
     const { live, bench, sessionReports, viewsData } = ctx;
     const r = express.Router();
+    const paymentsOpen = async () => ctx.billing && typeof ctx.billing.paymentsOpen === 'function'
+        ? await ctx.billing.paymentsOpen().catch(() => false) === true : false;
     const publicPages = ctx.publicPages || createPublicPages(ctx);
     const numbers = async (days) => (ctx.analytics ? ctx.analytics.stats(days) : hideSmallCounts(await ctx.network.stats(days)));
     const datasetFor = async (req) => {
@@ -491,7 +493,7 @@ function createPageRoutes(ctx) {
         const id = streamIdOf(req.params.streamId);
         const recap = await live.recap(id);
         if (!recap) return notFound(req, res, onLive(`/recap/${id}`));
-        return send(req, res, views.recap({ recap }));
+        return send(req, res, views.recap({ recap, paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
     });
 
     // A person's stats (the owner, 2026-11-09): /me is private and signed in only, with a switch per section; /u/<name>
@@ -504,7 +506,7 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         try {
             const doc = await ctx.meStats.compute({ user, token: req.token, days });
-            return send(req, res, views.me({ user, doc, days, chartNow: chartNow() }), 200, 'private, no-store');
+            return send(req, res, views.me({ user, doc, days, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
         } catch (err) {
             ctx.log.error('[OpenVibe.Report] the /me page failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return send(req, res, views.meError({ user }), 500, 'private, no-store');
@@ -624,7 +626,7 @@ function createPageRoutes(ctx) {
                 viewsHtml = '';
             }
         }
-        return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
     });
 
     r.get('/u/:username', async (req, res) => {
@@ -654,7 +656,7 @@ function createPageRoutes(ctx) {
                     viewsHtml = '';
                 }
             }
-            return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
+            return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
         }
         // No me-stats snapshot: the same resolved subject decides consent and the creator's view numbers.
         if (resolved.current.toLowerCase() !== username.toLowerCase()) {
@@ -717,7 +719,7 @@ function createPageRoutes(ctx) {
             const on = await sessionReports.refreshOnSource(subject);
             refresh = on == null ? 'unknown' : on;
         }
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, refresh, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, refresh, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {
