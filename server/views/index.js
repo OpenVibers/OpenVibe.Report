@@ -682,7 +682,69 @@ function chatSection(chat) {
         + `${rows ? `<div class="rp-table" role="table" aria-label="Chat by day"><div class="rp-tr rp-th" role="row"><span role="columnheader">Day</span><span role="columnheader">Opens</span><span role="columnheader">New people</span><span role="columnheader">Chatters</span></div>${rows}</div>` : ''}</section>`;
 }
 
-function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null } = {}) {
+function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, speedDay, overview: o }) {
+    const range = o.range, net = o.network, traffic = o.traffic, before = o.trafficPrevious;
+    const pace = { chartNow, observedAt: d.generated_at };
+    const periodWords = { today: 'Today', week: '7 days', month: '28 days', quarter: '90 days', year: 'A year', custom: 'Own dates' };
+    const params = (period, extra = {}) => {
+        const q = new URLSearchParams({ period, compare: range.compare ? '1' : '0', ...extra });
+        return `/stats?${q.toString()}`;
+    };
+    const links = Object.keys(periodWords).map((period) => `<a href="${esc(params(period, period === 'custom' ? { from: range.from, to: range.to } : {}))}"${range.period === period ? ' aria-current="page"' : ''}>${esc(periodWords[period])}</a>`).join('');
+    const diff = (current, previous) => !range.compare ? '' : current == null || previous == null ? 'Comparison unavailable' : previous > 0
+        ? `${current >= previous ? '+' : ''}${Math.round((current - previous) * 100 / previous)}% vs the period before` : 'No previous count';
+    const source = (name) => `<span class="rp-metric-source">${esc(name)} · ${esc(range.from)} to ${esc(range.to)} UTC</span>`;
+    const metric = (id, label, count, previous, points, where, note = '') => `<a class="rp-tile rp-overview-metric" href="#${esc(id)}">
+<span class="rp-tile-l">${esc(label)}</span><b class="rp-tile-v">${count == null ? 'We do not count this yet' : exact(count)}</b>
+<span class="rp-tile-s">${esc(note || diff(count, previous))}</span>${source(where)}
+${points ? spark(points, { pace, label: `${label} by day`, preserve: true }) : ''}</a>`;
+    const gapNote = net && net.pageviews_gap ? 'Counting gap on Dec 26; comparison unavailable' : '';
+    const personDays = net && net.visitors_daily;
+    const totalRequests = traffic && traffic.health ? traffic.health.reduce((n, h) => n + h.requests, 0) : null;
+    const errors = traffic && traffic.health ? traffic.health.reduce((n, h) => n + h.errors, 0) : null;
+    const errorsBefore = before && before.health ? before.health.reduce((n, h) => n + h.errors, 0) : null;
+    const avgMs = totalRequests ? Math.round(traffic.health.reduce((n, h) => n + h.requests * (h.avg_ms || 0), 0) / totalRequests) : null;
+    const topSources = traffic && traffic.sources || [];
+    const topPages = traffic && traffic.pages || [];
+    const current = new URLSearchParams({ period: range.period, compare: range.compare ? '1' : '0' });
+    if (range.period === 'custom') { current.set('from', range.from); current.set('to', range.to); }
+    const header = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>What happened on OpenVibe</h1>
+<p class="rp-lede">${esc(range.from)} to ${esc(range.to)} UTC. Each number names its source and period. Visitor totals add each site's daily distinct count; a returning person can appear on another day or site. Counts only, never a person's record.</p>
+<nav class="rp-tabs rp-period-tabs" aria-label="Time range">${links}</nav>
+<form class="rp-overview-controls" action="/stats" method="get"><input type="hidden" name="period" value="${esc(range.period)}">${range.period === 'custom' ? `<label>From <input type="date" name="from" value="${esc(range.from)}" required></label><label>To <input type="date" name="to" value="${esc(range.to)}" required></label>` : ''}
+<label>Compare with the period before <select name="compare"><option value="1"${range.compare ? ' selected' : ''}>On</option><option value="0"${!range.compare ? ' selected' : ''}>Off</option></select></label><button class="rp-btn" type="submit">Apply</button></form></header>`;
+    if (!net) return layout({ title: 'OpenVibe analytics', description: 'OpenVibe site analytics.', active: '/stats', path: `/stats?${current}`,
+        body: `${header}<p class="rp-fine">The selected period is not available from the configured counting source yet.</p>` });
+    const visitors = `<section id="visitors" aria-labelledby="rp-visitors-h"><h2 id="rp-visitors-h">People and bots</h2>
+<div class="rp-tiles">${metric('visitor-chart', 'Site visitor-days', net.visitors, net.visitors_prev, personDays, 'Network', net.visitors_prev == null && net.pageviews_gap ? gapNote : '')}
+${metric('bots-chart', 'Bot requests', traffic && traffic.bot_requests, before && before.bot_requests, traffic && traffic.bots_daily, 'Report nginx')}</div>
+<p class="rp-fine">Network counts a visitor once per site per UTC day. This is a sum of those daily counts, across ${exact(net.visitors_sites_counted)} sites; it is not a distinct count across sites or days. OpenVibe.Live does not supply a daily visitor curve yet. Bots are requests, not visitors, and never enter the visitor count.</p></section>`;
+    const where = `<section id="sources" aria-labelledby="rp-source-h"><h2 id="rp-source-h">Where they came from</h2><p class="rp-fine">Referring sources of requests to people-facing pages, counted by Report's server log. A source names requests, not distinct people.</p>
+${topSources.length ? `<ol class="rp-overview-list">${topSources.map((r) => `<li><span>${esc(r.source || 'Direct or unknown')}</span><b>${exact(r.requests)}</b></li>`).join('')}</ol>` : '<p>We do not count this yet for the selected period.</p>'}</section>`;
+    const looked = `<section id="looked" aria-labelledby="rp-looked-h"><h2 id="rp-looked-h">What they looked at</h2>
+<div class="rp-tiles">${metric('views-chart', 'Page views', net.pageviews, net.pageviews_prev, net.pageviews_daily, 'Network', gapNote)}
+${metric('requests-chart', 'People page requests', traffic && traffic.people_requests, before && before.people_requests, traffic && traffic.people_daily, 'Report nginx')}</div>
+<p class="rp-fine">Page views come from the browser counter. Page requests come from server logs and can differ. December 26 has a counter gap, shown as a gap in the chart.</p>
+${topPages.length ? `<h3>Pages opened most</h3><ol class="rp-overview-list">${topPages.map((r) => `<li><span>${esc(r.host)}${esc(r.path)}</span><b>${exact(r.requests)}</b></li>`).join('')}</ol>` : '<p>We do not count page paths for this period yet.</p>'}</section>`;
+    const actions = `<section id="actions" aria-labelledby="rp-action-h"><h2 id="rp-action-h">What they did</h2><div class="rp-tiles">${metric('signup-chart', 'New accounts', net.accounts && net.accounts.new, net.accounts && net.accounts.prev, net.accounts && net.accounts.daily, 'Network')}</div>
+<p class="rp-fine">We do not count period-matched went-live, chatted, posted, uploaded or played totals across every site yet. The sections below show the available Live and Media counts with their own source windows.</p></section>`;
+    const health = `<section id="health" aria-labelledby="rp-health-h"><h2 id="rp-health-h">Speed and health</h2><div class="rp-tiles">
+${metric('errors-chart', 'Server error requests', errors, errorsBefore, traffic && traffic.errors_daily, 'Report nginx')}
+${metric('speed-chart', 'Average answer time, ms', avgMs, null, traffic && traffic.speed_daily, 'Report nginx')}</div>
+<p class="rp-fine">Server response time includes all request classes. ${d.totals && d.totals.services ? `${exact(d.totals.services.up)} of ${exact(d.totals.services.checked)} services answered their latest Network health check.` : 'We do not have a current service health count.'}</p>${speedSection(speed, speedDay)}</section>`;
+    const chart = (id, heading, points) => `<section id="${esc(id)}" aria-labelledby="${esc(id)}-h"><h2 id="${esc(id)}-h">${esc(heading)}</h2>${points && points.length > 1 ? bars(points, heading, { pace }) : '<p class="rp-fine">A daily curve is not available for this period.</p>'}</section>`;
+    const charts = chart('visitor-chart', 'Site visitor-days by day', personDays) + chart('bots-chart', 'Bot requests by day', traffic && traffic.bots_daily)
+        + chart('views-chart', 'Page views by day', net.pageviews_daily) + chart('requests-chart', 'People page requests by day', traffic && traffic.people_daily)
+        + chart('signup-chart', 'New accounts by day', net.accounts && net.accounts.daily) + chart('errors-chart', 'Server error requests by day', traffic && traffic.errors_daily)
+        + chart('speed-chart', 'Average answer time by day', traffic && traffic.speed_daily);
+    const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at)}
+${viewsSection(v)}${chatSection(chatViews)}${charts}<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
+    return layout({ title: 'OpenVibe analytics', description: 'Visitor, traffic, action and health counts across OpenVibe.', body,
+        active: '/stats', path: `/stats?${current}`, agent: true, jsonLd: [networkDataset()] });
+}
+
+function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null, overview = null } = {}) {
+    if (overview) return statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, speedDay, overview });
     const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
     // 12-13 (the owner: openvibe.network/stats and openvibe.report/stats "should not these just be unified?"): this is the
     // one page; Network's /stats sends people here. What only Network's page had came along: the Accounts and OpenCoins
