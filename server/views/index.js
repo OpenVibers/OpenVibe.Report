@@ -298,26 +298,28 @@ document.addEventListener('DOMContentLoaded', function () { try { if (window.Ope
 // ── Charts: server-drawn SVG, crisp at any size, each with its numbers for screen readers ──
 const chartPace = require('./chart-pace');
 function bars(points, label, { h = 140, pace = null } = {}) {
-    const pts = (points || []).filter((p) => p && n(p.n) != null).map((p) => ({
-        key: p.day, n: Number(p.n), time: chartPace.bucketStart(p.day, 'day'),
+    const pts = (points || []).filter((p) => p && (p.gap || n(p.n) != null)).map((p) => ({
+        key: p.day, n: p.gap ? null : Number(p.n), gap: !!p.gap, time: chartPace.bucketStart(p.day, 'day'),
         b: pace ? chartPace.bucket(p.day, pace) : { state: 'complete', factor: 1 },
     })).filter((p) => Number.isFinite(p.time)).sort((a, b) => a.time - b.time);
     if (pts.length < 2) return '';
-    const max = Math.max(1, ...pts.filter((p) => chartPace.visible(p.b)).map((p) => chartPace.plotted(p.n, p.b)));
+    const max = Math.max(1, ...pts.filter((p) => !p.gap && chartPace.visible(p.b)).map((p) => chartPace.plotted(p.n, p.b)));
     const t0 = pts[0].time, t1 = pts[pts.length - 1].time;
     const spanDays = Math.max(1, (t1 - t0) / 86400000);
     const bw = Math.min(12, 90 / (spanDays + 1));
-    const labelFor = (p) => `${day(p.key)}: ${exact(p.n)}${p.b.state === 'pace' ? ` so far; on pace for ${exact(chartPace.estimate(p.n, p.b))}` : ''}`;
+    const labelFor = (p) => p.gap ? `${day(p.key)}: counting gap` : `${day(p.key)}: ${exact(p.n)}${p.b.state === 'pace' ? ` so far; on pace for ${exact(chartPace.estimate(p.n, p.b))}` : ''}`;
     const cols = pts.map((p) => {
         if (!chartPace.visible(p.b)) return '';
-        const bh = Math.max(1.5, (chartPace.plotted(p.n, p.b) / max) * (h - 18));
         const x = ((p.time - t0) / Math.max(1, t1 - t0)) * (100 - bw);
+        if (p.gap) return `<rect data-date="${esc(p.key)}" class="rp-chart-gap" x="${x.toFixed(2)}%" y="8" width="${bw.toFixed(2)}%" height="${h - 16}" rx="3" fill="none" stroke-dasharray="4 3"><title>${esc(labelFor(p))}</title></rect>`;
+        const bh = Math.max(1.5, (chartPace.plotted(p.n, p.b) / max) * (h - 18));
         const cls = p.b.state === 'pace' ? ' class="rp-chart-pace" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"' : '';
         return `<rect data-date="${esc(p.key)}"${cls} x="${x.toFixed(2)}%" y="${(h - bh).toFixed(1)}" width="${bw.toFixed(2)}%" height="${bh.toFixed(1)}" rx="3"><title>${esc(labelFor(p))}</title></rect>`;
     }).join('');
     const first = pts[0], last = pts[pts.length - 1], legend = chartPace.todayNote(pts.map((p) => p.b));
+    const gapNote = pts.some((p) => p.gap) ? 'Dec 26: the page counter was silent for part of the day. The measured count remains in the API; the chart shows a gap.' : '';
     return `<figure class="rp-bars"><svg viewBox="0 0 100 ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(`${label}: ${pts.filter((p) => chartPace.visible(p.b)).map(labelFor).join(', ')}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>`
-        + `<figcaption><span>${esc(day(first.key))}</span><span>${esc(day(last.key))}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>`;
+        + `<figcaption><span>${esc(day(first.key))}</span><span>${esc(day(last.key))}</span></figcaption>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}${gapNote ? `<p class="rp-pace-note">${esc(gapNote)}</p>` : ''}</figure>`;
 }
 function spark(points, { pace = null, label = '', preserve = false, describe = null, separator = '; ' } = {}) {
     const W = 240, H = 56;
@@ -559,7 +561,39 @@ function viewsSection(v) {
     const items = v.items && v.items.rows || [];
     const sites = v.sites && v.sites.rows || [];
     if (!items.length && !sites.length) return '';
-    return viewSectionMarkup(viewTable('Top items', items, 'item') + viewTable('By site', sites, 'site'));
+    return viewSectionMarkup(viewTable('Top items', items, 'item') + (sites.length ? '<p class="rp-fine">Site engagement is in the site table below.</p>' : ''));
+}
+
+function statsSiteTable(sites, mediaSites, days, observedAt) {
+    const media = new Map((mediaSites || []).map((row) => [String(row.site || row.id), row]));
+    const rows = (sites || []).filter((site) => site && site.name).map((site) => {
+        const mediaId = site.id === 'media-hub' ? 'video' : site.id;
+        const counted = media.get(mediaId) || {};
+        const daily = (Array.isArray(site.daily) ? site.daily : []).filter((point) => point && point.day !== String(observedAt || '').slice(0, 10));
+        const gap = daily.some((point) => point.day === '2026-12-26');
+        return {
+            name: site.name, host: site.host, id: site.id, url: site.url, iconUrl: appIcon.faviconUrl(site.icon || site.id),
+            people: site.unique_visitors == null ? null : Number(site.unique_visitors),
+            views: site.pageviews == null ? null : Number(site.pageviews),
+            change: gap || site.change_pct == null ? null : Number(site.change_pct),
+            engaged: counted.engaged == null ? null : Number(counted.engaged),
+            trend: daily.filter((point) => point.day < (gap ? '2026-12-26' : '9999-12-31'))
+                .filter((point) => point.n != null).map((point) => Number(point.n)).filter(Number.isFinite),
+            trendAfter: gap ? daily.filter((point) => point.day > '2026-12-26' && point.n != null).map((point) => Number(point.n)).filter(Number.isFinite) : [],
+            gap,
+        };
+    });
+    if (!rows.length) return '';
+    const payload = JSON.stringify(rows).replace(/</g, '\\u003c');
+    const fields = [
+        ['people', 'People'], ['views', 'Page views'], ['change', 'Change'], ['engaged', 'Engaged'],
+    ].filter(([key]) => rows.some((row) => row[key] != null));
+    const fallback = `<table class="ovm-table"><caption>${rows.length} sites</caption><thead><tr><th scope="col">Site</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr><td><a class="rp-site-link" href="${esc(row.url || '#')}"><img src="${esc(row.iconUrl)}" width="26" height="26" alt="">${esc(row.name)}</a></td>${fields.map(([key]) => `<td>${row[key] == null ? 'We do not count this yet' : key === 'change' ? `${row[key] > 0 ? '+' : ''}${exact(row[key])}%` : exact(row[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    return `<section id="sites" class="rp-site-table-section" aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2>
+<p class="rp-fine">${esc(days)} days. People and page views: Network. Engaged viewers: Media. The small curve shows daily site opens; December 26 has a counting gap.</p>
+<label class="rp-site-search">Find a site <input id="rp-site-search" type="search" autocomplete="off" placeholder="Search sites" aria-controls="rp-site-table"></label>
+<div id="rp-site-table" class="ovm-table-wrap">${fallback}</div><script id="rp-site-data" type="application/json">${payload}</script>
+<script src="${esc(ovServe.url('ov-metrics.js'))}" defer></script><script src="${esc(asset('js/stats-sites.js'))}" defer></script></section>`;
 }
 
 function creatorViewsSection(v) {
@@ -655,17 +689,16 @@ function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, ch
     // trend chips, the OpenCoins section, the busiest routes and the note on what accounts leave out.
     const change = (now, before) => (now == null || before == null || !Number(before) ? null : Math.round(((Number(now) - Number(before)) / Number(before)) * 100));
     const pace = { chartNow, observedAt: d.generated_at };
+    // Network's page counter was silent for part of Dec 26. Keep its measured number in JSON and tables, but never
+    // draw it as a completed low day or present a period comparison containing it as a reliable change.
+    const viewDays = (d.pageviews_daily || []).map((point) => point && point.day === '2026-12-26' ? { ...point, n: null, gap: true } : point);
+    const viewGap = viewDays.some((point) => point && point.gap);
     const busy = (d.busiest_pages_24h || []).slice(0, 20).map((r) => `<div class="rp-tr" role="row"><span role="cell"><code>${esc(r.route)}</code></span><span role="cell" data-l="Service">${esc(r.service)}</span><span role="cell" data-l="Requests">${exact(r.requests)}</span></div>`).join('');
     const tabs = [7, 30, 90].map((x) => `<a href="/stats?days=${x}"${Number(days) === x ? ' aria-current="page"' : ''}>${x} days</a>`).join('');
-    const sites = (d.sites || []).filter((s) => s && s.name).map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(s.url || '#')}">${esc(s.name || s.short)}</a><small>${esc(s.host || '')}</small></span>`
-        + `<span role="cell" data-l="Page views">${s.pageviews == null ? '—' : exact(s.pageviews)} ${pct(s.change_pct)}</span>`
-        + `<span role="cell" data-l="Visitors">${s.unique_visitors == null ? '—' : exact(s.unique_visitors)}</span>`
-        + `<span role="cell" data-l="Requests, 24 h">${s.traffic_24h && s.traffic_24h.requests != null ? fmt(s.traffic_24h.requests) : '—'}</span>`
-        + `<span role="cell" data-l="95% answered in">${s.traffic_24h && s.traffic_24h.p95_ms != null ? `${exact(s.traffic_24h.p95_ms)} ms` : '—'}</span></div>`).join('');
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Every OpenVibe site's numbers</h1>
 <p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p>${shareButton(`Every OpenVibe site's numbers, ${days} days`, statsShareAnswer(d, days))}</p></header>
 <section class="rp-tiles" aria-label="Across the network">
-${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), pct(T.change_pct), spark(d.pageviews_daily, { pace, label: 'Page views a day', preserve: true }))}
+${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), viewGap ? 'Comparison unknown: counting gap Dec 26' : pct(T.change_pct), spark(viewDays, { pace, label: 'Page views a day', preserve: true }))}
 ${A ? tile('Accounts', exact(A.total), A.new != null ? `+${exact(A.new)} in ${d.window_days || days} days ${pct(change(A.new, A.prev))}` : '') : ''}
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="https://openvibe.network/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), T.sites_open ? `${exact(T.sites_open)} sites` : '') : ''}
@@ -674,9 +707,8 @@ ${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(
 </section>
 ${viewsSection(v)}
 ${chatSection(chatViews)}
-${d.pageviews_daily && d.pageviews_daily.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(d.pageviews_daily, 'Page views a day', { pace })}</section>` : ''}
-${sites ? `<section aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2><p class="rp-fine">Most visited first over ${esc(d.window_days || days)} days; requests and speed (95% of answers were at least this fast) over the last 24 hours.</p>
-<div class="rp-table" role="table" aria-label="Every site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Page views</span><span role="columnheader">Visitors</span><span role="columnheader">Requests, 24 h</span><span role="columnheader">95% answered in</span></div>${sites}</div></section>` : ''}
+${viewDays.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(viewDays, 'Page views a day', { pace })}</section>` : ''}
+${statsSiteTable(d.sites, v && v.sites && v.sites.rows, d.window_days || days, d.generated_at)}
 ${L ? `<section aria-labelledby="rp-live-h"><h2 id="rp-live-h">OpenVibe.Live</h2><div class="rp-minis">${[['Streamers', L.streamers], ['Streams', L.streams], ['Hours watched', L.hours_watched], ['Chat messages', L.messages], ['Recordings', L.vods], ['Clips', L.clips], ['AI moments', L.ai_moments]].filter(([, v]) => n(v)).map(([l, v]) => `<div><b>${fmt(v)}</b><span>${esc(l)}</span></div>`).join('')}</div></section>` : ''}
 ${speedSection(speed, speedDay)}
 ${A && A.daily && A.daily.length > 1 ? `<section aria-labelledby="rp-acc-h"><h2 id="rp-acc-h">New accounts a day</h2>${bars(A.daily, 'New accounts a day', { h: 110, pace })}</section>` : ''}

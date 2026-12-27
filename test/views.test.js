@@ -45,7 +45,7 @@ const views = require('../server/views');
         },
     });
     assert.ok(html.includes('Views and engaged viewers'), 'the room has a views section');
-    assert.ok(html.includes('Top items') && html.includes('By site'));
+    assert.ok(html.includes('Top items') && html.includes('Site engagement is in the site table below.'));
     assert.ok(!html.includes('Top creators') && !html.includes('rp-v-creator'));
     const legacyOnly = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
