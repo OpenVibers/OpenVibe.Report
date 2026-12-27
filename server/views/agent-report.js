@@ -115,7 +115,11 @@ function view(data,options,query={}){
     const apiCols=[['Site · template',r=>(r.staff_only?e(r.host+' '+r.template)+' <span class="ar-quiet">Staff only</span>':link(apiHref(r),r.host+' '+r.template))+(r.documented?'':'<span class="ar-quiet">not in the docs</span>')],['Method · version',r=>e([r.method,r.version].filter(Boolean).join(' · ')||'—')],...counts,metric('Average ms','avg_ms'),metric('OK','ok'),metric('Redirects','redirects'),metric('Errors','errors')];
     const endpointCols=[['Endpoint',r=>'<a class="ar-endpoint-link" href="'+e(apiHref(r))+'"><small class="ar-site">'+e(r.host)+'</small><b class="ar-endpoint-line">'+e(r.method+' '+r.template)+'</b>'+(r.documented?'':'<span class="ar-quiet">not in the docs</span>')+'</a>','endpoint'],
         metric('Requests','requests'),metric('Data','bytes'),metric('Average ms','avg_ms'),metric('Errors','errors'),metric('Change','change_pct'),['Biggest callers',r=>'<div class="ar-callers">'+r.callers.map(c=>'<a href="'+e(agentHref(c))+'">'+e(c.agent+(c.agent==='Other program'?' · '+(WHO[c.who]||c.who):''))+' <span class="ar-quiet">'+e(compact(c.requests))+'</span></a>').join('')+'</div>','callers']];
-    const breakdown=(title,key,rows)=>table(title,[[title,r=>e(String(r[key]))],...counts],rows);
+    // A list shows its biggest rows; the rest is one press away (1,100 endpoints made /apis 185,000 px tall on a phone).
+    const all=query.all==='1';
+    const list=(title,columns,rows,cls,shown=40)=>table(title,columns,all?rows:(rows||[]).slice(0,shown),cls)+
+        (!all&&rows&&rows.length>shown?'<p class="ar-more"><a href="'+e(url(here,{all:'1'}))+'" rel="nofollow">Show all '+e(exact(rows.length))+'</a></p>':'');
+    const breakdown=(title,key,rows)=>list(title,[[title,r=>e(String(r[key]))],...counts],rows,'',12);
     const lists=()=>Object.entries(GROUPS).map(([g,label])=>{
         const rows=data.rows.filter(r=>r.group===g);if(!rows.length)return '';
         const t=table(label,agentCols,agentRows(rows),'ar-agent-table',claimsOf);
@@ -132,9 +136,9 @@ function view(data,options,query={}){
         (!api?charts(data,groupHref,query.group,!!agent):legend(groupHref,query.group))+filters+'<p>'+e(data.from.slice(0,16).replace('T',' '))+' to '+e(data.until.slice(0,16).replace('T',' '))+' UTC. '+e(data.coverage)+'</p>'+
         '<nav class="ar-exports">'+link(url(here,{format:'csv'}),'CSV')+link(url(here,{format:'json'}),'JSON')+'</nav>'+
         (staff?'<p>The current source identifies the OpenVibe family, not an authenticated calling service. It does not establish which service called another. '+link('/apis/staff','Staff-only API split')+'</p>':'')+
-        (api?(template||staff?table(title,[['Caller',r=>link(agentHref(r),r.agent)+(r.agent==='Other program'?' · '+e(WHO[r.who]||r.who):'')],...apiCols],data.rows):table(title,endpointCols,endpointRows(data.rows,data.previousRows,query.sort),'ar-api-table'))||'<p>Nothing counted yet</p>':!agent?lists():'')+
+        (api?(template||staff?table(title,[['Caller',r=>link(agentHref(r),r.agent)+(r.agent==='Other program'?' · '+e(WHO[r.who]||r.who):'')],...apiCols],data.rows):list(title,endpointCols,endpointRows(data.rows,data.previousRows,query.sort),'ar-api-table'))||'<p>Nothing counted yet</p>':!agent?lists():'')+
         (staff?breakdown('Destination sites','host',data.destinations):'')+
-        (agent?table('APIs and offers',apiCols,data.apis)+breakdown('Sites','host',sites)+(small.length?'<details class="ar-fold"><summary>Sites under ten requests</summary>'+breakdown('Smaller sites','host',small)+'</details>':'')+
+        (agent?list('APIs and offers',apiCols,data.apis,'',20)+breakdown('Sites','host',sites)+(small.length?'<details class="ar-fold"><summary>Sites under ten requests</summary>'+breakdown('Smaller sites','host',small)+'</details>':'')+
             breakdown('Kinds of request','kind',data.kinds)+heat+breakdown('Published address families','family',data.families)+
             table('Responses by site',[['Site',r=>e(r.host)],metric('Rate limit (429)','limited'),metric('Sign-in required (401)','unsigned'),metric('Missing (404/410)','missing')],data.refusals)+
             '<p>Missing: 404 or 410. Refused: other 4xx. HTTP 429 indicates a rate limit; 401 means sign-in required. No source addresses are retained.</p>':'')+'</div>';
