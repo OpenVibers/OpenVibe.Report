@@ -45,7 +45,7 @@ const views = require('../server/views');
         },
     });
     assert.ok(html.includes('Views and engaged viewers'), 'the room has a views section');
-    assert.ok(html.includes('Top items') && html.includes('By site'));
+    assert.ok(html.includes('Top items') && html.includes('Site engagement is in the site table below.'));
     assert.ok(!html.includes('Top creators') && !html.includes('rp-v-creator'));
     const legacyOnly = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
@@ -53,7 +53,7 @@ const views = require('../server/views');
         views: { creators: source },
     });
     assert.ok(!legacyOnly.includes('id="rp-views-h"'), 'creator rows alone do not leave an empty summary heading');
-    assert.ok(html.includes('From previews') && html.includes('50%'), 'the Feed share is the number Media gave');
+    assert.ok(html.includes('From previews') && html.includes('60'), 'the Feed preview count is the number Media gave');
     assert.ok(html.includes('Peak live'));
 
     // Chat (12-16): the window split and the days, counts only; no answer, no section (never a zero).
