@@ -53,7 +53,7 @@ const { createViewsClient } = require('../server/data/views');
                     assert.strictEqual(body.sites.rows[0].views, 120);
                 } else {
                     assert.match(r.text, /Top items/);
-                    assert.match(r.text, /By site/);
+                    assert.match(r.text, /Site engagement is in the site table below/);
                     assert.doesNotMatch(r.text, /Top creators|rp-v-creator/);
                 }
             });
