@@ -1,0 +1,34 @@
+'use strict';
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+const h=require('openvibe-shared/browser-harness');
+const {boot}=require('./helpers/boot');
+const {createTrafficCollector}=require('../server/traffic/collect');
+if(!h.findChrome()){console.log('agent analytics browser skipped: no Chrome');process.exit(0);}
+(async()=>{
+ const t=await boot({db:true}),dir=fs.mkdtempSync(path.join(os.tmpdir(),'agent-chrome-'));let browser;
+ try{
+   const coll=createTrafficCollector({store:t.ctx.store,verify:async()=>'yes',recent:null});
+   const line=JSON.stringify({t:new Date().toISOString(),h:'openvibe.report',m:'GET',u:'/api/v1/rundown/topics',ua:'GPTBot',a:'192.0.2.8',s:200,b:100,rt:0.01});
+   await t.ctx.store.tx(async()=>coll.writeRows(await coll.aggregate(Array(6).fill(line))));
+   browser=await h.launch({tmpDir:dir});
+   for(const width of [360,390,768,1280])for(const theme of ['light','dark','black']){
+     const context=await browser.newContext(),p=await h.openPage(browser,context,{width,height:860,block:['https://*']});
+     try{
+       await p.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme==='light'?'light':'dark'},{name:'prefers-reduced-motion',value:'reduce'}]});
+       const themeId=theme==='light'?'daylight':'vibe';
+       await p.send('Page.addScriptToEvaluateOnNewDocument',{source:`localStorage.setItem('ov_theme',JSON.stringify({id:${JSON.stringify(themeId)}}));localStorage.setItem('ov_display',JSON.stringify({scheme:'manual',seasonal:'off',motion:'off',oled:${JSON.stringify(theme==='black'?'on':'off')}}));`});
+       await p.send('Network.setCookie',{name:'ov_theme_id',value:themeId,url:t.base});
+       for(const route of ['/agents','/agents/GPTBot','/apis','/apis/openvibe.report/'+encodeURIComponent('/api/v1/rundown/topics')]){
+         await p.goto(t.base+route,{maxMs:6000,quietMs:100,minMs:50});
+         const m=await p.evaluate(`(()=>{const first=document.querySelector('.ar [role=cell]'),b=document.querySelector('.ar-filters button');b?.focus();return {mode:document.documentElement.dataset.themeMode,oled:document.documentElement.dataset.ovOled,overflow:document.documentElement.scrollWidth-innerWidth,body:first?.textContent,height:b?.getBoundingClientRect().height,focused:document.activeElement===b,mobile:first?.querySelector('small')&&getComputedStyle(first.querySelector('small')).display};})()`);
+         assert.equal(m.mode,theme==='light'?'light':'dark');if(theme==='black')assert.equal(m.oled,'on');assert.ok(m.body,route);assert.ok(m.overflow<=1,JSON.stringify({width,theme,route,m}));assert.ok(m.height>=44 && m.focused);
+         if(width<900)assert.notEqual(m.mobile,'none');
+         if(process.env.OV_PROOF_DIR && (width===390||width===1280) && theme==='light' && route==='/agents'){
+           const shot=await p.send('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(process.env.OV_PROOF_DIR,'agents-after-'+width+'.png'),Buffer.from(shot.data,'base64'));
+         }
+       }
+     }finally{await p.close();await context.dispose();}
+   }
+   console.log('48 synthetic mounted page/width/theme combinations passed');
+ }finally{if(browser)await browser.close();await t.close();fs.rmSync(dir,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1;});

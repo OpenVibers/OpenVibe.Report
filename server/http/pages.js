@@ -271,6 +271,7 @@ function createPageRoutes(ctx) {
     });
 
     // Who visits OpenVibe (plan AD.40): people and bots on every site, from the host's request log (server/traffic/).
+    require('./agent-report').mount(r,{store:ctx.store});
     r.get('/traffic', async (req, res) => {
         const days = traffic.normaliseDays(req.query.days);
         const data = ctx.store ? await traffic.summary(ctx.store, { days }).catch(() => null) : null;
