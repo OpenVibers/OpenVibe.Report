@@ -26,7 +26,7 @@ assert.ok(speakerByName.includes('<h1 data-ov-user="alice">Alice</h1>'), 'userna
 const channelPage = bodyOf(views.channel({ username: 'alice', recaps: { recaps: [] } }));
 assert.ok(channelPage.includes('<h1 data-ov-user="alice">alice</h1>'), 'channel heading marked');
 const recapPage = bodyOf(views.recap({ recap: { stream: { id: 1, title: 'S' }, streamer: { username: 'alice', display_name: 'Alice', subject: S }, write: {}, takes: [] } }));
-assert.ok(recapPage.includes(`<a href="https://openvibe.live/@alice" data-ov-subject="${S}">@alice</a>`), 'after-show byline marked');
+assert.ok(recapPage.includes(`<a href="https://openvibe.live/@alice" data-ov-subject="${S}">@Alice</a>`), 'after-show byline marked');
 assert.ok(!recapPage.includes('data-ov-subject="usr_bad"'));
 const publicPage = bodyOf(views.publicStats({ doc: { person: { username: 'alice', display_name: 'Alice' }, sections: {}, published: {} } }));
 assert.ok(publicPage.includes('<span data-ov-user="alice">Alice</span>’s OpenVibe'), 'public stats heading marked');
