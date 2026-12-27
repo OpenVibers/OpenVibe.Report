@@ -228,6 +228,7 @@ const NAV = [
     { label: 'Numbers', href: '/stats', icon: 'chart' },
     { label: 'Searches', href: '/searches', icon: 'search' },
     { label: 'Traffic', href: '/traffic', icon: 'globe' },
+    { label: 'Agents', href: '/agents', icon: 'chart' },
     { label: 'The Rundown', href: '/rundown', icon: 'news' },
     { label: 'API', href: '/developers', icon: 'code', more: true },
 ];
@@ -1519,6 +1520,9 @@ function transparency({ data = {}, readAt = null } = {}) {
 
 function developers() {
     const rows = [
+        ['GET /api/v1/agents', 'Agent counts by name, maker and verified claim; days=1,7,30,90; q, kind, site and sort filter the list.'],
+        ['GET /api/v1/agents/:name', 'Published daily counts, sites, hours and reviewed API templates. Sparse counts are hidden.'],
+        ['GET /api/v1/apis', 'Documented public templates called by verified bots; methods, answers, volume and latency.'],
         ['GET /api/v1/stats?days=30', 'The network\'s open numbers over 7, 30 or 90 days: page views, accounts, Live, OpenCoins and every site.'],
         ['GET /api/v1/rundown', 'The Rundown\'s front: on air, the lead, recent streams, trending topics, voices and counts.'],
         ['GET /api/v1/rundown/topics', 'Every topic with its headline, takes and streamers.'],
