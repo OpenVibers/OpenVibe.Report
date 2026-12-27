@@ -38,6 +38,7 @@ const designViews = require('../views/design');
 const designHealth = require('../data/design-health');
 const sharing = require('../sharing');
 const datasetsLib = require('../datasets');
+const overviewData = require('../analytics/overview');
 
 const CACHE = 'public, max-age=120';
 // Do not cache a chart past the start or first quarter of its UTC hour. This also
@@ -62,10 +63,15 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { chartTime, html: views.home({ stats, rundown, topics, chartNow: chartTime }) };
     }
 
-    async function stats(days) {
-        const [data, viewData, speed, speedDay] = await Promise.all([numbers(days), viewsData ? viewsData.top(days) : null,
+    async function stats(input) {
+        const overviewRange = input && typeof input === 'object' ? overviewData.periodOf(input, now()) : null;
+        const days = overviewRange ? overviewRange.sourceDays : input;
+        const [data, viewData, speed, speedDay, trafficData, trafficPrevious] = await Promise.all([numbers(days),
+            viewsData && days <= 90 ? viewsData.top(days) : null,
             live && typeof live.speed === 'function' ? Promise.resolve(live.speed()).catch(() => null) : null,
-            live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null]);
+            live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null,
+            overviewRange ? overviewData.trafficOf(store, overviewRange) : null,
+            overviewRange && overviewRange.compare ? overviewData.trafficOf(store, { ...overviewRange.previous, days: overviewRange.days }) : null]);
         // Chat's window split and days in one look (12-16): Media's network people for service=chat (the
         // service token, real only) plus the by-day rows. Either answer missing leaves its part out.
         const chatViews = viewsData && typeof viewsData.aggregate === 'function' ? await Promise.all([
@@ -77,7 +83,31 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
                 daily: Array.isArray(dailyAns?.daily) ? dailyAns.daily : [], observedAt: dailyAns?.computed_at || null }
             : null).catch(() => null) : null;
         const chartTime = now();
-        return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay, chartNow: chartTime }) } : null;
+        const overview = overviewRange ? { range: overviewRange,
+            network: data && data.window_days === days ? overviewData.networkOf(data, overviewRange) : null,
+            traffic: trafficData, trafficPrevious } : null;
+        return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay,
+            overview, chartNow: chartTime }) } : null;
+    }
+
+    async function statsSite(id, input) {
+        const range = overviewData.periodOf(input, now());
+        const data = await numbers(range.sourceDays);
+        if (!data || data.window_days !== range.sourceDays) return null;
+        const projected = overviewData.networkOf(data, range);
+        const site = projected.sites.find((row) => row.id === id);
+        if (!site) return null;
+        const [trafficData, trafficPrevious, mediaData] = await Promise.all([
+            overviewData.siteTrafficOf(store, range, site.host),
+            range.compare ? overviewData.siteTrafficOf(store, { ...range.previous, days: range.days }, site.host) : null,
+            viewsData && range.period !== 'custom' && range.days <= 90 ? viewsData.top(range.days) : null,
+        ]);
+        const mediaId = id === 'media-hub' ? 'video' : id;
+        const media = mediaData && mediaData.sites && mediaData.sites.rows
+            ? mediaData.sites.rows.find((row) => (row.site || row.id) === mediaId) : null;
+        const chartTime = now();
+        return { chartTime, html: views.statsSite({ site, range, traffic: trafficData, trafficPrevious, media,
+            live: data.live, chartNow: chartTime, sourceAt: data.generated_at }) };
     }
 
     async function state() {
@@ -120,7 +150,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: trafficViews.overview({ data, days, chartNow: now(), now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, statsSite, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -322,7 +352,18 @@ function createPageRoutes(ctx) {
     });
 
     r.get('/stats', async (req, res) => {
-        const page = await publicPages.stats(normaliseDays(req.query.days));
+        let page;
+        try { page = await publicPages.stats(req.query.days != null && req.query.period == null
+            ? normaliseDays(req.query.days) : req.query); }
+        catch (err) { if (err instanceof RangeError) return res.status(400).type('text').send(err.message); throw err; }
+        if (!page) return notFound(req, res);
+        return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
+    });
+
+    r.get('/stats/sites/:id', async (req, res) => {
+        let page;
+        try { page = await publicPages.statsSite(String(req.params.id || ''), req.query); }
+        catch (err) { if (err instanceof RangeError) return res.status(400).type('text').send(err.message); throw err; }
         if (!page) return notFound(req, res);
         return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
     });
