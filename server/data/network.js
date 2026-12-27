@@ -13,7 +13,6 @@ const STATS_TTL_MS = 5 * 60_000;
 // Past its time, an answer under this age is served at once while one refresh runs behind the page (2026-11-19:
 // Report's home and /stats reached 8 s at p95 waiting for Network's numbers every five minutes).
 const SERVE_STALE_MS = 30 * 60_000;
-const STATS_WINDOWS = new Set([1, 7, 28, 30, 90, 365]);
 
 /**
  * opts: config ({ networkUrl }), fetchImpl, log, now, timeoutMs, cacheMax
@@ -30,9 +29,9 @@ function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         if (data === null) return null;
         return cache.set(window, data, STATS_TTL_MS);
     }
-    /** The numbers for the selected public stats window. A stale answer is served while it refreshes. */
+    /** The numbers for the last 7, 30 or 90 days; 30 for anything else. A stale answer is served while it refreshes. */
     async function stats(days) {
-        const window = STATS_WINDOWS.has(Number(days)) ? Number(days) : normaliseDays(days);
+        const window = normaliseDays(days);
         const hit = cache.get(window);
         if (hit !== undefined) return hit;
         const stale = cache.peek(window, SERVE_STALE_MS);

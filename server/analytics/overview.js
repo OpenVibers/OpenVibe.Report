@@ -4,6 +4,10 @@
 // the source cannot tell whether the same person came on another day or another site.
 const DAY = 86400000;
 const FIXED = { today: 1, week: 7, month: 28, quarter: 90, year: 365 };
+// The windows the counting source answers (Network's /api/v1/stats and Report's own tables: 7, 30 or 90; anything else
+// is answered as 30). A period of another length is read from the smallest of them whose daily points reach back to the
+// period before, else from the longest; what that does not reach stays unknown.
+const WINDOWS = [7, 30, 90];
 const day = (t) => new Date(t).toISOString().slice(0, 10);
 const integer = (v) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null;
 const sum = (rows) => rows.reduce((n, value) => n + Number(value || 0), 0);
@@ -32,15 +36,18 @@ function periodOf(query = {}, now = Date.now()) {
     const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY) + 1;
     const previous = { from: day(Date.parse(`${from}T00:00:00Z`) - days * DAY), to: day(Date.parse(`${from}T00:00:00Z`) - DAY) };
     const compare = String(query.compare || '1') !== '0';
-    return { period, from, to, days, previous, compare, sourceDays: period === 'custom' ? 365 : FIXED[period] };
+    const reach = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${compare ? previous.from : from}T00:00:00Z`)) / DAY) + 1;
+    const networkDays = period !== 'custom' && WINDOWS.includes(days) ? days : WINDOWS.find((w) => w >= reach) || WINDOWS[WINDOWS.length - 1];
+    return { period, from, to, days, previous, compare, sourceDays: period === 'custom' ? 365 : FIXED[period], networkDays };
 }
 
-// A fixed period reads the source's own window totals only when that window ends on the period's last day: a copy
-// read before midnight is yesterday's window, so after midnight it is not today's. A stale window and an own date range
-// are summed from the daily points instead, and a sum is known only when every date of the span is there exactly once.
+// A fixed period reads the source's own window totals only when that window is the period's length and ends on the
+// period's last day: a copy read before midnight is yesterday's window, so after midnight it is not today's, and a
+// 90-day answer read for 28 days is not 28 days. Any other window and an own date range are summed from the daily
+// points instead, and a sum is known only when every date of the span is there exactly once.
 function freshWindow(stats, range) {
     const at = stats && stats.generated_at ? Date.parse(stats.generated_at) : NaN;
-    return range.period !== 'custom' && Number.isFinite(at) && day(at) === range.to;
+    return range.period !== 'custom' && Number(stats.window_days) === range.days && Number.isFinite(at) && day(at) === range.to;
 }
 
 function spanDays(span, days) {
@@ -203,4 +210,4 @@ async function siteTrafficOf(store, range, host) {
     } catch { return null; }
 }
 
-module.exports = { periodOf, networkOf, trafficOf, siteTrafficOf, FIXED };
+module.exports = { periodOf, networkOf, trafficOf, siteTrafficOf, FIXED, WINDOWS };

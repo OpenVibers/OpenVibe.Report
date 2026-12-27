@@ -66,7 +66,8 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
     async function stats(input) {
         const overviewRange = input && typeof input === 'object' ? overviewData.periodOf(input, now()) : null;
         const days = overviewRange ? overviewRange.sourceDays : input;
-        const [data, viewData, speed, speedDay, trafficData, trafficPrevious] = await Promise.all([numbers(days),
+        // The counting source answers 7, 30 or 90 days; networkOf reads the period out of the window it answered.
+        const [data, viewData, speed, speedDay, trafficData, trafficPrevious] = await Promise.all([numbers(overviewRange ? overviewRange.networkDays : days),
             viewsData && days <= 90 ? viewsData.top(days) : null,
             live && typeof live.speed === 'function' ? Promise.resolve(live.speed()).catch(() => null) : null,
             live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null,
@@ -84,7 +85,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
             : null).catch(() => null) : null;
         const chartTime = now();
         const overview = overviewRange ? { range: overviewRange,
-            network: data && data.window_days === days ? overviewData.networkOf(data, overviewRange) : null,
+            network: data ? overviewData.networkOf(data, overviewRange) : null,
             traffic: trafficData, trafficPrevious } : null;
         return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay,
             overview, chartNow: chartTime }) } : null;
@@ -92,8 +93,8 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
 
     async function statsSite(id, input) {
         const range = overviewData.periodOf(input, now());
-        const data = await numbers(range.sourceDays);
-        if (!data || data.window_days !== range.sourceDays) return null;
+        const data = await numbers(range.networkDays);
+        if (!data) return null;
         const projected = overviewData.networkOf(data, range);
         const site = projected.sites.find((row) => row.id === id);
         if (!site) return null;
