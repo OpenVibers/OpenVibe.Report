@@ -134,4 +134,39 @@ async function trafficOf(store, range) {
     } catch { return null; }
 }
 
-module.exports = { periodOf, networkOf, trafficOf, FIXED };
+async function siteTrafficOf(store, range, host) {
+    if (!store || !store.db || !host) return null;
+    const q = (sql) => store.db.prepare(sql).all(range.from, range.to, host);
+    try {
+        const [daily, sources, pages, countries, devices] = await Promise.all([
+            q('SELECT day, who, kind, SUM(requests) AS requests, SUM(errors) AS errors, SUM(ms) AS ms FROM report_traffic_days WHERE day BETWEEN ?::date AND ?::date AND host = ? GROUP BY day, who, kind'),
+            q('SELECT source, SUM(requests) AS requests FROM report_traffic_sources WHERE day BETWEEN ?::date AND ?::date AND host = ? GROUP BY source ORDER BY SUM(requests) DESC LIMIT 12'),
+            q("SELECT path, SUM(requests) AS requests FROM report_traffic_days WHERE day BETWEEN ?::date AND ?::date AND host = ? AND who = 'person' AND kind = 'page' GROUP BY path ORDER BY SUM(requests) DESC LIMIT 12"),
+            q('SELECT country, people, SUM(requests) AS requests FROM report_traffic_countries WHERE day BETWEEN ?::date AND ?::date AND host = ? GROUP BY country, people ORDER BY SUM(requests) DESC LIMIT 30'),
+            q('SELECT device, SUM(requests) AS requests FROM report_traffic_clients WHERE day BETWEEN ?::date AND ?::date AND host = ? GROUP BY device ORDER BY SUM(requests) DESC LIMIT 12'),
+        ]);
+        const dateOf = (value) => value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
+        const people = daily.filter((row) => row.who === 'person' && row.kind === 'page');
+        const bots = daily.filter((row) => row.who !== 'person' && row.who !== 'own');
+        const series = (rows) => Array.from({ length: range.days }, (_, i) => {
+            const date = day(Date.parse(`${range.from}T00:00:00Z`) + i * DAY);
+            const observed = daily.some((row) => dateOf(row.day) === date);
+            return { day: date, n: observed ? sum(rows.filter((row) => dateOf(row.day) === date).map((row) => row.requests)) : null };
+        });
+        const requests = sum(daily.map((row) => row.requests));
+        return {
+            people_requests: daily.length ? sum(people.map((row) => row.requests)) : null,
+            bot_requests: daily.length ? sum(bots.map((row) => row.requests)) : null,
+            people_daily: daily.length ? series(people) : null,
+            bots_daily: daily.length ? series(bots) : null,
+            errors: daily.length ? sum(daily.map((row) => row.errors)) : null,
+            avg_ms: requests ? Math.round(sum(daily.map((row) => row.ms)) / requests) : null,
+            sources: sources.map((row) => ({ source: row.source, requests: Number(row.requests) || 0 })),
+            pages: pages.map((row) => ({ path: row.path, requests: Number(row.requests) || 0 })),
+            countries: countries.filter((row) => row.people === true).map((row) => ({ country: row.country, requests: Number(row.requests) || 0 })),
+            devices: devices.map((row) => ({ device: row.device, requests: Number(row.requests) || 0 })),
+        };
+    } catch { return null; }
+}
+
+module.exports = { periodOf, networkOf, trafficOf, siteTrafficOf, FIXED };

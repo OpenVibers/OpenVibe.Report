@@ -90,6 +90,26 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
             overview, chartNow: chartTime }) } : null;
     }
 
+    async function statsSite(id, input) {
+        const range = overviewData.periodOf(input, now());
+        const data = await numbers(range.sourceDays);
+        if (!data || data.window_days !== range.sourceDays) return null;
+        const projected = overviewData.networkOf(data, range);
+        const site = projected.sites.find((row) => row.id === id);
+        if (!site) return null;
+        const [trafficData, trafficPrevious, mediaData] = await Promise.all([
+            overviewData.siteTrafficOf(store, range, site.host),
+            range.compare ? overviewData.siteTrafficOf(store, { ...range.previous, days: range.days }, site.host) : null,
+            viewsData && range.period !== 'custom' && range.days <= 90 ? viewsData.top(range.days) : null,
+        ]);
+        const mediaId = id === 'media-hub' ? 'video' : id;
+        const media = mediaData && mediaData.sites && mediaData.sites.rows
+            ? mediaData.sites.rows.find((row) => (row.site || row.id) === mediaId) : null;
+        const chartTime = now();
+        return { chartTime, html: views.statsSite({ site, range, traffic: trafficData, trafficPrevious, media,
+            live: data.live, chartNow: chartTime, sourceAt: data.generated_at }) };
+    }
+
     async function state() {
         const [stats, rundown] = await Promise.all([numbers(7), live.rundown()]);
         if (!stats) return null;
@@ -130,7 +150,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: trafficViews.overview({ data, days, chartNow: now(), now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, statsSite, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -335,6 +355,14 @@ function createPageRoutes(ctx) {
         let page;
         try { page = await publicPages.stats(req.query.days != null && req.query.period == null
             ? normaliseDays(req.query.days) : req.query); }
+        catch (err) { if (err instanceof RangeError) return res.status(400).type('text').send(err.message); throw err; }
+        if (!page) return notFound(req, res);
+        return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
+    });
+
+    r.get('/stats/sites/:id', async (req, res) => {
+        let page;
+        try { page = await publicPages.statsSite(String(req.params.id || ''), req.query); }
         catch (err) { if (err instanceof RangeError) return res.status(400).type('text').send(err.message); throw err; }
         if (!page) return notFound(req, res);
         return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));

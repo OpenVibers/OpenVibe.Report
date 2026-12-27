@@ -566,7 +566,10 @@ function viewsSection(v) {
     return viewSectionMarkup(viewTable('Top items', items, 'item') + (sites.length ? '<p class="rp-fine">Site engagement is in the site table below.</p>' : ''));
 }
 
-function statsSiteTable(sites, mediaSites, days, observedAt) {
+function statsSiteTable(sites, mediaSites, days, observedAt, range = null) {
+    const q = new URLSearchParams({ period: range ? range.period : days === 1 ? 'today' : days === 7 ? 'week' : days === 90 ? 'quarter' : 'month',
+        compare: range && !range.compare ? '0' : '1' });
+    if (range && range.period === 'custom') { q.set('from', range.from); q.set('to', range.to); }
     const media = new Map((mediaSites || []).map((row) => [String(row.site || row.id), row]));
     const rows = (sites || []).filter((site) => site && site.name).map((site) => {
         const mediaId = site.id === 'media-hub' ? 'video' : site.id;
@@ -574,7 +577,8 @@ function statsSiteTable(sites, mediaSites, days, observedAt) {
         const daily = (Array.isArray(site.daily) ? site.daily : []).filter((point) => point && point.day !== String(observedAt || '').slice(0, 10));
         const gap = daily.some((point) => point.day === '2026-12-26');
         return {
-            name: site.name, host: site.host, id: site.id, url: site.url, iconUrl: appIcon.faviconUrl(site.icon || site.id),
+            name: site.name, host: site.host, id: site.id, url: `/stats/sites/${encodeURIComponent(site.id)}?${q}`, siteUrl: site.url,
+            iconUrl: appIcon.faviconUrl(site.icon || site.id),
             people: site.unique_visitors == null ? null : Number(site.unique_visitors),
             views: site.pageviews == null ? null : Number(site.pageviews),
             change: gap || site.change_pct == null ? null : Number(site.change_pct),
@@ -753,10 +757,59 @@ ${metric('speed-chart', 'Average answer time, ms', avgMs, null, traffic && traff
         + chart('views-chart', 'Page views by day', net.pageviews_daily) + chart('requests-chart', 'People page requests by day', traffic && traffic.people_daily)
         + chart('signup-chart', 'New accounts by day', net.accounts && net.accounts.daily) + chart('errors-chart', 'Server error requests by day', traffic && traffic.errors_daily)
         + chart('speed-chart', 'Average answer time by day', traffic && traffic.speed_daily);
-    const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at)}
+    const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at, range)}
 ${viewsSection(v)}${chatSection(chatViews, chartNow)}${charts}<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
     return layout({ title: 'OpenVibe analytics', description: 'Visitor, traffic, action and health counts across OpenVibe.', body,
         active: '/stats', path: `/stats?${current}`, agent: true, jsonLd: [networkDataset()] });
+}
+
+function statsSite({ site, range, traffic, trafficPrevious, media, live, chartNow, sourceAt }) {
+    const pace = { chartNow, observedAt: sourceAt };
+    const terms = { today: 'Today', week: '7 days', month: '28 days', quarter: '90 days', year: 'A year', custom: 'Own dates' };
+    const query = (period) => {
+        const q = new URLSearchParams({ period, compare: range.compare ? '1' : '0' });
+        if (period === 'custom') { q.set('from', range.from); q.set('to', range.to); }
+        return q;
+    };
+    const current = query(range.period);
+    const page = `/stats/sites/${encodeURIComponent(site.id)}`;
+    const tabs = Object.entries(terms).map(([period, title]) => `<a href="${esc(`${page}?${query(period)}`)}"${range.period === period ? ' aria-current="page"' : ''}>${esc(title)}</a>`).join('');
+    const viewsDaily = (site.daily || []).map((row) => row.day === '2026-12-26' ? { ...row, n: null, gap: true } : row);
+    const viewsGap = range.from <= '2026-12-26' && range.to >= '2026-12-26';
+    const list = (rows, label, value = 'requests') => rows && rows.length
+        ? `<ol class="rp-overview-list">${rows.map((row) => `<li><span>${esc(row[label] || 'Unknown')}</span><b>${exact(row[value])}</b></li>`).join('')}</ol>`
+        : '<p class="rp-fine">We do not count this yet for the selected period.</p>';
+    const metric = (id, title, count, points, source, missing = 'We do not count this yet', previous = null) => {
+        const comparison = range.compare && count != null && previous != null
+            ? previous > 0 ? `${count >= previous ? '+' : ''}${Math.round((count - previous) * 100 / previous)}% vs the period before` : 'No previous count' : '';
+        return `<a class="rp-tile rp-overview-metric" href="#${esc(id)}"><span class="rp-tile-l">${esc(title)}</span><b class="rp-tile-v">${count == null ? esc(missing) : exact(count)}</b>${comparison ? `<span class="rp-tile-s">${esc(comparison)}</span>` : ''}<span class="rp-metric-source">${esc(source)} · ${esc(range.from)} to ${esc(range.to)} UTC</span>${points ? spark(points, { pace, label: `${title} by day`, preserve: true }) : ''}</a>`;
+    };
+    const chart = (id, title, points) => `<section id="${esc(id)}"><h2>${esc(title)}</h2>${points && points.length > 1 ? bars(points, title, { pace }) : '<p class="rp-fine">A daily curve is not available for this period.</p>'}</section>`;
+    const mediaStats = media ? `<section><h2>Viewing here</h2><p class="rp-fine">Media counted these video and live-item views over the latest ${exact(range.days)} days. Small nonzero totals stay hidden.</p><div class="rp-tiles">
+${metric('site-media-chart', 'Item views', media.views, null, 'Media')}
+${metric('site-media-chart', 'Engaged viewers', media.engaged, null, 'Media')}
+${metric('site-media-chart', 'From previews', media.previews, null, 'Media')}
+${metric('site-media-chart', 'Peak watching live', media.peak_concurrent, null, 'Media')}</div></section>` : '';
+    const special = site.id === 'live' && live ? `<section><h2>Live right now</h2><p class="rp-fine">Latest OpenVibe.Live answer; these are current counts, not totals for the selected period.</p><div class="rp-tiles">
+${metric('site-live-chart', 'Streams live now', live.live_now, null, 'Live')}
+${metric('site-live-chart', 'Watching now', live.watching, null, 'Live')}</div></section>`
+        : /shop|store|market/i.test(site.id) ? '<section><h2>Sales</h2><p>Payments are closed. We do not report sales yet.</p></section>' : '';
+    const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="${esc(`/stats?${current}`)}">Every site</a></p><h1><img src="${esc(appIcon.faviconUrl(site.icon || site.id))}" width="32" height="32" alt=""> ${esc(site.name)}</h1>
+<p class="rp-lede">${esc(range.from)} to ${esc(range.to)} UTC. Daily distinct visitors are counted again when they return another day. ${site.url ? `<a href="${esc(site.url)}">Open the site</a>.` : ''}</p>
+<nav class="rp-tabs rp-period-tabs" aria-label="Time range">${tabs}</nav>
+<form class="rp-overview-controls" action="${esc(page)}" method="get"><input type="hidden" name="period" value="${esc(range.period)}">${range.period === 'custom' ? `<label>From <input type="date" name="from" value="${esc(range.from)}" required></label><label>To <input type="date" name="to" value="${esc(range.to)}" required></label>` : ''}<label>Compare with the period before <select name="compare"><option value="1"${range.compare ? ' selected' : ''}>On</option><option value="0"${!range.compare ? ' selected' : ''}>Off</option></select></label><button class="rp-btn" type="submit">Apply</button></form></header>
+<section><h2>People and bots</h2><div class="rp-tiles">${metric('site-visitors-chart', 'Site visitor-days', site.unique_visitors, site.visitors_daily, 'Network', 'No complete count for this period', site.visitors_prev)}${metric('site-bots-chart', 'Bot requests', traffic && traffic.bot_requests, traffic && traffic.bots_daily, 'Report nginx', undefined, trafficPrevious && trafficPrevious.bot_requests)}</div><p class="rp-fine">Visitors come from Network's anonymous daily site aggregate. Bots are server requests and are kept apart.</p></section>
+<section><h2>What they opened</h2><div class="rp-tiles">${metric('site-views-chart', 'Page views', site.pageviews, viewsDaily, 'Network', undefined, site.change_pct == null ? null : site.pageviews_prev)}${metric('site-requests-chart', 'People page requests', traffic && traffic.people_requests, traffic && traffic.people_daily, 'Report nginx', undefined, trafficPrevious && trafficPrevious.people_requests)}</div><p class="rp-fine">${viewsGap ? 'December 26 has a page-counter gap and is drawn as a gap. ' : ''}Visits and time on this site are not counted yet; page requests and views are different measures.</p><h3>Pages opened most</h3>${list(traffic && traffic.pages, 'path')}</section>
+<section><h2>Where they came from</h2><p class="rp-fine">Referring sources of people page requests, not distinct visitors.</p>${list(traffic && traffic.sources, 'source')}</section>
+<section><h2>Countries and devices</h2><p class="rp-fine">Request counts, not distinct people. Countries are coarse two-letter locations; devices are grouped by browser class.</p><h3>Countries</h3>${list(traffic && traffic.countries, 'country')}<h3>Phones and computers</h3>${list(traffic && traffic.devices, 'device')}</section>
+<section><h2>What they did next</h2><p>We do not count page-to-page journeys, sign-ups begun here, or time on this site yet.</p></section>
+<section><h2>Speed and health</h2><div class="rp-tiles">${metric('site-health-chart', 'Server error requests', traffic && traffic.errors, null, 'Report nginx', undefined, trafficPrevious && trafficPrevious.errors)}${metric('site-health-chart', 'Average answer time, ms', traffic && traffic.avg_ms, null, 'Report nginx', undefined, trafficPrevious && trafficPrevious.avg_ms)}</div></section>
+${mediaStats}${special}
+${chart('site-visitors-chart', 'Site visitor-days by day', site.visitors_daily)}${chart('site-bots-chart', 'Bot requests by day', traffic && traffic.bots_daily)}${chart('site-views-chart', 'Page views by day', viewsDaily)}${chart('site-requests-chart', 'People page requests by day', traffic && traffic.people_daily)}
+<section id="site-health-chart"><h2>Response health</h2><p class="rp-fine">The period totals and average above come from Report's server request log.</p></section>
+${media ? '<section id="site-media-chart"><h2>Viewing details</h2><p class="rp-fine">Media does not supply a daily site curve for these figures yet.</p></section>' : ''}
+${site.id === 'live' && live ? '<section id="site-live-chart"><h2>Live detail</h2><p class="rp-fine">These current counts have no period curve yet.</p></section>' : ''}`;
+    return layout({ title: `${site.name} analytics`, description: `Counts for ${site.name}.`, body, active: '/stats', path: `${page}?${current}` });
 }
 
 function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null, overview = null } = {}) {
@@ -1930,4 +1983,4 @@ function notFound({ elsewhere = null } = {}) {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p>${there}</header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, statsSite, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };
