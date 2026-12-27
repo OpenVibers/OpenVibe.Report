@@ -228,6 +228,7 @@ const NAV = [
     { label: 'Numbers', href: '/stats', icon: 'chart' },
     { label: 'Searches', href: '/searches', icon: 'search' },
     { label: 'Traffic', href: '/traffic', icon: 'globe' },
+    { label: 'Agents', href: '/agents', icon: 'chart' },
     { label: 'The Rundown', href: '/rundown', icon: 'news' },
     { label: 'API', href: '/developers', icon: 'code', more: true },
 ];
@@ -713,12 +714,43 @@ ${promptBlock([
     return layout({ title: `Every site's numbers, ${days} days`, description: 'Page views, people, streams and how fast each OpenVibe service answers, open to everyone.', body, active: '/stats', path: `/stats${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [networkDataset()], numbers: true });
 }
 
+// Only /searches lists product coverage, so its rules ride on that page instead of the home stylesheet's budget.
+const SEARCH_COVERAGE_CSS = [
+    '.rp-search-coverage { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0 1.5rem; list-style: none; margin: 0 0 1.25rem; padding: 0; }',
+    '.rp-search-coverage li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-width: 0; }',
+    '.rp-search-coverage a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; overflow-wrap: anywhere; }',
+    '.rp-search-coverage span { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }',
+].join('\n');
+// Use Search's complete per-product list, not its top-site table (one product may own several domains).
+function searchCoverage(c) {
+    const rows = c && c.by_product;
+    const frame = (body) => `<section aria-labelledby="rp-coverage-h"><h2 id="rp-coverage-h">Search coverage</h2>${body}</section>`;
+    const host = (row) => Array.isArray(row.domains) && row.domains.find((d) =>
+        typeof d === 'string' && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(d));
+    if (!Array.isArray(rows) || c.products !== rows.length || !Array.isArray(c.silent)
+        || rows.some((r) => !r || !r.product || !r.name || !host(r) || !Number.isSafeInteger(r.searches) || r.searches < 0)
+        || new Set(rows.map((r) => r.product)).size !== rows.length) {
+        return frame('<p class="rp-fine">Product coverage is unavailable for this window.</p>');
+    }
+    const silent = rows.filter((r) => r.searches === 0);
+    const counting = rows.filter((r) => r.searches > 0);
+    const silentIds = new Set(c.silent);
+    if (c.counting !== counting.length || silentIds.size !== silent.length || silent.some((r) => !silentIds.has(r.product))) {
+        return frame('<p class="rp-fine">Product coverage is unavailable for this window.</p>');
+    }
+    const group = (title, products) => products.length ? `<h3>${title}</h3><ul class="rp-search-coverage">${products.map((r) =>
+        `<li><a href="https://${esc(host(r))}">${esc(r.name)}</a><span>${exact(r.searches)} ${r.searches === 1 ? 'search' : 'searches'}</span></li>`).join('')}</ul>` : '';
+    return frame(`<p>${exact(c.counting)} of ${exact(c.products)} ${c.products === 1 ? 'product' : 'products'} counted searches in this window.</p>
+<p class="rp-fine">Silent means no searches were counted. It does not tell us whether a search box is missing, is not reporting, or simply was not used.</p>
+${group('Silent products', silent)}${group('Products counting searches', counting)}`);
+}
+
 // What people search for (plan §AD.13 (1)): OpenVibe.Search's counts. Rising searches show once 5 or more people
 // searched them; nothing here is about a person.
 function searches({ data: d = null, days = 7 } = {}) {
     const tabs = [1, 7].map((x) => `<a href="/searches?days=${x}"${Number(days) === x ? ' aria-current="page"' : ''}>${x === 1 ? 'Today' : `${x} days`}</a>`).join('');
     const head = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>What people search for</h1>
-<p class="rp-lede">Every OpenVibe search box, counted. A search shows here once five or more people looked for it; nothing personal is ever counted.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>`;
+<p class="rp-lede">Searches counted by OpenVibe search boxes. A search shows here once five or more people looked for it; nothing personal is ever counted.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav></header>`;
     if (!d) {
         return layout({ title: 'What people search for', description: 'What people search for across OpenVibe, rising first.', active: '/searches', path: '/searches',
             body: `${head}<p class="rp-fine">OpenVibe.Search is not answering right now. Try again in a minute.</p>` });
@@ -733,11 +765,12 @@ ${tile(`Searches, ${days === 1 ? 'today' : `${days} days`}`, exact(total))}
 ${tile('Sites searched', exact(sites.length))}
 ${tile('Trending now', exact(top.length), rising ? `${exact(rising)} rising` : '')}
 </section>
+${searchCoverage(d.coverage)}
 ${(d.by_day || []).length > 1 ? `<section aria-labelledby="rp-sd-h"><h2 id="rp-sd-h">Searches a day</h2>${bars((d.by_day || []).map((x) => ({ day: x.day, n: x.searches })), 'Searches a day')}</section>` : ''}
 ${top.length ? `<section aria-labelledby="rp-st-h"><h2 id="rp-st-h">Trending now</h2><ol class="rp-trend">${top.map((x, i) => `<li><span class="rp-trend-n">${i + 1}</span><a href="https://search.openvibe.network/?q=${encodeURIComponent(x.query)}">${esc(x.query)}</a><span class="rp-trend-c">${exact(x.searches)}${x.rising ? ' <b class="rp-trend-up">rising</b>' : ''}</span></li>`).join('')}</ol></section>` : '<p class="rp-fine">Nothing has been searched by five or more people yet.</p>'}
 ${sites.length ? `<section aria-labelledby="rp-ss-h"><h2 id="rp-ss-h">By site</h2><div class="rp-table" role="table" aria-label="Searches by site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Searches</span></div>${sites.map((x) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="https://${esc(x.site)}">${esc(x.site)}</a></span><span role="cell" data-l="Searches">${exact(x.searches)}</span></div>`).join('')}</div></section>` : ''}
 <section aria-labelledby="rp-sh-h"><h2 id="rp-sh-h">How these are counted</h2><p class="rp-fine">A search is counted when someone sends it from a search box on an OpenVibe site, never from the API or an agent, and never with Do Not Track or Global Privacy Control on. Nothing that looks personal (an email, a phone number, a long number, a web address) or explicit is counted. A visitor is a code that changes every day and is deleted after two, so nobody can be followed. The same numbers: <a href="https://search.openvibe.network/api/v1/trending/stats?days=${esc(days)}"><code>/api/v1/trending/stats</code></a>.</p></section>`;
-    return layout({ title: 'What people search for', description: 'What people search for across OpenVibe: searches a day, by site, and what is trending now.', body, active: '/searches', path: `/searches${days === 7 ? '' : `?days=${days}`}` });
+    return layout({ title: 'What people search for', description: 'What people search for across OpenVibe: searches a day, by site, and what is trending now.', body, active: '/searches', path: `/searches${days === 7 ? '' : `?days=${days}`}`, inlineStyles: [SEARCH_COVERAGE_CSS] });
 }
 
 function rundown({ rundown: R = {}, topics, reports } = {}) {
@@ -1396,6 +1429,9 @@ function transparency({ data = {}, readAt = null } = {}) {
 
 function developers() {
     const rows = [
+        ['GET /api/v1/agents', 'Agent counts by name, maker and verified claim; days=1,7,30,90; q, kind, site and sort filter the list.'],
+        ['GET /api/v1/agents/:name', 'Published daily counts, sites, hours and reviewed API templates. Sparse counts are hidden.'],
+        ['GET /api/v1/apis', 'Documented public templates called by verified bots; methods, answers, volume and latency.'],
         ['GET /api/v1/stats?days=30', 'The network\'s open numbers over 7, 30 or 90 days: page views, accounts, Live, OpenCoins and every site.'],
         ['GET /api/v1/rundown', 'The Rundown\'s front: on air, the lead, recent streams, trending topics, voices and counts.'],
         ['GET /api/v1/rundown/topics', 'Every topic with its headline, takes and streamers.'],

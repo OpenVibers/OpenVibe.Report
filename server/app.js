@@ -163,6 +163,17 @@ async function createApp(opts = {}) {
             }
             if (Object.keys(kept).some((k) => METHODS.has(k))) paths[p] = kept;
         }
+        for (const [path, id, summary] of [
+            ['/api/v1/agents','agents','Aggregate non-browser traffic by known name and claim verification'],
+            ['/api/v1/agents/{name}','agent','Sites, documented APIs, content kinds and hours for one agent'],
+            ['/api/v1/apis','apis','Public route templates, method, volume, latency and status classes'],
+        ]) {
+            const parameters=[{name:'days',in:'query',schema:{type:'integer',enum:[1,7,30,90]}},
+                ...['site','kind','q','sort'].map(name=>({name,in:'query',schema:{type:'string'}}))];
+            if(id==='agent')parameters.push({name:'name',in:'path',required:true,schema:{type:'string'}});
+            paths[path]={get:{operationId:'report.traffic.'+id,security:[],summary,parameters,
+                responses:{200:{description:'Aggregate counts. Counts of one to four are hidden.'},404:{description:'No publishable entry'},503:{description:'Counts unavailable'}}}};
+        }
         paths['/api/v1/ai/ratings/{kind}'] = { get: {
             operationId: 'report.ai.ratings', security: [], summary: 'The shared fitted Bench rating board',
             parameters: [{ name: 'kind', in: 'path', required: true, schema: { type: 'string' } }],
