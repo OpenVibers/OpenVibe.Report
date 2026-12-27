@@ -40,6 +40,6 @@ function view(data,options,query={}){
             table('Daily traffic',[['UTC day',r=>e(r.day)],metric('Requests','n'),metric('Bytes','bytes')],data.rows.flatMap(r=>r.daily))+
             '<p>Missing: 404 or 410. Refused: other 4xx. HTTP 429 indicates a rate limit; 401 means sign-in required. No source addresses are retained.</p>':'')+
         (template?'<p>'+link('https://'+options.site+(options.site==='openvibe.report'?'/developers':'/openapi.json'),'Public API documentation')+'</p>':'')+'</div>';
-    return layout({title,description:'Aggregate traffic from known agents, and their use of documented public APIs.',body,active:'/agents',path:here,robots:staff?'noindex, nofollow':undefined});
+    return layout({title,description:'Aggregate traffic from known agents, and their use of documented public APIs.',body,active:'/agents',path:here,numbers:true,robots:staff?'noindex, nofollow':undefined});
 }
 module.exports={view};
