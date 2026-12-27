@@ -17,6 +17,7 @@ const { boot } = require('./helpers/boot');
         assert.equal(res.status, 200);
         const section = res.text.match(/<section aria-labelledby="rp-coverage-h">([\s\S]*?)<\/section>/);
         assert.ok(section, 'the public searches page renders product coverage');
+        assert.match(res.text, /<style>\.rp-search-coverage \{ display: grid;/, 'the coverage styles ship with /searches, not the home stylesheet');
         return section[1];
     };
     try {

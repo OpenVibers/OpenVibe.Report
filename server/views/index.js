@@ -708,6 +708,13 @@ ${promptBlock([
     return layout({ title: `Every site's numbers, ${days} days`, description: 'Page views, people, streams and how fast each OpenVibe service answers, open to everyone.', body, active: '/stats', path: `/stats${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [networkDataset()], numbers: true });
 }
 
+// Only /searches lists product coverage, so its rules ride on that page instead of the home stylesheet's budget.
+const SEARCH_COVERAGE_CSS = [
+    '.rp-search-coverage { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0 1.5rem; list-style: none; margin: 0 0 1.25rem; padding: 0; }',
+    '.rp-search-coverage li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-width: 0; }',
+    '.rp-search-coverage a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; overflow-wrap: anywhere; }',
+    '.rp-search-coverage span { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }',
+].join('\n');
 // Use Search's complete per-product list, not its top-site table (one product may own several domains).
 function searchCoverage(c) {
     const rows = c && c.by_product;
@@ -757,7 +764,7 @@ ${(d.by_day || []).length > 1 ? `<section aria-labelledby="rp-sd-h"><h2 id="rp-s
 ${top.length ? `<section aria-labelledby="rp-st-h"><h2 id="rp-st-h">Trending now</h2><ol class="rp-trend">${top.map((x, i) => `<li><span class="rp-trend-n">${i + 1}</span><a href="https://search.openvibe.network/?q=${encodeURIComponent(x.query)}">${esc(x.query)}</a><span class="rp-trend-c">${exact(x.searches)}${x.rising ? ' <b class="rp-trend-up">rising</b>' : ''}</span></li>`).join('')}</ol></section>` : '<p class="rp-fine">Nothing has been searched by five or more people yet.</p>'}
 ${sites.length ? `<section aria-labelledby="rp-ss-h"><h2 id="rp-ss-h">By site</h2><div class="rp-table" role="table" aria-label="Searches by site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Searches</span></div>${sites.map((x) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="https://${esc(x.site)}">${esc(x.site)}</a></span><span role="cell" data-l="Searches">${exact(x.searches)}</span></div>`).join('')}</div></section>` : ''}
 <section aria-labelledby="rp-sh-h"><h2 id="rp-sh-h">How these are counted</h2><p class="rp-fine">A search is counted when someone sends it from a search box on an OpenVibe site, never from the API or an agent, and never with Do Not Track or Global Privacy Control on. Nothing that looks personal (an email, a phone number, a long number, a web address) or explicit is counted. A visitor is a code that changes every day and is deleted after two, so nobody can be followed. The same numbers: <a href="https://search.openvibe.network/api/v1/trending/stats?days=${esc(days)}"><code>/api/v1/trending/stats</code></a>.</p></section>`;
-    return layout({ title: 'What people search for', description: 'What people search for across OpenVibe: searches a day, by site, and what is trending now.', body, active: '/searches', path: `/searches${days === 7 ? '' : `?days=${days}`}` });
+    return layout({ title: 'What people search for', description: 'What people search for across OpenVibe: searches a day, by site, and what is trending now.', body, active: '/searches', path: `/searches${days === 7 ? '' : `?days=${days}`}`, inlineStyles: [SEARCH_COVERAGE_CSS] });
 }
 
 function rundown({ rundown: R = {}, topics, reports } = {}) {

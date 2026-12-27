@@ -101,10 +101,6 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .rp-legend i.is-c { background: var(--text-muted, #7386a3); opacity: .6; }
 
 /* The stats table: rows on wide screens, stacked on phones. */
-.rp-search-coverage { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 0 1.5rem; list-style: none; margin: 0 0 1.25rem; padding: 0; }
-.rp-search-coverage li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-width: 0; }
-.rp-search-coverage a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; overflow-wrap: anywhere; }
-.rp-search-coverage span { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .rp-table { display: grid; border: 1px solid var(--border, #1f2d47); border-radius: 16px; overflow: hidden; background: var(--bg-card, #0f1729); }
 .rp-tr { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(0, 1fr)); gap: 12px; align-items: center; padding: 11px 16px; border-top: 1px solid var(--border, #1f2d47); font-variant-numeric: tabular-nums; }
 .rp-table.is-3 .rp-tr { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
