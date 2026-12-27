@@ -38,7 +38,7 @@
 .rp-own-dates label { display:grid; gap:3px; font-size:.83rem; max-width:100%; }
 .rp-own-dates input[type=date] { min-height:44px; max-width:100%; background:var(--bg-card); color:inherit; border:1px solid var(--border); border-radius:8px; padding:7px; }
 .rp-analytics .rp-lede { margin:8px 0 0; }
-.rp-analytics-tiles { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; margin:18px 0; }
+.rp-analytics-tiles { display:grid; grid-template-columns:repeat(var(--rp-tiles,6),minmax(0,1fr)); gap:10px; margin:18px 0; }
 .rp-analytics-tiles .rp-overview-metric { min-height:104px; padding:12px; }
 .rp-analytics-tiles .rp-tile .rp-spark { position:static; width:100%; height:36px; margin-top:auto; }
 .rp-analytics-tiles a[aria-current=true] { border-color:var(--room-accent); box-shadow:inset 0 0 0 1px var(--room-accent); }
