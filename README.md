@@ -334,3 +334,22 @@ Deploy Network's authoritative alias/identity projection before this release. Cu
 Public older snapshots keep site/activity/AI figures, but stream and revenue sections require a fresh identity-bound snapshot. An owner opening /me refreshes that snapshot; successful publish settings remain subject-owned. No private data is transferred or exposed by resolving an old handle. Channel rows without a proven subject are not joined to signed-in creator analytics, and are not silently repaired via the current holder of their old name. Stable share links are /people/<subject>.
 
 Deploy Live’s immutable recap and speaker routes first, then set REPORT_NETWORK_USERNAMES=1 before enabling Network rename. The flag switches person-specific rundown/recap and creator view reads to verified subjects without serving name-keyed caches; public handle aliases use no-store redirects. The network-wide aggregate and agent digest paths still need an end-to-end reindex/cached attribution acceptance test before general availability.
+
+### Agents and API usage
+
+The Agents and APIs pages group requests by recognized program family and show short
+counts, data, server time and a daily curve. API counts include unverified programs and
+undocumented endpoints; only local contract words and fixed route roots are published.
+Unrecognized path components are opaque values; query strings, caller-supplied identity
+strings, source addresses and raw log lines are not stored in the new API split. Staff-only
+routes require the existing staff role, including their exports. Counts below five are
+withheld. Program families are classifications rather than authenticated calling services.
+The CSV and JSON links use the same selected window, group and filters as each page.
+
+A separate route-only closed-day importer (scripts/agent-api-backfill.js) accepts explicitly
+supplied authorized local copies of nginx log data for one complete UTC day in the last 14
+days, including compressed copies. It defaults to validation and a summary without writes.
+An explicit apply to an authorized local database atomically replaces that day's route-only
+history; repeated imports do not add requests or touch the collector cursor, browser counts,
+page counts or existing agent totals. The page shows which days were restored and when the
+expanded collection started. No import starts automatically.

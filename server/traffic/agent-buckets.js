@@ -10,7 +10,7 @@ function createBuckets(store){
         const agent=labels.has(r.agent)?r.agent:'Other program';
         let template='',method='',version='';
         const d=verified==='yes' && labels.has(r.agent) && dimension(r.host,r.method,r.uriPath);
-        if(d){
+        if(d && d.documented && !d.staffOnly){
             const k=r.day+'|'+r.host;
             let known=cache.get(k);
             if(!known){
