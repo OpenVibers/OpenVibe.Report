@@ -1025,7 +1025,7 @@ ${(d.episodes || []).length ? `<section aria-labelledby="rp-se-h"><h2 id="rp-se-
     return layout({ title: `${who(u)}: The Rundown`, description: `What ${who(u)} talked about on stream, topic by topic.`, body, active: '/rundown', path: `/rundown/s/${encodeURIComponent(u.username || username || '')}`, canonical: `${LIVE}/rundown/${encodeURIComponent(u.username || username || '')}` });
 }
 
-function recap({ recap: d } = {}) {
+function recap({ recap: d, paymentsOpen = false } = {}) {
     const r = d.recap || d;
     const s = r.stream || {}, u = r.streamer || {}, v = r.viewers || {}, c = r.chat || {}, love = r.love || {}, w = r.write || {}, vod = r.vod;
     const takes = (r.takes || []).filter((t) => t && t.title).sort((a, b) => (n(a.sec) ?? 1e9) - (n(b.sec) ?? 1e9)).slice(0, 8);
@@ -1053,7 +1053,7 @@ ${tile('Peak viewers', n(s.peak_viewers) != null ? exact(s.peak_viewers) : null,
 ${tile('Average viewers', n(v.avg) != null ? exact(v.avg) : null)}
 ${tile('Chat messages', n(c.messages) ? exact(c.messages) : null, n(c.chatters) ? `${exact(c.chatters)} chatting` : '')}
 ${tile('New followers', n(love.follows) ? exact(love.follows) : null, n(love.followers_now) ? `${exact(love.followers_now)} now` : '')}
-${tile('Tips', n(love.tips) ? exact(love.tips) : null)}
+${paymentsOpen ? tile('Tips', n(love.tips) ? exact(love.tips) : null) : ''}
 ${tile('Length', n(s.duration_seconds) ? esc(mins(s.duration_seconds)) : null)}
 </section>
 ${healthHTML}
@@ -1079,13 +1079,13 @@ ${cards.length ? `<ul class="rp-grid">${cards.map((c) => `<li>${c}</li>`).join('
 const plural = (v, one, many) => `${exact(v)} ${Number(v) === 1 ? one : many}`;
 const hours = (sec) => { const h = (n(sec) || 0) / 3600; return h >= 10 ? `${Math.round(h)} h` : h >= 1 ? `${h.toFixed(1).replace(/\.0$/, '')} h` : `${Math.round(h * 60)} min`; };
 
-function youSentence({ name, days, stats, speaker }) {
+function youSentence({ name, days, stats, speaker, paymentsOpen = false }) {
     const T = (stats && stats.totals) || {};
     const parts = [];
     if (n(T.streams)) parts.push(`streamed ${plural(T.streams, 'time', 'times')} for ${hours(T.stream_seconds)}${n(T.peak_viewers) ? `, with up to ${plural(T.peak_viewers, 'viewer', 'viewers')} at once` : ''}`);
-    if (n(T.messages)) parts.push(`drew ${plural(T.messages, 'chat message', 'chat messages')}${n(T.unique_chatters) ? ` from ${plural(T.unique_chatters, 'person', 'people')}` : ''}`);
+    if (n(T.messages)) parts.push(`had ${plural(T.messages, 'chat message', 'chat messages')}${n(T.unique_chatters) ? ` from ${plural(T.unique_chatters, 'person', 'people')}` : ''}`);
     const rev = stats && stats.revenue;
-    if (rev && n(rev.transactions)) parts.push(`received ${plural(rev.transactions, 'payment', 'payments')} in Vibes`);
+    if (paymentsOpen && rev && n(rev.transactions)) parts.push(`received ${plural(rev.transactions, 'payment', 'payments')} in Vibes`);
     const eps = speaker && !speaker.opted_out ? (speaker.episodes || []).length : 0;
     if (eps) parts.push(`were written up in The Rundown ${plural(eps, 'time', 'times')}`);
     if (!parts.length) return `Nothing to count for you in the last ${days} days yet. Go live, and every stream gets its own report here.`;
@@ -1316,7 +1316,7 @@ function youAiAccounts(read) {
 </section>`;
 }
 
-function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, aiModels = null, aiRead = null, aiAccounts = null, largest = null, reports = null, defaultAudience = 'private', refresh = null } = {}) {
+function you({ chartNow = Date.now(), user, days = 30, stats = null, recaps = null, speaker = null, ai = null, aiModels = null, aiRead = null, aiAccounts = null, largest = null, reports = null, defaultAudience = 'private', refresh = null, paymentsOpen = false } = {}) {
     const name = String(user.display_name || user.username || 'you');
     const username = String(user.username || '');
     const T = (stats && stats.totals) || {};
@@ -1329,7 +1329,7 @@ ${watch.length > 1 ? bars(watch, 'Minutes watched a day', { h: 110, pace: { char
 ${cards.length ? `<h3 class="rp-you-sub">After-show reports</h3><ul class="rp-grid">${cards.map((c) => `<li>${c}</li>`).join('')}</ul><p class="rp-meta"><a href="/c/${encodeURIComponent(username)}">All your reports</a></p>` : ''}
 </section>` : '';
     const rev = stats && stats.revenue;
-    const money = rev && n(rev.transactions) ? `<section aria-labelledby="rp-you-mo"><h2 id="rp-you-mo">Money</h2>
+    const money = paymentsOpen && rev && n(rev.transactions) ? `<section aria-labelledby="rp-you-mo"><h2 id="rp-you-mo">Money</h2>
 <p class="rp-lede">${plural(rev.transactions, 'payment', 'payments')} in Vibes reached you in the last ${esc(rev.days || days)} days${n(rev.refunded_bits) ? ', some refunded since' : ''}. OpenVibe.Billing keeps every amount and receipt: <a href="https://billing.openvibe.network/">see them there</a>.</p>
 </section>` : '';
     const sp = speaker && !speaker.opted_out ? speaker : null;
@@ -1338,10 +1338,10 @@ ${(sp.topics || []).length ? `<ul class="rp-chips">${sp.topics.slice(0, 12).map(
 ${(sp.episodes || []).length ? `<p class="rp-meta">${plural(sp.episodes.length, 'stream', 'streams')} written up · <a href="/rundown/s/${encodeURIComponent(username)}">all of it</a></p>` : ''}
 </section>` : '';
     const body = `<header class="rp-page-h rp-person">${imgFallback.mark({ name, src: user.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your numbers</p><h1${nameAttr(user)}>${esc(name)}</h1>
-<p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
+<p class="rp-lede rp-you-say">${esc(youSentence({ name, days, stats, speaker, paymentsOpen }))}</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p class="rp-meta"><a href="/me">All your stats: your places, activity and what you made</a></p></div></header>
 ${streams}${money}${youAi(ai, days, chartNow, aiModels, aiRead, largest)}${youAiAccounts(aiAccounts)}${youReports(reports, defaultAudience, refresh)}${rundown}
 <section aria-labelledby="rp-you-next" class="rp-you-next"><h2 id="rp-you-next">Coming here</h2><p class="rp-fine">Your agents' work and what your computers ran. Only you see this page.</p></section>`;
-    return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams, money and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
+    return layout({ title: 'Your numbers', description: 'Your own numbers across OpenVibe: streams and The Rundown, in one place.', body, active: '/you', robots: 'noindex, nofollow' });
 }
 
 /**
@@ -1377,7 +1377,7 @@ ${refresh == null ? '' : refresh === 'unknown' ? `<form class="rp-share-default"
 
 function youSignedOut() {
     const body = `<header class="rp-page-h"><p class="rp-kicker">Your numbers</p><h1>Everything you do on OpenVibe, counted for you</h1>
-<p class="rp-lede">Your streams and their after-show reports, the payments that reach you, The Rundown, and soon your AI use across every site. Only you see it.</p>
+<p class="rp-lede">Your streams and their after-show reports, The Rundown, and your AI use across every site. Only you see it.</p>
 <p>${kit.button({ href: `/auth/login?next=${encodeURIComponent('/you')}`, label: 'Sign in to see yours', icon: 'forward' })}</p></header>`;
     return layout({ title: 'Your numbers', description: 'Sign in to see your own numbers across OpenVibe.', body, active: '/you', robots: 'noindex, nofollow' });
 }
@@ -1772,21 +1772,21 @@ function publishRow(key, checked, note) {
     return `<li class="rp-publish-row"><label><input type="hidden" name="${esc(key)}" value="false"><input class="rp-switch" type="checkbox" role="switch" name="${esc(key)}" value="true"${checked ? ' checked' : ''}> <b>${esc(STAT_LABEL[key] || key)}</b></label> <span class="rp-fine">· ${esc(note)}</span></li>`;
 }
 
-function publishPanel({ doc, username }) {
+function publishPanel({ doc, username, paymentsOpen = false }) {
     const p = doc.published || {};
-    const any = Object.values(p).some(Boolean);
+    const any = Object.entries(p).some(([key, value]) => value && (paymentsOpen || key !== 'money'));
     const publicUrl = `${BASE}/u/${encodeURIComponent(username)}`;
     return `<section class="rp-share" id="rp-share" aria-labelledby="rp-pub-h"><h2 id="rp-pub-h">Share your stats</h2>
 <p class="rp-lede">Private by default: only you see this page. Turn a section on to publish it at <a href="/u/${encodeURIComponent(username)}">/u/${esc(username)}</a>. Each section is a separate choice; a published section shows the numbers in this snapshot.</p>
 <form class="rp-publish" method="post" action="/api/v1/me/stats/published">
-<fieldset><legend class="rp-sr">Public sections</legend><ul>${STAT_SECTIONS.map(([key]) => publishRow(key, p[key], p[key] ? 'Public now' : 'Only you')).join('')}</ul>
+<fieldset><legend class="rp-sr">Public sections</legend><ul>${STAT_SECTIONS.filter(([key]) => paymentsOpen || key !== 'money').map(([key]) => publishRow(key, p[key], p[key] ? 'Public now' : 'Only you')).join('')}</ul>
 ${kit.button({ label: 'Save public sections', icon: 'check' })}
 </fieldset></form>
 ${any ? `<div class="rp-share-card"><p class="rp-kicker">Share card</p><h3><span${nameAttr({ subject: doc.person.subject, username })}>${esc(doc.person.display_name || username)}</span>’s OpenVibe stats</h3><p class="rp-fine">Anyone with this link sees only the sections you made public.</p><p><a href="/u/${encodeURIComponent(username)}">${esc(publicUrl)}</a></p></div>` : `<p class="rp-fine">Nothing is public yet. Your public link will be <code>/u/${esc(username)}</code>.</p>`}
 </section>`;
 }
 
-function me({ chartNow = Date.now(), user, doc, days = 30 } = {}) {
+function me({ chartNow = Date.now(), user, doc, days = 30, paymentsOpen = false } = {}) {
     const name = String((user && (user.display_name || user.username)) || doc.person.display_name || 'you');
     const username = String(doc.person.username || (user && user.username) || '');
     const s = doc.sections || {};
@@ -1794,20 +1794,20 @@ function me({ chartNow = Date.now(), user, doc, days = 30 } = {}) {
     const body = `<header class="rp-page-h">${imgFallback.mark({ name, src: (user && user.avatar_url) || doc.person.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Your stats</p><h1${nameAttr({ subject: user && (user.subject || user.subject_id), username: user && user.username })}>${esc(name)}</h1>
 <p class="rp-lede">Everything OpenVibe counts for you, in one place. Private by default; you choose what is public.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav></div></header>
 ${doc.note ? kit.notice({ kind: 'info', text: doc.note }) : ''}
-${(() => { const n = Object.values(doc.published || {}).filter(Boolean).length; return `<p class="rp-privacy${n ? ' is-public' : ''}"><span>${n ? `${n} ${n === 1 ? 'section is' : 'sections are'} public` : 'Private: only you see this page'}</span> <a href="#rp-share">${n ? 'Change' : 'Share some of it'}</a></p>`; })()}
+${(() => { const n = Object.entries(doc.published || {}).filter(([key, value]) => value && (paymentsOpen || key !== 'money')).length; return `<p class="rp-privacy${n ? ' is-public' : ''}"><span>${n ? `${n} ${n === 1 ? 'section is' : 'sections are'} public` : 'Private: only you see this page'}</span> <a href="#rp-share">${n ? 'Change' : 'Share some of it'}</a></p>`; })()}
 ${s.sites ? kit.section({ title: 'Sites you used', count: (s.sites.month || []).length, note: STAT_SECTIONS[0][2], body: statSites(s.sites), id: 'rp-me-sites' }) : ''}
 ${s.activity ? kit.section({ title: 'Your activity', note: STAT_SECTIONS[1][2], body: statActivity(s.activity), id: 'rp-me-activity' }) : ''}
 ${s.made ? kit.section({ title: 'Things you made', note: STAT_SECTIONS[2][2], body: statMade(s.made), id: 'rp-me-made' }) : ''}
 ${s.ai ? kit.section({ title: 'Your AI', note: STAT_SECTIONS[3][2], body: statAi(s.ai, { chartNow, window: doc.window }), id: 'rp-me-ai' }) : ''}
-${s.money ? kit.section({ title: 'Vibes', note: STAT_SECTIONS[4][2], body: statMoney(s.money), id: 'rp-me-money' }) : ''}
-${publishPanel({ doc, username })}
-<p class="rp-fine">Counted ${whenTag(doc.generated_at)}. <a href="/you">Your streams, money, AI and The Rundown</a> · <a href="/api/v1/me/stats?days=${esc(days)}">Your numbers as JSON</a>.</p>`;
-    return layout({ title: 'Your stats', description: 'Your own numbers across OpenVibe: the sites you used, your activity, what you made, your AI and your Vibes.', body, active: '/me', robots: 'noindex, nofollow' });
+${paymentsOpen && s.money ? kit.section({ title: 'Vibes', note: STAT_SECTIONS[4][2], body: statMoney(s.money), id: 'rp-me-money' }) : ''}
+${publishPanel({ doc, username, paymentsOpen })}
+<p class="rp-fine">Counted ${whenTag(doc.generated_at)}. <a href="/you">Your streams, AI and The Rundown</a> · <a href="/api/v1/me/stats?days=${esc(days)}">Your numbers as JSON</a>.</p>`;
+    return layout({ title: 'Your stats', description: 'Your own numbers across OpenVibe: the sites you used, your activity, what you made and your AI.', body, active: '/me', robots: 'noindex, nofollow' });
 }
 
 function meSignedOut() {
     const body = `<header class="rp-page-h"><p class="rp-kicker">Your stats</p><h1>Your OpenVibe, in numbers</h1>
-<p class="rp-lede">The sites you use, the days you were around, what you made, your AI and the Vibes that reached you. Private by default: you choose which sections, if any, are public.</p>
+<p class="rp-lede">The sites you use, the days you were around, what you made and your AI. Private by default: you choose which sections, if any, are public.</p>
 <p>${kit.button({ href: `/auth/login?next=${encodeURIComponent('/me')}`, label: 'Sign in to see yours', icon: 'forward' })}</p>
 <p class="rp-fine">A public stats page looks like <a href="/stats">the rest of Report</a>: server-rendered numbers, no account needed to read what someone chose to publish.</p></header>`;
     return layout({ title: 'Your stats', description: 'Sign in to see your own numbers across OpenVibe.', body, active: '/me', robots: 'noindex, nofollow' });
@@ -1818,12 +1818,12 @@ function meError({ user } = {}) {
     return layout({ title: 'Your stats', robots: 'noindex, nofollow', body: `<header class="rp-page-h"><p class="rp-kicker">Your stats</p><h1><span${nameAttr({ subject: user && (user.subject || user.subject_id), username: user && user.username })}>${esc(name)}</span>, your numbers did not load</h1><p class="rp-lede">One of the sources did not answer. Nothing is shown as a zero. Try again in a moment; <a href="/you">your streams, AI and Rundown</a> are still here.</p></header>` });
 }
 
-function publicStats({ chartNow = Date.now(), doc, viewsHtml = '' } = {}) {
+function publicStats({ chartNow = Date.now(), doc, viewsHtml = '', paymentsOpen = false } = {}) {
     const person = doc.person || {};
     const username = String(person.username || '');
     const name = String(person.display_name || username);
     const s = doc.sections || {};
-    const any = Object.values(doc.published || {}).some(Boolean);
+    const any = Object.entries(doc.published || {}).some(([key, value]) => value && (paymentsOpen || key !== 'money'));
     const body = `<header class="rp-page-h">${imgFallback.mark({ name, src: person.avatar_url || '', size: 64 })}<div><p class="rp-kicker">Public stats</p><h1><span${nameAttr({ subject: person.subject, username })}>${esc(name)}</span>’s OpenVibe</h1>
 <p class="rp-lede">The numbers <span${nameAttr({ subject: person.subject, username })}>${esc(name)}</span> chose to publish. Private by default: nothing else is here.</p></div></header>
 ${viewsHtml}
@@ -1831,7 +1831,7 @@ ${s.sites ? kit.section({ title: 'Sites used', count: (s.sites.month || []).leng
 ${s.activity ? kit.section({ title: 'Activity', note: STAT_PUBLIC_NOTE.activity, body: statActivity(s.activity), id: 'rp-u-activity' }) : ''}
 ${s.made ? kit.section({ title: 'Things made', note: STAT_PUBLIC_NOTE.made, body: statMade(s.made, { publicView: true }), id: 'rp-u-made' }) : ''}
 ${s.ai ? kit.section({ title: 'AI', note: STAT_PUBLIC_NOTE.ai, body: statAi(s.ai, { publicView: true, chartNow }), id: 'rp-u-ai' }) : ''}
-${s.money ? kit.section({ title: 'Vibes', note: STAT_PUBLIC_NOTE.money, body: statMoney(s.money), id: 'rp-u-money' }) : ''}
+${paymentsOpen && s.money ? kit.section({ title: 'Vibes', note: STAT_PUBLIC_NOTE.money, body: statMoney(s.money), id: 'rp-u-money' }) : ''}
 <p class="rp-fine">${doc.generated_at ? `Published ${whenTag(doc.generated_at)} · ` : ''}${any ? 'only the sections above' : (viewsHtml ? 'only what is shown above' : 'no sections')} · <a href="/stats">the network’s open numbers</a>.</p>`;
     return layout({
         title: `${name}: OpenVibe stats`,
