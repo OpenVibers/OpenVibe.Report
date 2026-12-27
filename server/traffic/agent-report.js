@@ -15,7 +15,7 @@ const identity="CASE WHEN agent IN ("+allowedNames+") THEN agent ELSE 'Other pro
 const GROUPS={ai:'AI crawlers and assistants',search:'Search engines',seo:'SEO tools',preview:'Previews',script:'Scripts and libraries',own:"OpenVibe's own",other:'Other bots and monitors'};
 const GROUP_WHO={ai:['ai_crawler','ai_assistant'],search:['search'],seo:['seo'],preview:['preview'],script:['script'],own:['own'],other:['bot','monitor']};
 const groupOf=who=>Object.keys(GROUP_WHO).find(g=>GROUP_WHO[g].includes(who))||'other';
-const sortKeys=new Set(['agent','maker','kind','verification','requests','bytes','seconds','missing','refused','change']);
+const sortKeys=new Set(['agent','maker','kind','verification','requests','bytes','seconds','missing','refused','change','avg_ms','errors']);
 function count(row){
     const n=Number(row.requests), out={requests:n,bytes:Number(row.bytes),seconds:Number(row.ms)/1000,avg_ms:n?Math.round(Number(row.ms)/n):null};
     for(const k of ['ok','redirects','missing','refused','errors','limited','unsigned']) out[k]=row[k]==null?null:show(Number(row[k]));
@@ -33,8 +33,9 @@ function args(query={},now=Date.now()){
     return {days,end,from,previous:from-days*DAY,site:String(query.site||''),kind:String(query.kind||''),group:typeof query.group==='string'&&Object.hasOwn(GROUPS,query.group)?query.group:'',q:String(query.q||'').toLowerCase().slice(0,80),sort:sortKeys.has(query.sort)?query.sort:'requests'};
 }
 async function report(store,query={},options={}){
-    const {agent,api,template,site,staff=false}=options;
+    const {agent,api,template,site,staff=false,html=false}=options;
     const p=args(query,store.now?.()||Date.now()), dated=x=>new Date(x).toISOString();
+    if(!html&&['avg_ms','errors'].includes(p.sort))p.sort='requests';
     const startRow=await store.db.prepare('SELECT starts_at FROM report_agent_coverage WHERE singleton').get();
     const starts=startRow?.starts_at ? dated(new Date(startRow.starts_at).getTime()):null;
     const splitRow=await store.db.prepare('SELECT starts_at FROM report_agent_api_coverage WHERE singleton').get();
@@ -60,27 +61,40 @@ async function report(store,query={},options={}){
         return store.db.prepare(sql).all(...pars);
     }
     const header={days:p.days,from:dated(p.from),until:dated(Math.min(p.end,store.now?.()||Date.now())),coverage:before};
-    const routes=async(by)=>{
+    const routes=async(by,start=p.from,end=p.end)=>{
         // A restored closed day selects history, otherwise only the live split. Neither source changes the hourly totals.
         const where=["hour>=?::timestamptz","hour<?::timestamptz","who<>'person'","host IN ("+allowedHosts+")",
             "(source='history')=(EXISTS (SELECT 1 FROM report_agent_api_days d WHERE d.day=(hour AT TIME ZONE 'UTC')::date))"];
-        const pars=[dated(p.from),dated(p.end)];
+        const pars=[dated(start),dated(end)];
         if(!staff)where.push('NOT staff_only');
+        if(api&&html&&!staff&&p.group!=='own')where.push("who<>'own'");
         if(agent){where.push('agent=?');pars.push(agent);}
         if(p.site||site){where.push('host=?');pars.push(site||p.site);}
         if(p.kind){where.push('who=?');pars.push(p.kind);}
         if(p.group)where.push('who IN ('+GROUP_WHO[p.group].map(quote).join(',')+')');
         if(template){where.push('template=?');pars.push(template);}
+        if(api&&html&&template&&typeof query.method==='string'&&/^[A-Z]{1,12}$/.test(query.method)){where.push('method=?');pars.push(query.method);}
         const sums=fields.map(k=>'SUM('+k+') AS '+k), keys=[...by,'documented',...(staff?['staff_only']:[])];
         return (await store.db.prepare('SELECT '+[...keys,...sums].join(',')+' FROM report_agent_api_hours WHERE '+where.join(' AND ')+' GROUP BY '+keys.join(',')).all(...pars))
             .filter(r=>Number(r.requests)>=5).map(r=>({...Object.fromEntries(keys.map(k=>[k,r[k]])),...count(r)})).sort((a,b)=>b.requests-a.requests);
     };
     if(api){
-        const rows=await routes(['host','template','method','version','agent','who']);
-        if(p.q)for(let i=rows.length-1;i>=0;i--)if(![rows[i].template,rows[i].host,rows[i].agent].some(x=>x&&x.toLowerCase().includes(p.q)))rows.splice(i,1);
+        const dims=['host','template','method','version','agent','who'];
+        let rows=await routes(dims);
+        const matches=r=>[r.template,r.host,r.agent,...(html?[r.method]:[])].some(x=>x&&x.toLowerCase().includes(p.q));
+        if(p.q){
+            if(html&&!template&&!staff){ // A search finds matching endpoints, then shows all their eligible callers.
+                const key=r=>JSON.stringify([r.host,r.template,r.method]);
+                const matched=new Set(rows.filter(matches).map(key));rows=rows.filter(r=>matched.has(key(r)));
+            }else rows=rows.filter(matches);
+        }
         if(['bytes','seconds','missing','refused'].includes(p.sort))rows.sort((a,b)=>(b[p.sort]??-1)-(a[p.sort]??-1));
         if(template&&!rows.length)return null;
-        return {...header,rows};
+        // The HTML endpoint overview compares only published caller rows with the same preceding window.
+        // Incomplete expanded coverage is unknown, not a zero. Public JSON/CSV stay in their existing per-caller shape.
+        const prior=html&&!staff&&!template&&splitRow?.starts_at&&Date.parse(splitRow.starts_at)<=p.previous
+            ?await routes(dims,p.previous,p.from):null;
+        return {...header,rows,...(html&&!staff&&!template?{previousRows:prior}:{})};
     }
     const dims=['agent','who','verified'];
     const [curr,prev,days]=await Promise.all([groups(dims,p.from,p.end),groups(dims,p.previous,p.from),groups([...dims,'day'],p.from,p.end)]);
