@@ -281,7 +281,7 @@ ${seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', json: '/feed.json', t
 <link rel="stylesheet" href="${esc(ovServe.url('room.css'))}">
 <link rel="stylesheet" href="${esc(ovServe.url('showcase.css'))}">
 <link rel="stylesheet" href="${esc(asset('css/app.css'))}">
-${numbers ? `<link rel="stylesheet" href="${esc(asset('css/numbers.css'))}">` : ''}
+${numbers ? `<link rel="stylesheet" href="${esc(asset('css/numbers.css'))}"><script defer src="${esc(asset('js/chat-numbers.js'))}"></script>` : ''}
 <script src="${esc(ovServe.url('kit-web.js'))}" defer></script>
 <script src="${esc(ovServe.url('kit-data-web.js'))}" defer></script>
 <script src="${esc(ovServe.url('motion.js'))}" defer></script>
@@ -638,32 +638,7 @@ function speedSection(s, day = null) {
 <div class="rp-table" role="table" aria-label="How fast OpenVibe.Live feels"><div class="rp-tr rp-th" role="row"><span role="columnheader">Page</span><span role="columnheader">Loads in</span><span role="columnheader">Answers a tap in</span><span role="columnheader">Moves while loading</span><span role="columnheader">Visits</span></div>${rows}</div></section>`;
 }
 
-// Chat (12-16): rooms opened on openvibe.chat, split into lurkers (opened without posting in the window)
-// and chatters (posted in it). Counts only; DMs are never counted anywhere. Media answers the split
-// (people.chat) and the per-day chats counter; a source that does not answer leaves the section out.
-function chatSection(chat, chartNow) {
-    if (!chat) return '';
-    const t = chat.totals || {};
-    const people = chat.people || null;
-    const split = people && people.chat ? people.chat : null;
-    const dated = numbersDaily.rows(chat.daily, ['opens', 'people', 'chats']);
-    const daily = dated.some((r) => ['opens', 'people', 'chats'].some((field) => r[field] != null)) ? dated : [];
-    const pace = { chartNow, observedAt: chat.observedAt };
-    const metrics = [
-        ['Room opens', t.opens, 'opens', 'Room opens a day'],
-        ['People', people?.total, 'people', 'New people a day'],
-        ['Chatters', split?.chatters, 'chats', 'Chatters a day'],
-        ['Lurkers', split?.lurkers],
-    ].filter(([, value]) => numbersDaily.count(value) != null);
-    if (!metrics.length && !daily.length) return '';
-    const cards = metrics.map(([label, value, field, curve]) => tile(label, exact(value), '',
-        field && daily.filter((r) => r[field] != null).length > 1 ? spark(numbersDaily.points(daily, field), { pace, label: curve, preserve: true }) : '')).join('');
-    return `<section aria-labelledby="rp-chat-h"><h2 id="rp-chat-h">Chat</h2><p class="rp-fine">How many rooms people opened, and how many people posted or only read.</p>
-${cards ? `<div class="rp-tiles rp-metric-grid">${cards}</div>` : ''}
-${numbersDaily.combined(daily, pace)}
-${numbersDaily.table(daily, [['opens', 'Opens'], ['people', 'New people'], ['chats', 'Chatters']], 'Chat by day', chartNow)}
-<details class="rp-number-details"><summary>How this is counted</summary><p class="rp-fine">OpenVibe.Chat rooms only; direct messages are never counted. Lurkers opened without posting in the window; chatters posted in it. The daily chatters count is once a day however often they post. The daily people measure is new people, not the sum of the window's distinct people. Unreported counts stay unknown.</p></details></section>`;
-}
+const chatSection = require('./chat-numbers').render;
 
 function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null } = {}) {
     const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
@@ -690,7 +665,7 @@ ${L ? tile('Live right now', exact(L.live_now), L.watching != null ? `${exact(L.
 ${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(C.earned_window)} in ${d.window_days || days} days ${pct(change(C.earned_window, C.earned_prev))}` : '') : ''}
 </section>
 ${viewsSection(v)}
-${chatSection(chatViews, chartNow)}
+${chatSection(chatViews, chartNow, Number(days))}
 ${d.pageviews_daily && d.pageviews_daily.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(d.pageviews_daily, 'Page views a day', { pace })}</section>` : ''}
 ${sites ? `<section aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2><p class="rp-fine">Most visited first over ${esc(d.window_days || days)} days; requests and speed (95% of answers were at least this fast) over the last 24 hours.</p>
 <div class="rp-table" role="table" aria-label="Every site"><div class="rp-tr rp-th" role="row"><span role="columnheader">Site</span><span role="columnheader">Page views</span><span role="columnheader">Visitors</span><span role="columnheader">Requests, 24 h</span><span role="columnheader">95% answered in</span></div>${sites}</div></section>` : ''}
