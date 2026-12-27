@@ -721,7 +721,7 @@ function analyticsMetrics(items, range, pace) {
         return target ? `<a class="rp-tile rp-overview-metric" href="#${esc(item.id)}" data-rp-metric="${esc(item.id)}"${item.id===first ? ' aria-current="true"' : ''}>${body}</a>` : `<div class="rp-tile rp-overview-metric">${body}</div>`;
     }).join('');
     const panels = chartItems.map(item => `<section class="rp-analytics-chart" data-rp-chart="${esc(item.id)}" id="${esc(item.id)}"${item.id===first ? '' : ' hidden'}><h2>${esc(item.label)} by day</h2>${bars(item.points,item.label,{h:200,pace:item.mean?null:pace,single:true,notes:false})}</section>`).join('');
-    return (cards ? `<div class="rp-analytics-tiles" aria-label="Period totals">${cards}</div>` : '') + (panels ? `<div class="rp-analytics-charts">${panels}</div>` : '');
+    return (cards ? `<div class="rp-analytics-tiles" style="--rp-tiles:${metrics.length}" aria-label="Period totals">${cards}</div>` : '') + (panels ? `<div class="rp-analytics-charts">${panels}</div>` : '');
 }
 function analyticsList(title, rows, label, value = 'requests') {
     const counts = (rows || []).filter(row => row && hasNumber(row[value]));
@@ -729,7 +729,13 @@ function analyticsList(title, rows, label, value = 'requests') {
     const max = Math.max(1,...counts.map(row=>Number(row[value])));
     return `<section class="rp-analytics-list"><h2>${esc(title)}</h2><ol class="rp-overview-list rp-bar-list">${counts.map(row=>`<li><span>${esc(typeof label==='function'?label(row):row[label] || 'Unknown')}</span><b>${exact(row[value])}</b><span class="rp-list-bar" aria-hidden="true" style="--rp-bar:${Math.max(0,Math.min(100,Number(row[value])/max*100)).toFixed(2)}%"></span></li>`).join('')}</ol></section>`;
 }
-function pairedLists(...lists){const present=lists.filter(Boolean);return present.length?`<div class="rp-analytics-pair">${present.join('')}</div>`:'';}
+// Said once under the first pair: these come from the server log, and many of them are programs with a browser's name.
+const ASKED = '<p class="rp-fine rp-analytics-asked">Requests to our servers from anything that calls itself a browser, programs included. The page views above count pages a browser opened.</p>';
+function pairedLists(...lists){const note=lists.includes(ASKED)?ASKED:'',present=lists.filter(l=>l&&l!==ASKED);return present.length?`<div class="rp-analytics-pair">${present.join('')}</div>${note}`:'';}
+// A bare address is a machine, not a place somebody came from.
+const namedSources = (rows) => (rows || []).filter((row) => row && !/^(?:\d{1,3}\.){3}\d{1,3}$|^\[?[0-9a-f]*:[0-9a-f:]+\]?$/i.test(String(row.source || '')));
+const REGIONS = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'code' });
+function countryName(code) { try { return /^[A-Z]{2}$/.test(String(code || '')) ? REGIONS.of(code) : code || 'Unknown'; } catch { return code || 'Unknown'; } }
 function analyticsFold(title, body) { return body ? `<details class="ar-fold rp-analytics-fold"><summary>${esc(title)}</summary>${body}</details>` : ''; }
 function analyticsScript() { return `<script src="${esc(asset('js/stats-overview.js'))}" defer></script>`; }
 function analyticsHow(range, note, sourceAt, extra = '') {
@@ -747,11 +753,10 @@ function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, s
         {id:'bots-chart',label:'Bot requests',value:traffic?.bot_requests,previous:before?.bot_requests,points:traffic?.bots_daily},
         {id:'signup-chart',label:'New accounts',value:net?.accounts?.new,previous:net?.accounts?.prev,points:net?.accounts?.daily,partial:net?.accounts?.partial},
         {id:'errors-chart',label:'Server errors',value:traffic?.errors,previous:before?.errors,points:traffic?.errors_daily},
-        {id:'speed-chart',label:'Answer time',value:traffic?.avg_ms,previous:before?.avg_ms,points:traffic?.speed_daily,unit:'ms',mean:true},
     ];
     const extras = [chatSection(chatViews, chartNow, Number(days),{compact:true,compare:range.compare}), viewsSection(v,true), speedSection(speed,speedDay,true)].filter(Boolean).join('');
     const body = `<div class="rp-analytics">${header}${analyticsMetrics(metrics,range,pace)}
-${pairedLists(analyticsList('Where people came from',traffic?.sources,'source'),analyticsList('Pages opened most',traffic?.pages,r=>`${r.host||''}${r.path||''}`))}
+${pairedLists(analyticsList('Where requests came from',namedSources(traffic?.sources),'source'),analyticsList('Addresses asked for most',traffic?.pages,r=>`${r.host||''}${r.path||''}`),ASKED)}
 ${statsSiteTable(net?.sites, v?.sites?.rows, range.days, d.generated_at, range, trends)}
 <section class="rp-analytics-live-row"><h2>Live requests</h2><a class="rp-btn" href="/stats/live">Requests arriving now →</a></section>
 ${analyticsFold('Chat, media and visitor speed',extras)}
@@ -776,14 +781,13 @@ function statsSite({site,range,traffic,trafficPrevious:before,media,live,chartNo
         {id:'site-bots-chart',label:'Bot requests',value:traffic?.bot_requests,previous:before?.bot_requests,points:traffic?.bots_daily},
         {id:'site-accounts-chart',label:'New accounts',value:site.accounts?.new,previous:site.accounts?.prev,points:site.accounts?.daily},
         {id:'site-errors-chart',label:'Server errors',value:traffic?.errors,previous:before?.errors,points:traffic?.errors_daily},
-        {id:'site-speed-chart',label:'Answer time',value:traffic?.avg_ms,previous:before?.avg_ms,points:traffic?.speed_daily,unit:'ms',mean:true},
     ];
     const mediaTiles=media? [['Item views',media.views],['Engaged viewers',media.engaged],['From previews',media.previews],['Peak watching live',media.peak_concurrent]].filter(([,v])=>hasNumber(v)).map(([l,v])=>tile(l,exact(v))).join(''):'';
     const liveTiles=site.id==='live'&&live? [['Streams live now',live.live_now],['Watching now',live.watching]].filter(([,v])=>hasNumber(v)).map(([l,v])=>tile(l,exact(v))).join(''):'';
     const header=analyticsHeader(site.name,page,range,`<a href="${esc('/stats?'+query)}">Every site</a> · ${esc(range.from)} to ${esc(range.to)} UTC${site.url?` · <a href="${esc(site.url)}">Open site</a>`:''}`,`<img src="${esc(appIcon.faviconUrl(site.icon||site.id))}" width="32" height="32" alt=""> `);
     const body=`<div class="rp-analytics">${header}${analyticsMetrics(metrics,range,pace)}
-${pairedLists(analyticsList('Pages opened most',traffic?.pages,'path'),analyticsList('Where people came from',traffic?.sources,'source'))}
-${pairedLists(analyticsList('Countries',traffic?.countries,'country'),analyticsList('Devices',traffic?.devices,'device'))}
+${pairedLists(analyticsList('Addresses asked for most',traffic?.pages,'path'),analyticsList('Where requests came from',namedSources(traffic?.sources),'source'),ASKED)}
+${pairedLists(analyticsList('Requests by country',traffic?.countries,r=>countryName(r.country)),analyticsList('Requests by device',traffic?.devices,'device'))}
 ${liveTiles?`<section><h2>Live right now</h2><div class="rp-tiles">${liveTiles}</div></section>`:''}
 ${mediaTiles?analyticsFold('Viewing here',`<div class="rp-tiles">${mediaTiles}</div>`):''}
 <section class="rp-analytics-live-row"><h2>Live requests</h2><a class="rp-btn" href="/stats/live">Requests arriving now →</a></section>

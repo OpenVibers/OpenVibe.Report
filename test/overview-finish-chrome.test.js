@@ -48,7 +48,7 @@ app.get('/api/v1/analytics/live',(_,res)=>res.json({read_at:'2026-12-27T12:01:00
      const info=await p.evaluate(`(()=>{const root=document.querySelector('.rp-analytics'),tiles=root.querySelector('.rp-analytics-tiles'),pairs=root.querySelector('.rp-analytics-pair'),vis=n=>n.getClientRects().length>0;return {overflow:document.documentElement.scrollWidth,phrase:root.textContent.includes('We do not count this yet'),tiles:tiles?.children.length||0,cols:tiles?getComputedStyle(tiles).gridTemplateColumns.split(' ').length:0,pairs:pairs?getComputedStyle(pairs).gridTemplateColumns.split(' ').length:0,charts:[...root.querySelectorAll('[data-rp-chart]')].filter(vis).length,apply:[...root.querySelectorAll('button')].some(b=>b.textContent.trim()==='Apply'),compare:root.querySelector('[role=switch]')?.getAttribute('aria-checked'),notes:[...root.querySelectorAll('summary')].filter(s=>s.textContent==='How these are counted').length};})()`);
      assert.ok(info.overflow<=width+1,`${slug}/${width}/${theme}: overflow ${info.overflow}`);
      assert.equal(info.phrase,false);assert.equal(info.apply,false);assert.equal(info.notes,1);
-     if(slug!=='live'){assert.equal(info.tiles,6);assert.equal(info.cols,width===390?2:6);assert.equal(info.charts,1);assert.equal(info.compare,'true');}
+     if(slug!=='live'){assert.equal(info.tiles,5);assert.equal(info.cols,width===390?2:5,'the tiles fill their row');assert.equal(info.charts,1);assert.equal(info.compare,'true');}
      assert.equal(info.pairs,width===390?1:2);
      if(proof){
       const target=path.join(proof,`report-${slug}-${width}-${theme}.jpg`);
