@@ -18,6 +18,15 @@ assert.ok(!JSON.stringify(unknown).includes('ignored'));
 assert.ok(dimension(h,'GET','/api/admin/opaque').staffOnly);
 assert.ok(dimension(h,'GET','/internal/opaque').staffOnly);
 assert.equal(dimension('not-listed.invalid','GET','/api/v1/stats'), null);
+// Our own endpoints the contracts do not describe yet are named from our services' own templates, values left out.
+assert.equal(dimension('openvibe.network','GET','/api/frame/online').template, '/api/frame/online');
+const run = dimension('openvibe.network','GET','/api/frame/runs/@somebody/events');
+assert.deepEqual([run.template, run.documented, run.staffOnly], ['/api/frame/runs/:id/events', false, false]);
+assert.ok(dimension('openvibe.meme','GET','/api/v1/anything'), 'a site without a contract is counted too');
+const { build } = require('../scripts/known-routes');
+assert.deepEqual(build([['network', '/api/frame/online'], ['network', '/api/admin/users'], ['network', '/api/x/:name'], ['network', '/api/%2e'], ['network', '/api/worlds/wab1cde2fg3'], ['network', '/api/v1/credentials/:id'], ['nobody', '/api/y']]
+    .map(([job, route]) => ({ metric: { job, route } })), []), { 'openvibe.network': ['/api/frame/online', '/api/x/:id'] });
+Object.values(require('../server/traffic/known-routes.json')).flat().forEach((t) => assert.match(t, /^(?:\/(?::id|v\d{1,2}|i18n|[A-Za-z][A-Za-z._~-]{0,39}))+$/, 'only words, never an id'));
 assert.equal(dimension(h,'GET','/someone'), null);
 console.log('all API metadata templates preserve privacy');
 // The view keeps a normal GET form; the shipped enhancer immediately submits
