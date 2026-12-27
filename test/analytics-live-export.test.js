@@ -48,6 +48,10 @@ const { boot } = require('./helpers/boot');
         assert.equal(live.status, 200);
         assert.match(live.text, /A request is not a person/);
         assert.equal((await app.get('/api/v1/analytics/live?format=csv')).status, 200);
+        const bots = await app.get('/api/v1/analytics/live?table=bots&format=csv');
+        assert.equal(bots.status, 200);
+        assert.match(bots.text, /^host,who,requests\n/);
+        assert.equal((await app.get('/api/v1/analytics/live?table=unknown')).status, 400);
     } finally { await app.close(); }
     console.log('analytics-live-export: bounded aggregate activity and matching JSON/CSV');
 })().catch((err) => { console.error(err); process.exitCode = 1; });

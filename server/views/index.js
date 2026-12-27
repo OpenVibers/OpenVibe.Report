@@ -831,7 +831,8 @@ function statsLive(activity, bots) {
 <section><h2>Pages receiving requests</h2><p class="rp-fine">Read <time id="rp-live-read">${esc(activity.read_at)}</time> UTC. Refreshes every 15 seconds while open.</p>
 <ol id="rp-live-pages" class="rp-overview-list">${rows || '<li>No public count yet; small counts stay hidden.</li>'}</ol></section>
 <section><h2>Bot requests</h2><p class="rp-fine">The same recent window, kept apart from browser requests.</p><ol class="rp-overview-list">${botRows || '<li>No recent bot requests counted.</li>'}</ol></section>
-<section><h2>Download these requests</h2><p><a href="/api/v1/analytics/live">JSON</a> · <a href="/api/v1/analytics/live?format=csv">CSV</a></p></section>
+<section><h2>Download these requests</h2><p>Page requests: <a href="/api/v1/analytics/live?table=pages">JSON</a> · <a href="/api/v1/analytics/live?table=pages&amp;format=csv">CSV</a></p>
+<p>Bot requests: <a href="/api/v1/analytics/live?table=bots">JSON</a> · <a href="/api/v1/analytics/live?table=bots&amp;format=csv">CSV</a></p></section>
 <script src="${esc(asset('js/stats-live.js'))}" defer></script>`;
     return layout({ title: 'Live request activity', description: 'Recent site page requests.', body, active: '/stats', path: '/stats/live' });
 }
@@ -1565,7 +1566,7 @@ function developers() {
         ['GET /api/v1/analytics/overview?period=month&compare=1', 'The overview metrics and daily, site, source, page and health tables for today, 7, 28, 90 or 365 days; period=custom takes UTC from and to dates.'],
         ['GET /api/v1/analytics/sites/:id?period=month', 'One site\'s visitor-days, views, request activity, sources, pages, countries, devices and available Media counts.'],
         ['GET /api/v1/analytics/overview?period=month&table=sites&format=csv', 'Export any named overview or site table as CSV; format=json returns just that table. Missing counts stay empty, never zero.'],
-        ['GET /api/v1/analytics/live', 'Recent aggregate browser page requests by site and page, refreshed from the in-memory 10-minute window; format=csv exports its table. This is not presence.'],
+        ['GET /api/v1/analytics/live', 'Recent aggregate browser page requests and bot requests from the in-memory 10-minute window; table=pages or table=bots with format=csv exports either table. This is not presence.'],
         ['GET /api/v1/rundown', 'The Rundown\'s front: on air, the lead, recent streams, trending topics, voices and counts.'],
         ['GET /api/v1/rundown/topics', 'Every topic with its headline, takes and streamers.'],
         ['GET /api/v1/rundown/t/:slug', 'One topic with its takes and related topics.'],

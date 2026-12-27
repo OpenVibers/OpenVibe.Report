@@ -277,11 +277,15 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     });
     r.get('/analytics/live', (req, res) => {
         const recent = require('../traffic/now').shared;
-        const body = recent.activity();
+        const body = { ...recent.activity(), bots: recent.top({ limit: 8 }).map(({ host, who, requests }) => ({ host, who, requests })) };
+        const table = req.query.table == null ? null : String(req.query.table);
+        if (table && table !== 'pages' && table !== 'bots') return problem(req, res, 400, 'report.invalid_table', 'Choose pages or bots.');
         res.set('Cache-Control', 'public, max-age=10');
+        const name = table || 'pages';
         if (req.query.format === 'csv') return res.type('text/csv; charset=utf-8')
-            .set('Content-Disposition', 'attachment; filename="report-live.csv"').send(csv(body.pages, ['host', 'path', 'requests']));
-        return res.json(body);
+            .set('Content-Disposition', `attachment; filename="report-live-${name}.csv"`)
+            .send(csv(body[name], name === 'bots' ? ['host', 'who', 'requests'] : ['host', 'path', 'requests']));
+        return res.json(table ? { read_at: body.read_at, window_minutes: body.window_minutes, table, rows: body[table] } : body);
     });
     // The last hour a minute at a time (12-13): /traffic's Live chart refreshes from this every 15 s.
     r.get('/traffic/live', (req, res) => {
