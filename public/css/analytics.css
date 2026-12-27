@@ -1,0 +1,10 @@
+/* The Numbers pages use these pieces; keep the shared home stylesheet within its 64 KiB budget. */
+.rp:has(.rp-site-table-section) .rp-wrap { max-width: 1760px; }
+.rp-site-table-section { width: 100%; min-width: 0; }
+.rp-site-search { display: grid; gap: 6px; max-width: 320px; margin: 16px 0; font-weight: 600; }
+.rp-site-search input { min-height: 44px; padding: 8px 12px; border: 1px solid var(--border, #1f2d47); border-radius: 10px; background: var(--bg-card, #0f1729); color: inherit; font: inherit; }
+.rp-site-link { display: inline-flex; align-items: center; gap: 9px; color: inherit; font-weight: 700; text-decoration: none; }
+.rp-site-link img { flex: none; border-radius: 7px; }
+.rp-site-link:hover { color: var(--accent, #3b82f6); }
+.rp-site-table-section .ovm-spark { min-width: 90px; }
+.rp-site-gap { display: block; margin-top: 4px; color: var(--text-muted, #7386a3); font-size: 12px; }

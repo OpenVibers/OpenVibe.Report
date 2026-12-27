@@ -281,6 +281,7 @@ ${seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', json: '/feed.json', t
 <link rel="stylesheet" href="${esc(ovServe.url('room.css'))}">
 <link rel="stylesheet" href="${esc(ovServe.url('showcase.css'))}">
 <link rel="stylesheet" href="${esc(asset('css/app.css'))}">
+${active === '/stats' ? `<link rel="stylesheet" href="${esc(asset('css/analytics.css'))}">` : ''}
 ${numbers ? `<link rel="stylesheet" href="${esc(asset('css/numbers.css'))}">` : ''}
 <script src="${esc(ovServe.url('kit-web.js'))}" defer></script>
 <script src="${esc(ovServe.url('kit-data-web.js'))}" defer></script>
