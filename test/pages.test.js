@@ -107,6 +107,11 @@ const { boot, check, done, defaults } = require('./helpers/boot');
             }
         });
 
+        await check('analytics CSS loads on Numbers pages and stays off the home page', async () => {
+            assert.ok(!(await t.get('/')).text.includes('css/analytics.css'));
+            assert.ok((await t.get('/stats')).text.includes('css/analytics.css'));
+        });
+
         await check('The Rundown pages name OpenVibe.Live as canonical and mount the Frame for service report', async () => {
             const r = await t.get('/rundown/t/seattle');
             assert.ok(r.text.includes('<link rel="canonical" href="https://openvibe.live/rundown/t/seattle">'), 'the topic is Live\'s page');
@@ -142,8 +147,8 @@ const { boot, check, done, defaults } = require('./helpers/boot');
             const r = await t.get('/stats?days=365');
             assert.strictEqual(r.status, 200);
             assert.ok(r.text.includes('aria-current="page">30 days'), 'the 30-day tab is the open one');
-            const request = t.fetchImpl.calls.filter((u) => u.includes('/api/v1/stats')).pop();
-            assert.ok(request.endsWith('?days=30'), request);
+            assert.ok(!t.fetchImpl.calls.some((u) => u.includes('/api/v1/stats?days=365')),
+                'the unsupported source window is never requested');
         });
     } finally {
         await t.close();

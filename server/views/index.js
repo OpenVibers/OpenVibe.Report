@@ -281,6 +281,7 @@ ${seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', json: '/feed.json', t
 <link rel="stylesheet" href="${esc(ovServe.url('room.css'))}">
 <link rel="stylesheet" href="${esc(ovServe.url('showcase.css'))}">
 <link rel="stylesheet" href="${esc(asset('css/app.css'))}">
+${active === '/stats' ? `<link rel="stylesheet" href="${esc(asset('css/analytics.css'))}">` : ''}
 ${numbers ? `<link rel="stylesheet" href="${esc(asset('css/numbers.css'))}">` : ''}
 <script src="${esc(ovServe.url('kit-web.js'))}" defer></script>
 <script src="${esc(ovServe.url('kit-data-web.js'))}" defer></script>
@@ -733,8 +734,9 @@ ${points ? spark(points, { pace, label: `${label} by day`, preserve: true }) : '
 <nav class="rp-tabs rp-period-tabs" aria-label="Time range">${links}</nav>
 <form class="rp-overview-controls" action="/stats" method="get"><input type="hidden" name="period" value="${esc(range.period)}">${range.period === 'custom' ? `<label>From <input type="date" name="from" value="${esc(range.from)}" required></label><label>To <input type="date" name="to" value="${esc(range.to)}" required></label>` : ''}
 <label>Compare with the period before <select name="compare"><option value="1"${range.compare ? ' selected' : ''}>On</option><option value="0"${!range.compare ? ' selected' : ''}>Off</option></select></label><button class="rp-btn" type="submit">Apply</button></form></header>`;
-    if (!net) return layout({ title: 'OpenVibe analytics', description: 'OpenVibe site analytics.', active: '/stats', path: `/stats?${current}`,
-        body: `${header}<p class="rp-fine">The selected period is not available from the configured counting source yet.</p>` });
+    if (!net) return layout({ title: 'OpenVibe analytics', description: 'OpenVibe site analytics.', active: '/stats', path: '/stats',
+        body: `${header}<p class="rp-fine">The selected period is not available from the configured counting source yet.</p>`,
+        jsonLd: [networkDataset()] });
     const visitors = `<section id="visitors" aria-labelledby="rp-visitors-h"><h2 id="rp-visitors-h">People and bots</h2>
 <div class="rp-tiles">${metric('visitor-chart', 'Site visitor-days', net.visitors, net.visitors_prev, personDays, 'Network', net.visitors_prev == null && net.pageviews_gap ? gapNote : '')}
 ${metric('bots-chart', 'Bot requests', traffic && traffic.bot_requests, before && before.bot_requests, traffic && traffic.bots_daily, 'Report nginx')}</div>
@@ -760,7 +762,7 @@ ${metric('speed-chart', 'Average answer time, ms', avgMs, null, traffic && traff
     const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at, range)}
 ${viewsSection(v)}${chatSection(chatViews, chartNow)}${charts}<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
     return layout({ title: 'OpenVibe analytics', description: 'Visitor, traffic, action and health counts across OpenVibe.', body,
-        active: '/stats', path: `/stats?${current}`, agent: true, jsonLd: [networkDataset()] });
+        active: '/stats', path: '/stats', agent: true, jsonLd: [networkDataset()] });
 }
 
 function statsSite({ site, range, traffic, trafficPrevious, media, live, chartNow, sourceAt }) {
