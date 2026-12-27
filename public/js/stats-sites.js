@@ -11,8 +11,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!Array.isArray(sites)) return;
     const metrics = window.OVMetrics;
     const count = (value) => value == null ? 'We do not count this yet' : Number(value).toLocaleString('en-US');
+    // The shared table keeps no link from a row back to its data, and two sites can share a name. The name cell is
+    // written once per row in the drawn order, so that order names each row's own site.
+    let drawn = [];
     const columns = [
-        { key: 'name', label: 'Site' },
+        { key: 'name', label: 'Site', format: (value, site) => { drawn.push(site); return value == null ? '' : String(value); } },
         { key: 'people', label: 'People', numeric: true, format: count },
         { key: 'views', label: 'Page views', numeric: true, format: count },
         { key: 'change', label: 'Change', numeric: true, format: (value) => value == null ? 'We do not count this yet' : `${value > 0 ? '+' : ''}${value}%` },
@@ -34,12 +37,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function decorateRows(table) {
-        table.querySelectorAll('tbody tr').forEach((row) => {
+        const rows = [...table.querySelectorAll('tbody tr')];
+        const order = drawn.length >= rows.length ? drawn.slice(drawn.length - rows.length) : [];
+        drawn = [];
+        rows.forEach((row, index) => {
             const name = row.cells[0];
-            const site = sites.find((entry) => entry.name === name.textContent);
-            if (!site || name.querySelector('a')) return;
-            const link = document.createElement('a');
-            link.href = site.url || '#';
+            const site = order[index];
+            if (!site || name.querySelector('a, .rp-site-link')) return;
+            const link = document.createElement(site.url ? 'a' : 'span');
+            if (site.url) link.href = site.url;
             link.className = 'rp-site-link';
             const icon = document.createElement('img');
             icon.src = site.iconUrl;
