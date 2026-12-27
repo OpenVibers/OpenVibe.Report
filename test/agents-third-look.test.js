@@ -21,6 +21,14 @@ check('endpoint rows aggregate by method/site/name and keep caller links',()=>{
     assert.equal(rows[1].querySelector('.ar-errors .ar-num').textContent,'—','unknown error count stays unknown');assert.equal(rows[1].querySelector('.ar-change_pct .ar-num').textContent,'—','no baseline is not zero');
     const detail=parseHTML(view(apiData(),{api:true,site:'openvibe.report',template:'/api/frame/online'},{method:'GET'})).document;assert.equal(detail.querySelectorAll('.ar-table [role=row]:not(.ar-head)').length,6,'detail keeps supplied per-caller rows, not top three');
 });
+check('a long list shows its biggest rows and one press for the rest',()=>{
+    const many={...apiData(),rows:Array.from({length:100},(_,i)=>apiRow('GPTBot',1000-i,{template:'/api/v1/things/'+String.fromCharCode(97+i%26)+'x'.repeat(1+Math.floor(i/26))}))};
+    const rows=d=>d.querySelectorAll('.ar-api-table > [role=row]:not(.ar-head)').length;
+    const short=parseHTML(view(many,{api:true},{days:'7'})).document, more=short.querySelector('.ar-more a');
+    assert.equal(rows(short),40);assert.equal(more.textContent,'Show all 100');
+    const next=new URL(more.getAttribute('href'),'https://example.invalid');assert.equal(next.searchParams.get('all'),'1');assert.equal(next.searchParams.get('days'),'7');
+    const full=parseHTML(view(many,{api:true},{days:'7',all:'1'})).document;assert.equal(rows(full),100);assert.equal(full.querySelector('.ar-more'),null);
+});
 check('single agent omits redundant controls and empty sections',()=>{
     const d=parseHTML(view(detailData(),{agent:'ChatGPT-User'},{})).document;assert.equal(d.querySelectorAll('.ar-tiles .rp-tile').length,3);assert.equal(d.querySelector('.ar-legend'),null);assert.equal(d.querySelector('select[name=kind]'),null);assert.equal(d.querySelector('.ar-about').previousElementSibling.tagName,'H1');assert.match(d.querySelector('.ar-about').textContent,/Publisher’s public address ranges/);
     assert.ok(![...d.querySelectorAll('.ar>section h2')].some(h=>/Sites|Responses by site|UTC hours|Kinds of request|Published address families|APIs and offers/.test(h.textContent)));const empty=parseHTML(view({...data(),rows:[],overview:{...data().overview,requests:null}},{})).document;assert.match(empty.querySelector('.ar').textContent,/Nothing counted yet/);assert.equal(empty.querySelector('.ar-chart'),null);
