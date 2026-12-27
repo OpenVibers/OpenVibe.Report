@@ -268,6 +268,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         res.set('Cache-Control', 'public, max-age=60').set('Access-Control-Allow-Origin', '*').json(out);
     };
     // ?sort=bytes ranks the bot list by bandwidth before its limit (requests otherwise); bots_sort and bots_count say how.
+    require('./agent-report').mount(r,{store:trafficStore,json:true});
     r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days, sort: req.query.sort })));
     // The last ten minutes of bots, busiest first (server/traffic/now.js): what /traffic's "Right now" shows.
     r.get('/traffic/now', (req, res) => {

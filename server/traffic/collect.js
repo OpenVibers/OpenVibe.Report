@@ -85,6 +85,7 @@ function lookupUntilStop(work, signal) {
 
 function createTrafficCollector({ store, file, verify = async () => '', log = console, maxBytes = 32 * 1024 * 1024, recent = require('./now').shared, landings = false, keepAliveMs } = {}) {
     let active = null;
+    const buckets = require('./agent-buckets').createBuckets(store);
     const pagePaths = new Map();   // `${day}|${host}` → Set of page paths already kept
     const sourceNames = new Map(); // `${day}|${host}` → Set of sources already kept
 
@@ -122,10 +123,11 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
             const { d, t, host } = entry;
             const who = classify(d.ua);
             const what = kindOf(d.m, d.u);
-            const row = { t, day: new Date(t).toISOString().slice(0, 10), host, who: who.who, agent: who.agent, kind: what.kind, path: what.path,
+            const iso = new Date(t).toISOString();
+            const row = { t, day: iso.slice(0,10), hour: iso.slice(0,13)+':00:00.000Z', host, who: who.who, agent: who.agent, kind: what.kind, path: what.path,
                 status: Number(d.s) || 0, bytes: Number(d.b) || 0, ms: Math.round((Number(d.rt) || 0) * 1000), address: who.verify ? String(d.a || '') : '', verify: who.verify,
                 ref: d.ref, query: typeof d.q === 'string' ? d.q : '', accept: typeof d.acc === 'string' ? d.acc : '',
-                uriPath: String(d.u || '').split('?')[0], cc: countryOf(d.cc), client: who.who === 'person' && what.kind === 'page' ? clientOf(d.ua) : null };
+                method: d.m, uriPath: String(d.u || '').split('?')[0], cc: countryOf(d.cc), client: who.who === 'person' && what.kind === 'page' ? clientOf(d.ua) : null };
             if (row.verify && row.address) checks.set(`${row.address}|${row.agent}`, row.verify);
             parsed.push(row);
             if (onRecent) onRecent(row);
@@ -149,7 +151,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         }
         signal?.throwIfAborted();
         const rows = new Map();
-        const aiDays = new Map();
+        const aiDays = new Map(), agentHours = new Map();
         const bumpAi = (r, kind, name) => {
             const key = `${r.day}|${r.host}|${kind}|${name}`;
             const x = aiDays.get(key) || { day: r.day, host: r.host, kind, name, requests: 0 };
@@ -177,6 +179,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
             }
             a.requests += 1;
             const b = statusBucket(r.status);
+            if(r.who !== 'person') {const pending=buckets.add(agentHours,r,verified,b,r.hour); if(pending)await pending;}
             if (b) a[b] += 1;
             a.bytes += r.bytes;
             a.ms += r.ms;
@@ -216,15 +219,16 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                     { day: r.day, host: r.host, browser: c.browser, version: c.version, os: c.os, device: c.device, app: c.app });
             }
             if (r.cc) bump(countries, `${r.day}|${r.host}|${r.who === 'person'}|${r.cc}`, { day: r.day, host: r.host, people: r.who === 'person', country: r.cc });
-            const hour = new Date(Math.floor(r.t / 3600000) * 3600000).toISOString();
+            const hour = r.hour;
             bump(hours, `${hour}|${r.host}|${r.who}`, { hour, host: r.host, who: r.who });
         }
-        return { days: [...rows.values()], sources: [...sources.values()], countries: [...countries.values()],
+        return { agentHours: [...agentHours.values()], days: [...rows.values()], sources: [...sources.values()], countries: [...countries.values()],
             hours: [...hours.values()], clients: [...clients.values()], landings: [...landed.values()], aiDays: [...aiDays.values()] };
     }
 
     // Both callers supply a transaction: the totals and their checkpoint must commit together.
     async function writeRows(rows, signal) {
+        await buckets.write(rows.agentHours,signal);
         for (const a of rows.days) {
             signal?.throwIfAborted();
             await store.db.prepare(`INSERT INTO report_traffic_days (day, host, who, agent, verified, kind, path, requests, ok, redirects, missing, refused, errors, bytes, ms, first_at, last_at)
@@ -351,6 +355,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
                 return result;
             } catch (err) {
                 // The transaction did not commit; forget any capped keys it learned.
+                buckets.reset();
                 pagePaths.clear();
                 sourceNames.clear();
                 if (signal.aborted) return { skipped: 'stopped' };
@@ -379,6 +384,7 @@ function createTrafficCollector({ store, file, verify = async () => '', log = co
         await store.db.prepare("DELETE FROM report_traffic_clients WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_landings WHERE day < (CURRENT_DATE - ?::int)").run(keep);
         await store.db.prepare("DELETE FROM report_traffic_hours WHERE hour < now() - (?::int * interval '1 day')").run(HOURS_KEPT_DAYS);
+        await store.db.prepare("DELETE FROM report_agent_hours WHERE hour < CURRENT_DATE - ?::int").run(keep);
         return { pruned: r && r.changes != null ? r.changes : null };
     }
 
