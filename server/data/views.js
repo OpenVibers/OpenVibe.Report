@@ -178,12 +178,26 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         },
         /** The public dimensions: items and sites. A creator list requires a service or admin read. */
         async top(days = 30) {
-            const [items, sites] = await Promise.all([
+            const [items, sites, siteReal] = await Promise.all([
                 load({ scope: 'item', days, limit: 12 }),
                 load({ scope: 'site', days, limit: 24 }),
+                load({ scope: 'site', days, limit: 24 }, { real: true }),
             ]);
             if (!items && !sites) return null;
-            return { days, items, sites };
+            // Media's public answer has views and peak only. Publish aggregate
+            // engagement and preview counts for sites, never real item rows or
+            // creator fields. Suppress small nonzero counts like the stats API.
+            const publish = (value) => Number.isSafeInteger(value) && value >= 0 && (value === 0 || value >= 5) ? value : null;
+            const realBySite = new Map(siteReal && siteReal.real === true && Array.isArray(siteReal.rows)
+                ? siteReal.rows.map((row) => [row.site || row.id, row]) : []);
+            const publicSites = sites && Array.isArray(sites.rows) ? {
+                ...sites,
+                rows: sites.rows.map((row) => {
+                    const real = realBySite.get(row.site || row.id);
+                    return { ...row, engaged: publish(real && real.engaged), previews: publish(real && real.previews) };
+                }),
+            } : sites;
+            return { days, items, sites: publicSites };
         },
     };
 }
