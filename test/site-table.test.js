@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const views = require('../server/views');
 
 const html = views.stats({
@@ -25,4 +27,7 @@ assert.strictEqual(sites[0].gap, true);
 assert.strictEqual(sites[0].change, null, 'an incomplete day makes the site comparison unknown');
 assert.strictEqual(sites[1].engaged, null, 'missing Media answer stays unknown');
 assert.ok(html.includes('stats-sites.js') && html.includes('ov-metrics.js'), 'site table uses the shared metric parts');
+assert.ok(html.includes('css/analytics.css'), 'the site table loads its own styles');
+assert.ok(fs.statSync(path.join(__dirname, '..', 'public/css/app.css')).size <= 64 * 1024,
+    'the shared home stylesheet stays within its size budget');
 console.log('site-table: names, source join, and counting gap');
