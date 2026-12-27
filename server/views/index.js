@@ -80,7 +80,8 @@ function state({ stats, rundown } = {}) {
     const readTime = read ? `<time datetime="${esc(read)}">${esc(day(read))}</time>` : '';
     const facts = [];
     const add = (label, value, sub = '') => { if (value != null && value !== '') facts.push({ label, value, sub }); };
-    add(`Page views, ${d.window_days || 7} days`, T.pageviews != null ? exact(T.pageviews) : null, T.change_pct != null ? `${Number(T.change_pct) > 0 ? '+' : ''}${T.change_pct}% vs the period before` : '');
+    const viewGap = pageviewCountingGap(d, { days: 7 });
+    add(`Page views, ${d.window_days || 7} days`, T.pageviews != null ? exact(T.pageviews) : null, viewGap ? COUNTING_GAP_NOTE : T.change_pct != null ? `${Number(T.change_pct) > 0 ? '+' : ''}${T.change_pct}% vs the period before` : '');
     if (A) {
         if (A.new != null) add('New accounts', exact(A.new), A.total != null ? `${exact(A.total)} accounts in all` : '');
         if (A.total != null) add('Accounts', exact(A.total));
@@ -189,6 +190,24 @@ const whenTag = (s) => { const t = ts(s); return t == null ? '' : `<time datetim
 const mins = (sec) => { const s = n(sec); if (s == null) return ''; const m = Math.round(s / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
 const pct = (v) => { const x = n(v); if (x == null) return ''; return `<span class="rp-pill ${x > 0 ? 'is-up' : x < 0 ? 'is-down' : 'is-flat'}">${x > 0 ? '▲' : x < 0 ? '▼' : '•'} ${Math.abs(x)}%</span>`; };
 const who = (u) => (u ? u.display_name || u.username || '' : '');
+// Network's page counter was silent for part of Dec 26 (UTC). Its measured number stays in JSON and tables, but a
+// page-view trend whose current or preceding window holds that day is no verdict: every network and site trend of that
+// stats answer is withheld. The windows run back from the answer's read time (generated_at, else the page's clock):
+// two windows of window_days, plus one day for a reader whose day boundary is not UTC's.
+const COUNTING_GAP_DAY = '2026-12-26';
+const COUNTING_GAP_NOTE = 'Comparison unknown: counting gap Dec 26';
+function pageviewCountingGap(d, { days = 7, nowMs = Date.now() } = {}) {
+    const doc = d || {};
+    if ((doc.pageviews_daily || []).some((p) => p && p.day === COUNTING_GAP_DAY)) return true;
+    const windowDays = Number(doc.window_days) > 0 ? Number(doc.window_days) : (Number(days) > 0 ? Number(days) : 7);
+    const read = ts(doc.generated_at);
+    const end = read != null ? read : Number(nowMs);
+    if (!Number.isFinite(end)) return true;
+    const first = new Date(end - 2 * windowDays * 86_400_000).toISOString().slice(0, 10);
+    const last = new Date(end).toISOString().slice(0, 10);
+    return COUNTING_GAP_DAY >= first && COUNTING_GAP_DAY <= last;
+}
+const gapDays = (points) => (points || []).map((point) => point && point.day === COUNTING_GAP_DAY ? { ...point, n: null, gap: true } : point);
 const AI = '<span class="rp-ai" title="Written by AI from the stream\'s own speech, chat and numbers">Written by AI</span>';
 
 // ── The AI boards (OpenVibe.Bench, plan 2026-10-28 §4.12): every number is Bench's; Report renders it ──
@@ -477,11 +496,12 @@ function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
         labels: trending.map((t) => clip(t.title, 40)),
         html: topicsHTML,
     }) : '';
-    const pv = stats && stats.pageviews_daily;
+    const pv = stats && stats.pageviews_daily ? gapDays(stats.pageviews_daily) : null;
+    const viewGap = !!stats && pageviewCountingGap(stats, { days: 7, nowMs: chartNow });
     const numbersScene = pv && pv.length > 1 ? {
         title: 'Every number says what it counts',
         text: `${stats.note || 'Counts only, never about a person.'} The same numbers are open JSON for anyone to reuse.`,
-        html: `<div class="rp-scene-num"><span class="rp-tile-l">Page views, last ${esc(stats.window_days || 7)} days</span><b>${exact(T.pageviews)}</b>${pct(T.change_pct)}${spark(pv, { pace: { chartNow, observedAt: stats.generated_at }, label: 'Page views a day', preserve: true })}</div>`,
+        html: `<div class="rp-scene-num"><span class="rp-tile-l">Page views, last ${esc(stats.window_days || 7)} days</span><b>${exact(T.pageviews)}</b>${viewGap ? `<span class="rp-tile-s">${esc(COUNTING_GAP_NOTE)}</span>` : pct(T.change_pct)}${spark(pv, { pace: { chartNow, observedAt: stats.generated_at }, label: 'Page views a day', preserve: true })}</div>`,
         action: { href: '/stats', label: 'All the numbers' },
     } : null;
     const body = sc.room({
@@ -676,19 +696,19 @@ function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, ch
     const pace = { chartNow, observedAt: d.generated_at };
     // Network's page counter was silent for part of Dec 26. Keep its measured number in JSON and tables, but never
     // draw it as a completed low day or present a period comparison containing it as a reliable change.
-    const viewDays = (d.pageviews_daily || []).map((point) => point && point.day === '2026-12-26' ? { ...point, n: null, gap: true } : point);
-    const viewGap = viewDays.some((point) => point && point.gap);
+    const viewDays = gapDays(d.pageviews_daily);
+    const viewGap = pageviewCountingGap(d, { days, nowMs: chartNow });
     const busy = (d.busiest_pages_24h || []).slice(0, 20).map((r) => `<div class="rp-tr" role="row"><span role="cell"><code>${esc(r.route)}</code></span><span role="cell" data-l="Service">${esc(r.service)}</span><span role="cell" data-l="Requests">${exact(r.requests)}</span></div>`).join('');
     const tabs = [7, 30, 90].map((x) => `<a href="/stats?days=${x}"${Number(days) === x ? ' aria-current="page"' : ''}>${x} days</a>`).join('');
     const sites = (d.sites || []).filter((s) => s && s.name).map((s) => `<div class="rp-tr" role="row"><span role="cell" class="rp-site"><a href="${esc(s.url || '#')}">${esc(s.name || s.short)}</a><small>${esc(s.host || '')}</small></span>`
-        + `<span role="cell" data-l="Page views">${s.pageviews == null ? '—' : exact(s.pageviews)} ${pct(s.change_pct)}</span>`
+        + `<span role="cell" data-l="Page views">${s.pageviews == null ? '—' : exact(s.pageviews)} ${viewGap ? '' : pct(s.change_pct)}</span>`
         + `<span role="cell" data-l="Visitors">${s.unique_visitors == null ? '—' : exact(s.unique_visitors)}</span>`
         + `<span role="cell" data-l="Requests, 24 h">${s.traffic_24h && s.traffic_24h.requests != null ? fmt(s.traffic_24h.requests) : '—'}</span>`
         + `<span role="cell" data-l="95% answered in">${s.traffic_24h && s.traffic_24h.p95_ms != null ? `${exact(s.traffic_24h.p95_ms)} ms` : '—'}</span></div>`).join('');
     const body = `<header class="rp-page-h"><p class="rp-kicker">Open numbers</p><h1>Every OpenVibe site's numbers</h1>
 <p class="rp-lede">Public for everyone: page views, people, streams, OpenCoins and how fast each service answers. Counts only, never about a person. Updated every five minutes${d.generated_at ? `; read ${whenTag(d.generated_at)}` : ''}.</p><nav class="rp-tabs" aria-label="Time range">${tabs}</nav><p>${shareButton(`Every OpenVibe site's numbers, ${days} days`, statsShareAnswer(d, days))}</p></header>
 <section class="rp-tiles" aria-label="Across the network">
-${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), viewGap ? 'Comparison unknown: counting gap Dec 26' : pct(T.change_pct), spark(viewDays, { pace, label: 'Page views a day', preserve: true }))}
+${tile(`Page views, ${d.window_days || days} days`, exact(T.pageviews), viewGap ? esc(COUNTING_GAP_NOTE) : pct(T.change_pct), spark(viewDays, { pace, label: 'Page views a day', preserve: true }))}
 ${A ? tile('Accounts', exact(A.total), A.new != null ? `+${exact(A.new)} in ${d.window_days || days} days ${pct(change(A.new, A.prev))}` : '') : ''}
 ${T.services ? tile('Services up', `${exact(T.services.up)}<small> of ${exact(T.services.checked)}</small>`, '<a href="https://openvibe.network/status">Status</a>') : ''}
 ${T.requests_24h != null ? tile('Requests, 24 h', fmt(T.requests_24h), T.sites_open ? `${exact(T.sites_open)} sites` : '') : ''}

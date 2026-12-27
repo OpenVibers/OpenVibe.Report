@@ -44,8 +44,20 @@ const { createViewsTop, siteIdOf, clampLimit } = require('../data/views-top');
 
 const CACHE = 'public, max-age=120';
 
-function createApi({ network, live, bench = null, aiCatalogue = null, analytics = null, aiUsage = null, aiExchange = null, sessionReports = null, meStats = null, popularity = null, viewsData = null, trafficStore = null, config = {}, now = () => Date.now(), log = console }) {
+/** A public stats document without its money: the section left out and its switch read as not published. */
+function withoutMoney(doc) {
+    const { money, ...sections } = doc.sections || {};
+    return { ...doc, published: { ...(doc.published || {}), money: false }, sections };
+}
+
+function createApi({ network, live, bench = null, aiCatalogue = null, analytics = null, aiUsage = null, aiExchange = null, sessionReports = null, meStats = null, popularity = null, viewsData = null, trafficStore = null, billing = null, config = {}, now = () => Date.now(), log = console }) {
     const r = express.Router();
+    // Billing's public payments switch, as the pages read it: anything but an explicit open (no client, a failure, a
+    // missing answer) is closed.
+    const paymentsOpen = async () => {
+        if (!billing || typeof billing.paymentsOpen !== 'function') return false;
+        try { return await billing.paymentsOpen() === true; } catch { return false; }
+    };
     const serviceAuth = createServiceAuth({ config, now });
     const viewsTop = viewsData && network ? createViewsTop({ views: viewsData, network, now, log }) : null;
     const isViewsAdmin = viewsDocs.isViewsAdmin;
@@ -538,7 +550,12 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!isUsername(name)) return notFound(req, res, 'report.person_stats_not_found', 'No such person.');
         if (!meStats) return problem(req, res, 503, 'report.no_me_stats', 'Public numbers are not available in this process.');
         try {
-            const body = await meStats.publicFor(name);
+            const found = await meStats.publicFor(name);
+            // While payments are closed the money section is not public, exactly as on /u/<name>: it is left out and
+            // its switch reads as not published, so money alone never makes a public answer. Read after the snapshot,
+            // right before the answer is sent.
+            const open = found ? await paymentsOpen() : false;
+            const body = found && !open ? withoutMoney(found) : found;
             if (!body || !meStats.anyPublished(body.published)) return notFound(req, res, 'report.person_stats_not_found', 'No public numbers for that person.');
             return res.json(contractDocument(body));
         } catch (err) {

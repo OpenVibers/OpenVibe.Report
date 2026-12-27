@@ -188,8 +188,17 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
             // engagement and preview counts for sites, never real item rows or
             // creator fields. Suppress small nonzero counts like the stats API.
             const publish = (value) => Number.isSafeInteger(value) && value >= 0 && (value === 0 || value >= 5) ? value : null;
-            const realBySite = new Map(siteReal && siteReal.real === true && Array.isArray(siteReal.rows)
-                ? siteReal.rows.map((row) => [row.site || row.id, row]) : []);
+            // The real answer is uncached and the public one may be up to a minute old: join them only when both
+            // describe the same site window (scope, id, days and the from/to days Media counted). Any mismatch, or an
+            // answer that does not say its window, leaves engagement and previews unknown rather than grafting
+            // another window's counts onto these views.
+            const day = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+            const sameWindow = !!(sites && siteReal && siteReal.real === true && Array.isArray(siteReal.rows)
+                && sites.scope === 'site' && siteReal.scope === 'site'
+                && (sites.id ?? null) === (siteReal.id ?? null)
+                && Number(sites.days) === Number(days) && Number(siteReal.days) === Number(days)
+                && day(sites.from) && day(sites.to) && sites.from === siteReal.from && sites.to === siteReal.to);
+            const realBySite = new Map(sameWindow ? siteReal.rows.map((row) => [row.site || row.id, row]) : []);
             const publicSites = sites && Array.isArray(sites.rows) ? {
                 ...sites,
                 rows: sites.rows.map((row) => {
