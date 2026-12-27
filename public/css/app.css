@@ -677,6 +677,7 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 /* Current UTC buckets are not completed values; projected bars are outlines and sparklines stay dashed. */
 .rp-bars .rp-chart-pace,
 .rp-vw-days .rp-chart-pace { fill: none; stroke: var(--room-accent); stroke-width: 2; opacity: 1; }
+.rp-bars .rp-chart-gap { stroke: var(--text-muted, #7386a3); stroke-width: 1.5; opacity: .85; }
 .rp-vw-days .rp-vw-d-all.rp-chart-pace { opacity: .6; }
 .rp-spark-pace circle { fill: var(--bg-card, #0f1729); stroke: var(--room-accent); stroke-width: 1.6; }
 .rp-spark-dot { fill: var(--room-accent); }
