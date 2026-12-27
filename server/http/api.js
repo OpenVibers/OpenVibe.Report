@@ -331,6 +331,14 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     };
     r.get('/analytics/overview', analyticsAnswer());
     r.get('/analytics/sites/:id', analyticsAnswer('site'));
+    r.get('/analytics/counting', (req, res) => {
+        const check = require('../analytics/count-check');
+        res.set('Cache-Control', 'public, max-age=3600').set('Access-Control-Allow-Origin', '*');
+        if (req.query.format === 'csv') return res.type('text/csv; charset=utf-8')
+            .set('Content-Disposition', 'attachment; filename="report-count-check.csv"')
+            .send(csv(check.rows, ['site', 'network_page_views', 'server_page_requests', 'difference']));
+        return res.json({ day: check.day, sources: ['Network browser page counter', 'Report nginx page requests'], rows: check.rows });
+    });
 
     // The front door's five things people do now (plan L43): ranked from Report's own tables. Public and aggregate
     // only; a tool is a destination beside a site. Five-minute memo, so this answer is cheap for every reader.

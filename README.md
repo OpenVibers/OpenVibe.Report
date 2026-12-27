@@ -116,6 +116,10 @@ All under `/api/v1`, CORS `*`, `Cache-Control: public, max-age=120` (the popular
 
 ```
 GET /api/v1/stats?days=7|30|90        REPORT_SOURCE=network|report
+GET /api/v1/analytics/overview?period=today|week|month|quarter|year|custom  dated site, visitor, traffic, content and health aggregates
+GET /api/v1/analytics/sites/:id?period=week  one site's dated browser and server request aggregates
+GET /api/v1/analytics/live?table=pages|bots  recent aggregate request activity, never current people
+GET /api/v1/analytics/counting         a dated one-day Network versus nginx count cross-check
 GET /api/v1/popular?limit=5           the front door's ranked sites and tools (public, aggregate)
 GET /api/v1/popular/co-usage          opt-in site pairs for "Try next", small groups omitted
 GET /api/v1/rundown
@@ -128,6 +132,11 @@ GET /api/v1/me/stats?days=7|30|90  the signed-in person's own numbers (private, 
 PUT /api/v1/me/stats/published    the five per-section switches (same-origin, JSON)
 GET /api/v1/u/:name/stats         only the sections that person published (404 when none)
 ```
+
+Analytics periods also accept `compare=0|1`; custom periods take `from` and `to` UTC dates. Overview and site
+answers list their available tables in `tables`. Add `table=<name>&format=csv` to download one, or `format=json` for
+its JSON rows. The live and counting routes also accept `format=csv`. Page views are Network browser events;
+video views are Media watched-item events; Report nginx page requests include browser-like automated requests.
 
 A bad parameter or a missing source answer is a 404 `application/problem+json` body built with
 `openvibe-contracts` `http.sendProblem`. The API is read-only except for the person's own publish switches; other

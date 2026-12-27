@@ -7,7 +7,7 @@ const FIXED = { today: 1, week: 7, month: 28, quarter: 90, year: 365 };
 const day = (t) => new Date(t).toISOString().slice(0, 10);
 const integer = (v) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null;
 const sum = (rows) => rows.reduce((n, value) => n + Number(value || 0), 0);
-const change = (now, before) => now != null && before > 0 ? Math.round((now - before) * 100 / before) : null;
+const change = (now, before) => now != null && before >= 100 ? Math.round((now - before) * 100 / before) : null;
 
 function periodOf(query = {}, now = Date.now()) {
     const today = day(now);
@@ -52,8 +52,8 @@ function networkOf(stats, range) {
             unique_visitors: custom ? observed(visitors, range.days) : site.unique_visitors,
             visitors_prev: custom ? null : site.visitors_prev,
             daily: custom ? views : site.daily,
-            visitors_daily: custom ? visitors : site.visitors_daily,
-            change_pct: custom || viewGap(range) || viewGap(range.previous) ? null : site.change_pct,
+            visitors_daily: (custom ? visitors : site.visitors_daily || []).map((p) => p.day === '2026-12-26' ? { ...p, n: null, gap: true } : p),
+            change_pct: !range.compare || custom || viewGap(range) || viewGap(range.previous) || integer(site.pageviews_prev) < 100 ? null : site.change_pct,
         };
     });
     const measured = (key) => sites.filter((s) => integer(s[key]) != null);
@@ -66,7 +66,7 @@ function networkOf(stats, range) {
         const date = day(Date.parse(`${range.from}T00:00:00Z`) + i * DAY);
         const counted = sites.filter((s) => Array.isArray(s.visitors_daily) && s.visitors_daily.some((p) => p.day === date));
         const values = counted.map((s) => s.visitors_daily.find((p) => p.day === date).n);
-        visitorDays.push({ day: date, n: !values.length || values.some((v) => integer(v) == null) ? null : sum(values) });
+        visitorDays.push({ day: date, n: date === '2026-12-26' || !values.length || values.some((v) => integer(v) == null) ? null : sum(values), gap: date === '2026-12-26' });
     }
     const viewDays = (custom ? (stats.pageviews_daily || []).filter((p) => inRange(p, range)) : stats.pageviews_daily || [])
         .map((p) => p.day === '2026-12-26' ? { ...p, n: null, gap: true } : p);
@@ -76,7 +76,7 @@ function networkOf(stats, range) {
         visitors_prev: visitorPrev.length ? sum(visitorPrev.map((s) => s.visitors_prev)) : null,
         visitors_daily: visitorDays,
         visitors_sites_counted: visitors.length,
-        pageviews: custom ? (views.length ? sum(views.map((s) => s.pageviews)) : null) : integer(stats.totals && stats.totals.pageviews),
+        pageviews: custom ? observed((stats.pageviews_daily || []).filter((p) => inRange(p, range)), range.days) : integer(stats.totals && stats.totals.pageviews),
         pageviews_prev: viewsPrev.length && !viewGap(range) && !viewGap(range.previous)
             ? (custom ? sum(viewsPrev.map((s) => s.pageviews_prev)) : integer(stats.totals && stats.totals.pageviews_prev)) : null,
         pageviews_daily: viewDays,
@@ -89,8 +89,9 @@ function networkOf(stats, range) {
             daily: (stats.accounts && stats.accounts.daily || []).filter((p) => inRange(p, range)),
         } : stats.accounts,
         source_at: stats.generated_at || null,
-        visitor_change_pct: change(visitors.length ? sum(visitors.map((s) => s.unique_visitors)) : null,
-            visitorPrev.length ? sum(visitorPrev.map((s) => s.visitors_prev)) : null),
+        visitor_change_pct: viewGap(range) || viewGap(range.previous) ? null
+            : change(visitors.length ? sum(visitors.map((s) => s.unique_visitors)) : null,
+                visitorPrev.length ? sum(visitorPrev.map((s) => s.visitors_prev)) : null),
     };
 }
 

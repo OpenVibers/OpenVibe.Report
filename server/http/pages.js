@@ -375,6 +375,7 @@ function createPageRoutes(ctx) {
         return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
     });
     r.get('/stats/live', (req, res) => send(req, res, publicPages.statsLive().html, 200, 'public, max-age=10'));
+    r.get('/stats/counting', (req, res) => send(req, res, views.statsCounting(), 200, 'public, max-age=3600'));
 
     r.get('/transparency', async (req, res) => {
         const page = await publicPages.transparency();

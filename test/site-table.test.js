@@ -22,6 +22,8 @@ const sites = JSON.parse(match[1]);
 assert.strictEqual(sites[0].name, 'OpenVibe.Video');
 assert.strictEqual(sites[0].people, 30);
 assert.strictEqual(sites[0].engaged, 22, 'Media video engagement joins Network media-hub');
+assert.strictEqual(sites[0].videoViews, 40, 'Media video views stay separate from Network page views');
+assert.ok(html.includes('Video views') && html.includes('Page views'), 'the two counters have distinct table labels');
 assert.deepStrictEqual(sites[0].trend, [8, 10], 'the December 26 counting gap is not connected as a fall');
 assert.strictEqual(sites[0].gap, true);
 assert.strictEqual(sites[0].change, null, 'an incomplete day makes the site comparison unknown');

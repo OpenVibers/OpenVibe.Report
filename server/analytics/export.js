@@ -4,7 +4,7 @@ const { periodOf, networkOf, trafficOf, siteTrafficOf } = require('./overview');
 const { hideSmallCounts } = require('./small-counts');
 
 const COLUMNS = {
-    sites: ['id', 'name', 'visitor_days', 'page_views', 'change_pct', 'engaged'],
+    sites: ['id', 'name', 'visitor_days', 'page_views', 'video_views', 'change_pct', 'engaged'],
     visitor_days: ['day', 'n'], page_views: ['day', 'n'], accounts: ['day', 'n'],
     bot_requests: ['day', 'n'], people_requests: ['day', 'n'], errors: ['day', 'n'], speed: ['day', 'n'],
     sources: ['source', 'requests'], pages: ['host', 'path', 'requests'],
@@ -43,7 +43,7 @@ function createAnalyticsExport({ network, analytics, viewsData, store, now = () 
                     page_views: site.pageviews, page_views_previous: site.change_pct == null ? null : site.pageviews_prev,
                     page_views_change_pct: site.change_pct, people_page_requests: traffic?.people_requests ?? null,
                     bot_requests: traffic?.bot_requests ?? null, errors: traffic?.errors ?? null, avg_ms: traffic?.avg_ms ?? null,
-                    item_views: m?.views ?? null, engaged: m?.engaged ?? null, previews: m?.previews ?? null,
+                    item_views: m?.views ?? null, video_views: m?.views ?? null, engaged: m?.engaged ?? null, previews: m?.previews ?? null,
                     peak_concurrent: m?.peak_concurrent ?? null },
                 tables: { visitor_days: site.visitors_daily || [],
                     page_views: (site.daily || []).map((p) => p.day === '2026-12-26' ? { ...p, n: null } : p),
@@ -57,7 +57,8 @@ function createAnalyticsExport({ network, analytics, viewsData, store, now = () 
             page_views_previous: net.pageviews_prev, people_page_requests: traffic?.people_requests ?? null,
             bot_requests: traffic?.bot_requests ?? null, accounts_new: net.accounts?.new ?? null },
             tables: { sites: net.sites.map((row) => ({ id: row.id, name: row.name, visitor_days: row.unique_visitors,
-                page_views: row.pageviews, change_pct: row.change_pct, engaged: mediaFor(row.id)?.engaged ?? null })),
+                page_views: row.pageviews, video_views: mediaFor(row.id)?.views ?? null,
+                change_pct: row.change_pct, engaged: mediaFor(row.id)?.engaged ?? null })),
                 visitor_days: net.visitors_daily, page_views: net.pageviews_daily,
                 accounts: net.accounts?.daily || [], people_requests: traffic?.people_daily || [],
                 bot_requests: traffic?.bots_daily || [], errors: traffic?.errors_daily || [], speed: traffic?.speed_daily || [],

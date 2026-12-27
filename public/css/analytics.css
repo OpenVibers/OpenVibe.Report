@@ -6,6 +6,16 @@
 .rp-site-link { display: inline-flex; align-items: center; gap: 9px; color: inherit; font-weight: 700; text-decoration: none; }
 .rp-site-link img { flex: none; border-radius: 7px; }
 .rp-site-link:hover { color: var(--accent, #3b82f6); }
+.rp-count-table { width: 100%; border-collapse: collapse; }
+.rp-count-table th, .rp-count-table td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border, #1f2d47); font-variant-numeric: tabular-nums; }
+.rp-count-table thead th { white-space: normal; }
+@media (max-width: 600px) {
+    .rp-count-table, .rp-count-table tbody, .rp-count-table tr, .rp-count-table th, .rp-count-table td { display: block; width: 100%; }
+    .rp-count-table thead { display: none; }
+    .rp-count-table tr { margin: 12px 0; padding: 8px 12px; border: 1px solid var(--border, #1f2d47); border-radius: 10px; }
+    .rp-count-table th, .rp-count-table td { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 5px 0; border: 0; }
+    .rp-count-table td::before { content: attr(data-label); color: var(--text-muted, #7386a3); }
+}
 .rp-site-table-section .ovm-spark { min-width: 90px; }
 .rp-site-gap { display: block; margin-top: 4px; color: var(--text-muted, #7386a3); font-size: 12px; }
 .rp-period-tabs { display: flex; flex-wrap: wrap; width: fit-content; max-width: 100%; border-radius: 16px; }

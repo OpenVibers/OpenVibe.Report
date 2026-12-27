@@ -18,7 +18,7 @@ const { boot } = require('./helpers/boot');
             { id: 'media-hub', name: 'OpenVibe.Video', host: 'openvibe.video', url: 'https://openvibe.video/', icon: 'video', pageviews: 100, unique_visitors: 30, change_pct: 10, daily },
             { id: 'live', name: 'OpenVibe.Live', host: 'openvibe.live', url: 'https://openvibe.live/', icon: 'live', pageviews: 80, unique_visitors: 25, change_pct: -5, daily },
         ],
-    } }, viewsData: { top: async () => ({ items: { rows: [] }, sites: { rows: [{ site: 'video', engaged: 22 }] } }), counts: async () => ({}) } });
+    } }, viewsData: { top: async () => ({ items: { rows: [] }, sites: { rows: [{ site: 'video', engaged: 22, views: 40 }] } }), counts: async () => ({}) } });
     let browser;
     try {
         const script = await t.get('/js/stats-sites.js');
@@ -47,11 +47,19 @@ const { boot } = require('./helpers/boot');
                 marks: document.querySelectorAll('#rp-site-table .rp-site-link img').length }));
             assert.ok(initial.width <= width + 1, `${width} ${theme}: horizontal overflow ${initial.width}`);
             assert.deepEqual(initial.names, ['OpenVibe.Video', 'OpenVibe.Live']);
-            assert.ok(initial.columns.includes('Engaged') && initial.columns.includes('Daily opens'));
+            assert.ok(initial.columns.includes('Engaged viewers') && initial.columns.includes('Page views') && initial.columns.includes('Video views') && initial.columns.includes('Daily opens'));
             assert.equal(initial.gap, 2);
             assert.equal(initial.marks, 2);
             assert.deepEqual(errors, [], `${width} ${theme}: browser errors`);
             await page.screenshot({ path: `/tmp/report-site-table-${width}-${theme}.png`, fullPage: true });
+            await page.goto(`${t.base}/stats/counting`, { waitUntil: 'commit', timeout: 60000 });
+            await page.waitForSelector('h1', { timeout: 15000 });
+            const countingWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+            assert.ok(countingWidth <= width + 1, `${width} ${theme}: counting page overflow ${countingWidth}`);
+            assert.deepEqual(errors, [], `${width} ${theme}: counting page browser errors`);
+            await page.screenshot({ path: `/tmp/report-counting-${width}-${theme}.png`, fullPage: true });
+            await page.goto(`${t.base}/stats?days=30`, { waitUntil: 'commit', timeout: 60000 });
+            await page.waitForSelector('#rp-site-table .ovm-table-wrap tbody tr', { timeout: 15000 });
             if (width === 390 && theme === 'dark') {
                 await page.locator('#rp-site-search').fill('live');
                 assert.deepEqual(await page.locator('#rp-site-table .rp-site-link').allTextContents(), ['OpenVibe.Live']);

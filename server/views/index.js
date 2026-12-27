@@ -21,6 +21,7 @@ const sc = require('openvibe-shared/showcase');
 const rooms = require('openvibe-shared/rooms');
 const { asset } = require('../assets');
 const datasetsLib = require('../datasets');
+const countCheck = require('../analytics/count-check');
 
 const NAME = 'OpenVibe.Report';
 
@@ -577,12 +578,15 @@ function statsSiteTable(sites, mediaSites, days, observedAt, range = null) {
         const counted = media.get(mediaId) || {};
         const daily = (Array.isArray(site.daily) ? site.daily : []).filter((point) => point && point.day !== String(observedAt || '').slice(0, 10));
         const gap = daily.some((point) => point.day === '2026-12-26');
+        const comparisonGap = range && [range, range.previous].some((span) => span && span.from <= '2026-12-26' && span.to >= '2026-12-26');
         return {
             name: site.name, host: site.host, id: site.id, url: `/stats/sites/${encodeURIComponent(site.id)}?${q}`, siteUrl: site.url,
             iconUrl: appIcon.faviconUrl(site.icon || site.id),
             people: site.unique_visitors == null ? null : Number(site.unique_visitors),
             views: site.pageviews == null ? null : Number(site.pageviews),
-            change: gap || site.change_pct == null ? null : Number(site.change_pct),
+            videoViews: counted.views == null ? null : Number(counted.views),
+            change: range && !range.compare || comparisonGap || gap || site.change_pct == null || site.pageviews_prev == null || site.pageviews_prev < 100 ? null : Number(site.change_pct),
+            changeLabel: range && !range.compare || comparisonGap || gap ? null : site.pageviews_prev != null && site.pageviews_prev < 100 ? 'New' : null,
             engaged: counted.engaged == null ? null : Number(counted.engaged),
             trend: daily.filter((point) => point.day < (gap ? '2026-12-26' : '9999-12-31'))
                 .filter((point) => point.n != null).map((point) => Number(point.n)).filter(Number.isFinite),
@@ -593,11 +597,11 @@ function statsSiteTable(sites, mediaSites, days, observedAt, range = null) {
     if (!rows.length) return '';
     const payload = JSON.stringify(rows).replace(/</g, '\\u003c');
     const fields = [
-        ['people', 'People'], ['views', 'Page views'], ['change', 'Change'], ['engaged', 'Engaged'],
-    ].filter(([key]) => rows.some((row) => row[key] != null));
-    const fallback = `<table class="ovm-table"><caption>${rows.length} sites</caption><thead><tr><th scope="col">Site</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr><td><a class="rp-site-link" href="${esc(row.url || '#')}"><img src="${esc(row.iconUrl)}" width="26" height="26" alt="">${esc(row.name)}</a></td>${fields.map(([key]) => `<td>${row[key] == null ? 'We do not count this yet' : key === 'change' ? `${row[key] > 0 ? '+' : ''}${exact(row[key])}%` : exact(row[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+        ['people', 'Visitor-days'], ['views', 'Page views'], ['videoViews', 'Video views'], ['change', 'Change'], ['engaged', 'Engaged viewers'],
+    ].filter(([key]) => rows.some((row) => row[key] != null || key === 'change' && row.changeLabel != null));
+    const fallback = `<table class="ovm-table"><caption>${rows.length} sites</caption><thead><tr><th scope="col">Site</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr><td><a class="rp-site-link" href="${esc(row.url || '#')}"><img src="${esc(row.iconUrl)}" width="26" height="26" alt="">${esc(row.name)}</a></td>${fields.map(([key]) => `<td>${row[key] == null ? esc(key === 'change' && row.changeLabel || 'We do not count this yet') : key === 'change' ? `${row[key] > 0 ? '+' : ''}${exact(row[key])}%` : exact(row[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     return `<section id="sites" class="rp-site-table-section" aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2>
-<p class="rp-fine">${esc(days)} days. People and page views: Network. Engaged viewers: Media. The small curve shows daily site opens; December 26 has a counting gap.</p>
+<p class="rp-fine">${esc(days)} days. Visitor-days and page views: Network browser counter. Video views and engaged viewers: Media watched-item counter. These measure different actions. The small curve shows daily page views; December 26 has a counting gap.</p>
 <label class="rp-site-search">Find a site <input id="rp-site-search" type="search" autocomplete="off" placeholder="Search sites" aria-controls="rp-site-table"></label>
 <div id="rp-site-table" class="ovm-table-wrap">${fallback}</div><script id="rp-site-data" type="application/json">${payload}</script>
 <script src="${esc(ovServe.url('ov-metrics.js'))}" defer></script><script src="${esc(asset('js/stats-sites.js'))}" defer></script></section>`;
@@ -712,8 +716,8 @@ function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, s
         return `/stats?${q.toString()}`;
     };
     const links = Object.keys(periodWords).map((period) => `<a href="${esc(params(period, period === 'custom' ? { from: range.from, to: range.to } : {}))}"${range.period === period ? ' aria-current="page"' : ''}>${esc(periodWords[period])}</a>`).join('');
-    const diff = (current, previous) => !range.compare ? '' : current == null || previous == null ? 'Comparison unavailable' : previous > 0
-        ? `${current >= previous ? '+' : ''}${Math.round((current - previous) * 100 / previous)}% vs the period before` : 'No previous count';
+    const diff = (current, previous) => !range.compare ? '' : current == null || previous == null ? 'Comparison unavailable' : previous >= 100
+        ? `${current >= previous ? '+' : ''}${Math.round((current - previous) * 100 / previous)}% vs the period before` : 'New';
     const source = (name) => `<span class="rp-metric-source">${esc(name)} · ${esc(range.from)} to ${esc(range.to)} UTC</span>`;
     const metric = (id, label, count, previous, points, where, note = '') => `<a class="rp-tile rp-overview-metric" href="#${esc(id)}">
 <span class="rp-tile-l">${esc(label)}</span><b class="rp-tile-v">${count == null ? 'We do not count this yet' : exact(count)}</b>
@@ -740,7 +744,7 @@ ${points ? spark(points, { pace, label: `${label} by day`, preserve: true }) : '
     const visitors = `<section id="visitors" aria-labelledby="rp-visitors-h"><h2 id="rp-visitors-h">People and bots</h2>
 <div class="rp-tiles">${metric('visitor-chart', 'Site visitor-days', net.visitors, net.visitors_prev, personDays, 'Network', net.visitors_prev == null && net.pageviews_gap ? gapNote : '')}
 ${metric('bots-chart', 'Bot requests', traffic && traffic.bot_requests, before && before.bot_requests, traffic && traffic.bots_daily, 'Report nginx')}</div>
-<p class="rp-fine">Network counts a visitor once per site per UTC day. This is a sum of those daily counts, across ${exact(net.visitors_sites_counted)} sites; it is not a distinct count across sites or days. OpenVibe.Live does not supply a daily visitor curve yet. Bots are requests, not visitors, and never enter the visitor count.</p></section>`;
+<p class="rp-fine">Network counts a visitor once per site per UTC day. This is a sum of those daily counts, across ${exact(net.visitors_sites_counted)} sites; it is not a distinct count across sites or days. Known bots are counted separately as requests. Browser-like automated traffic may still pass the browser counter.</p></section>`;
     const where = `<section id="sources" aria-labelledby="rp-source-h"><h2 id="rp-source-h">Where they came from</h2><p class="rp-fine">Referring sources of requests to people-facing pages, counted by Report's server log. A source names requests, not distinct people.</p>
 ${topSources.length ? `<ol class="rp-overview-list">${topSources.map((r) => `<li><span>${esc(r.source || 'Direct or unknown')}</span><b>${exact(r.requests)}</b></li>`).join('')}</ol>` : '<p>We do not count this yet for the selected period.</p>'}</section>`;
     const looked = `<section id="looked" aria-labelledby="rp-looked-h"><h2 id="rp-looked-h">What they looked at</h2>
@@ -763,7 +767,7 @@ ${metric('speed-chart', 'Average answer time, ms', avgMs, null, traffic && traff
 ${viewsSection(v)}${chatSection(chatViews, chartNow)}${charts}
 <section><h2>Live requests</h2><p>See <a href="/stats/live">page requests arriving now, by site and page</a>. This is request activity, not a count of people present.</p></section>
 ${analyticsDownloads('/api/v1/analytics/overview', current, ['sites', 'visitor_days', 'page_views', 'accounts', 'people_requests', 'bot_requests', 'sources', 'pages', 'health', 'errors', 'speed', 'media', 'media_items'])}
-<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
+<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. <a href="/stats/counting">How these are counted and the one-day cross-check</a>. ${esc(d.note || '')}</p></section>`;
     return layout({ title: 'OpenVibe analytics', description: 'Visitor, traffic, action and health counts across OpenVibe.', body,
         active: '/stats', path: '/stats', agent: true, jsonLd: [networkDataset()] });
 }
@@ -786,13 +790,13 @@ function statsSite({ site, range, traffic, trafficPrevious, media, live, chartNo
     const page = `/stats/sites/${encodeURIComponent(site.id)}`;
     const tabs = Object.entries(terms).map(([period, title]) => `<a href="${esc(`${page}?${query(period)}`)}"${range.period === period ? ' aria-current="page"' : ''}>${esc(title)}</a>`).join('');
     const viewsDaily = (site.daily || []).map((row) => row.day === '2026-12-26' ? { ...row, n: null, gap: true } : row);
-    const viewsGap = range.from <= '2026-12-26' && range.to >= '2026-12-26';
+    const viewsGap = [range, range.previous].some((span) => span.from <= '2026-12-26' && span.to >= '2026-12-26');
     const list = (rows, label, value = 'requests') => rows && rows.length
         ? `<ol class="rp-overview-list">${rows.map((row) => `<li><span>${esc(row[label] || 'Unknown')}</span><b>${exact(row[value])}</b></li>`).join('')}</ol>`
         : '<p class="rp-fine">We do not count this yet for the selected period.</p>';
     const metric = (id, title, count, points, source, missing = 'We do not count this yet', previous = null) => {
         const comparison = range.compare && count != null && previous != null
-            ? previous > 0 ? `${count >= previous ? '+' : ''}${Math.round((count - previous) * 100 / previous)}% vs the period before` : 'No previous count' : '';
+            ? previous >= 100 ? `${count >= previous ? '+' : ''}${Math.round((count - previous) * 100 / previous)}% vs the period before` : 'New' : '';
         return `<a class="rp-tile rp-overview-metric" href="#${esc(id)}"><span class="rp-tile-l">${esc(title)}</span><b class="rp-tile-v">${count == null ? esc(missing) : exact(count)}</b>${comparison ? `<span class="rp-tile-s">${esc(comparison)}</span>` : ''}<span class="rp-metric-source">${esc(source)} · ${esc(range.from)} to ${esc(range.to)} UTC</span>${points ? spark(points, { pace, label: `${title} by day`, preserve: true }) : ''}</a>`;
     };
     const chart = (id, title, points) => `<section id="${esc(id)}"><h2>${esc(title)}</h2>${points && points.length > 1 ? bars(points, title, { pace }) : '<p class="rp-fine">A daily curve is not available for this period.</p>'}</section>`;
@@ -809,7 +813,7 @@ ${metric('site-live-chart', 'Watching now', live.watching, null, 'Live')}</div><
 <p class="rp-lede">${esc(range.from)} to ${esc(range.to)} UTC. Daily distinct visitors are counted again when they return another day. ${site.url ? `<a href="${esc(site.url)}">Open the site</a>.` : ''}</p>
 <nav class="rp-tabs rp-period-tabs" aria-label="Time range">${tabs}</nav>
 <form class="rp-overview-controls" action="${esc(page)}" method="get"><input type="hidden" name="period" value="${esc(range.period)}">${range.period === 'custom' ? `<label>From <input type="date" name="from" value="${esc(range.from)}" required></label><label>To <input type="date" name="to" value="${esc(range.to)}" required></label>` : ''}<label>Compare with the period before <select name="compare"><option value="1"${range.compare ? ' selected' : ''}>On</option><option value="0"${!range.compare ? ' selected' : ''}>Off</option></select></label><button class="rp-btn" type="submit">Apply</button></form></header>
-<section><h2>People and bots</h2><div class="rp-tiles">${metric('site-visitors-chart', 'Site visitor-days', site.unique_visitors, site.visitors_daily, 'Network', 'No complete count for this period', site.visitors_prev)}${metric('site-bots-chart', 'Bot requests', traffic && traffic.bot_requests, traffic && traffic.bots_daily, 'Report nginx', undefined, trafficPrevious && trafficPrevious.bot_requests)}</div><p class="rp-fine">Visitors come from Network's anonymous daily site aggregate. Bots are server requests and are kept apart.</p></section>
+<section><h2>People and bots</h2><div class="rp-tiles">${metric('site-visitors-chart', 'Site visitor-days', site.unique_visitors, site.visitors_daily, 'Network', 'No complete count for this period', viewsGap ? null : site.visitors_prev)}${metric('site-bots-chart', 'Bot requests', traffic && traffic.bot_requests, traffic && traffic.bots_daily, 'Report nginx', undefined, trafficPrevious && trafficPrevious.bot_requests)}</div><p class="rp-fine">Visitors come from Network's anonymous daily site aggregate. Bots are server requests and are kept apart. Browser-like bots can still be included.</p></section>
 <section><h2>What they opened</h2><div class="rp-tiles">${metric('site-views-chart', 'Page views', site.pageviews, viewsDaily, 'Network', undefined, site.change_pct == null ? null : site.pageviews_prev)}${metric('site-requests-chart', 'People page requests', traffic && traffic.people_requests, traffic && traffic.people_daily, 'Report nginx', undefined, trafficPrevious && trafficPrevious.people_requests)}</div><p class="rp-fine">${viewsGap ? 'December 26 has a page-counter gap and is drawn as a gap. ' : ''}Visits and time on this site are not counted yet; page requests and views are different measures.</p><h3>Pages opened most</h3>${list(traffic && traffic.pages, 'path')}</section>
 <section><h2>Where they came from</h2><p class="rp-fine">Referring sources of people page requests, not distinct visitors.</p>${list(traffic && traffic.sources, 'source')}</section>
 <section><h2>Countries and devices</h2><p class="rp-fine">Request counts, not distinct people. Countries are coarse two-letter locations; devices are grouped by browser class.</p><h3>Countries</h3>${list(traffic && traffic.countries, 'country')}<h3>Phones and computers</h3>${list(traffic && traffic.devices, 'device')}</section>
@@ -837,6 +841,20 @@ function statsLive(activity, bots) {
 <p>Bot requests: <a href="/api/v1/analytics/live?table=bots">JSON</a> · <a href="/api/v1/analytics/live?table=bots&amp;format=csv">CSV</a></p></section>
 <script src="${esc(asset('js/stats-live.js'))}" defer></script>`;
     return layout({ title: 'Live request activity', description: 'Recent site page requests.', body, active: '/stats', path: '/stats/live' });
+}
+
+function statsCounting() {
+    const rows = countCheck.rows.map((row) => `<tr><th scope="row">${esc(row.site)}</th><td data-label="Network page views">${exact(row.network_page_views)}</td><td data-label="Nginx page requests">${exact(row.server_page_requests)}</td><td data-label="Difference">${exact(row.difference)}</td></tr>`).join('');
+    const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="/stats">Analytics</a></p><h1>How these are counted</h1>
+<p class="rp-lede">Page views are browser counter events from Network. Video views are watched-item events from Media. Server page requests are counted by Report from nginx logs. They answer different questions.</p></header>
+<section><h2>One-day cross-check: ${esc(countCheck.day)} UTC</h2>
+<p class="rp-fine">Network page views beside Report's browser-like page requests from nginx, each for the same site and UTC day. Difference is Network minus nginx. A server request may come from an automated browser, a page that never sent a counter event, or a different request path; a single browser view can also cause multiple requests. These are not equivalent denominators, so the difference does not measure missing views.</p>
+<div class="ovm-table-wrap"><table class="ovm-table rp-count-table"><thead><tr><th scope="col">Site</th><th scope="col">Network page views</th><th scope="col">Nginx page requests</th><th scope="col">Difference</th></tr></thead><tbody>${rows}</tbody></table></div>
+<p class="rp-fine">Read-only production source checks on 2026-12-27. Network's page counter was silent for part of 2026-12-26; charts mark that date as a gap and hide comparisons spanning it.</p>
+<p>Download this check: <a href="/api/v1/analytics/counting">JSON</a> · <a href="/api/v1/analytics/counting?format=csv">CSV</a>.</p></section>
+<section><h2>Visitor-days and bots</h2><p>Network counts an anonymous browser once per site per UTC day. Adding visitor-days across sites or days does not give distinct people. Report labels server requests by user agent; the browser-like group can still include bots. Small counts can be hidden, so visitor-days can exceed published page views on a quiet site.</p></section>`;
+    return layout({ title: 'How OpenVibe numbers are counted', description: 'Sources and a dated count cross-check.', body,
+        active: '/stats', path: '/stats/counting' });
 }
 
 function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null, overview = null } = {}) {
@@ -2046,4 +2064,4 @@ function notFound({ elsewhere = null } = {}) {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p>${there}</header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, statsSite, statsLive, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, statsSite, statsLive, statsCounting, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };

@@ -40,7 +40,7 @@ const { boot } = require('./helpers/boot');
         assert.equal(site.json().site.name, 'OpenVibe.Video');
         const rows = await app.get('/api/v1/analytics/overview?period=month&table=sites&format=csv');
         assert.equal(rows.status, 200);
-        assert.match(rows.text, /^id,name,visitor_days,page_views,change_pct,engaged\n/);
+        assert.match(rows.text, /^id,name,visitor_days,page_views,video_views,change_pct,engaged\n/);
         assert.match(rows.text, /"OpenVibe.Video","1400","2800"/);
         assert.equal((await app.get('/api/v1/analytics/overview?table=absent&format=csv')).status, 400);
         assert.equal((await app.get('/api/v1/analytics/sites/absent')).status, 404);

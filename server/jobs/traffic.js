@@ -8,10 +8,12 @@
  */
 const { createTrafficCollector } = require('../traffic/collect');
 const { createVerifier } = require('../traffic/verify');
+const { createPageCounterWatch } = require('./page-counter-watch');
 
-function createTrafficJobs({ config = {}, store = null, log = console, collector = null } = {}) {
+function createTrafficJobs({ config = {}, store = null, network = null, metrics = null, now = Date.now, log = console, collector = null } = {}) {
     const cfg = config.jobs || {};
     const c = collector || (store ? createTrafficCollector({ store, file: cfg.trafficLog, verify: createVerifier(), log, landings: config.trafficLandings === true }) : null);
+    const pageCounter = createPageCounterWatch({ network, store, metrics, now, log });
     let timer = null, first = null, active = null;
     let stopping = false;
     let lastPrune = 0;
@@ -24,6 +26,9 @@ function createTrafficJobs({ config = {}, store = null, log = console, collector
         if (active) return { skipped: 'running' };
         active = (async () => {
             const out = await c.runOnce();
+            if (!out.skipped && !out.error) await pageCounter.runOnce().catch((error) => {
+                log.error?.('Page-counter watch could not read both aggregate sources', error);
+            });
             if (!stopping && Date.now() - lastPrune > 24 * 60 * 60 * 1000 && !out.skipped && !out.error) {
                 lastPrune = Date.now();
                 await c.prune(cfg.trafficRetentionDays || 400).catch(() => {});

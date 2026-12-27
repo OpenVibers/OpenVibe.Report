@@ -35,6 +35,12 @@ assert.equal(net.sites[0].change_pct, null, 'the site table also suppresses the 
 assert.equal(net.pageviews_daily[1].n, null, 'the incomplete counter day is a gap in the chart');
 assert.equal(net.visitors_daily[1].n, null, 'an unobserved visitor day stays a gap');
 assert.equal(source.pageviews_daily[1].n, 2, 'the measured source row is not changed');
+const quietWeek = periodOf({ period: 'week' }, Date.parse('2026-12-25T12:00:00Z'));
+const quietSource = { ...source, sites: [{ ...source.sites[0], pageviews_prev: 99, change_pct: 1185 }] };
+assert.equal(networkOf(quietSource, quietWeek).sites[0].change_pct, null,
+    'a rise from fewer than 100 earlier page views is not a meaningful percentage');
+assert.equal(networkOf(source, periodOf({ period: 'week', compare: '0' }, now)).sites[0].change_pct, null,
+    'turning comparison off also removes site change');
 const html = views.stats({ stats: source, days: 7, chartNow: now,
     overview: { range: week, network: net, traffic: null, trafficPrevious: null } });
 assert.match(html, /period=week&amp;compare=1/);

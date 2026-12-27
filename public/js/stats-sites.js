@@ -13,12 +13,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const count = (value) => value == null ? 'We do not count this yet' : Number(value).toLocaleString('en-US');
     const columns = [
         { key: 'name', label: 'Site' },
-        { key: 'people', label: 'People', numeric: true, format: count },
+        { key: 'people', label: 'Visitor-days', numeric: true, format: count },
         { key: 'views', label: 'Page views', numeric: true, format: count },
-        { key: 'change', label: 'Change', numeric: true, format: (value) => value == null ? 'We do not count this yet' : `${value > 0 ? '+' : ''}${value}%` },
+        { key: 'videoViews', label: 'Video views', numeric: true, format: count },
+        { key: 'change', label: 'Change', numeric: true, format: (value, row) => value == null ? row.changeLabel || 'We do not count this yet' : `${value > 0 ? '+' : ''}${value}%` },
         { key: 'trend', label: 'Daily opens', format: () => '' },
-        { key: 'engaged', label: 'Engaged', numeric: true, format: count },
-    ].filter((column) => column.key === 'name' || sites.some((site) => column.key === 'trend' ? site.trend.length > 1 || site.trendAfter.length > 1 : site[column.key] != null));
+        { key: 'engaged', label: 'Engaged viewers', numeric: true, format: count },
+    ].filter((column) => column.key === 'name' || sites.some((site) => column.key === 'trend' ? site.trend.length > 1 || site.trendAfter.length > 1
+        : site[column.key] != null || column.key === 'change' && site.changeLabel != null));
 
     function draw() {
         const query = search.value.trim().toLocaleLowerCase();
