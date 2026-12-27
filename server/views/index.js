@@ -596,7 +596,7 @@ function statsSiteTable(sites, mediaSites, days, observedAt, range = null) {
     const fields = [
         ['people', 'People'], ['views', 'Page views'], ['change', 'Change'], ['engaged', 'Engaged'],
     ].filter(([key]) => rows.some((row) => row[key] != null));
-    const fallback = `<table class="ovm-table"><caption>${rows.length} sites</caption><thead><tr><th scope="col">Site</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr><td><a class="rp-site-link" href="${esc(row.url || '#')}"><img src="${esc(row.iconUrl)}" width="26" height="26" alt="">${esc(row.name)}</a></td>${fields.map(([key]) => `<td>${row[key] == null ? 'We do not count this yet' : key === 'change' ? `${row[key] > 0 ? '+' : ''}${exact(row[key])}%` : exact(row[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    const fallback = `<table class="ovm-table"><caption>${rows.length} sites</caption><thead><tr><th scope="col">Site</th>${fields.map(([, label]) => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr><td><a class="rp-site-link" href="${esc(row.url || '#')}"><img src="${esc(row.iconUrl)}" width="26" height="26" alt="">${esc(row.name)}</a></td>${fields.map(([key, label]) => `<td data-l="${label}">${row[key] == null ? 'We do not count this yet' : key === 'change' ? `${row[key] > 0 ? '+' : ''}${exact(row[key])}%` : exact(row[key])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     return `<section id="sites" class="rp-site-table-section" aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2>
 <p class="rp-fine">${esc(days)} days. People and page views: Network. Engaged viewers: Media. The small curve shows daily site opens; December 26 has a counting gap.</p>
 <label class="rp-site-search">Find a site <input id="rp-site-search" type="search" autocomplete="off" placeholder="Search sites" aria-controls="rp-site-table"></label>
@@ -736,7 +736,8 @@ ${points ? spark(points, { pace, label: `${label} by day`, preserve: true }) : '
 <form class="rp-overview-controls" action="/stats" method="get"><input type="hidden" name="period" value="${esc(range.period)}">${range.period === 'custom' ? `<label>From <input type="date" name="from" value="${esc(range.from)}" required></label><label>To <input type="date" name="to" value="${esc(range.to)}" required></label>` : ''}
 <label>Compare with the period before <select name="compare"><option value="1"${range.compare ? ' selected' : ''}>On</option><option value="0"${!range.compare ? ' selected' : ''}>Off</option></select></label><button class="rp-btn" type="submit">Apply</button></form></header>`;
     if (!net) return layout({ title: 'OpenVibe analytics', description: 'OpenVibe site analytics.', active: '/stats', path: '/stats',
-        body: `${header}<p class="rp-fine">The selected period is not available from the configured counting source yet.</p>`,
+        body: `${header}<p class="rp-fine">The selected period is not available from the configured counting source yet.</p>
+${viewsSection(v)}${chatSection(chatViews, chartNow)}${speedSection(speed, speedDay)}`,
         jsonLd: [networkDataset()] });
     const visitors = `<section id="visitors" aria-labelledby="rp-visitors-h"><h2 id="rp-visitors-h">People and bots</h2>
 <div class="rp-tiles">${metric('visitor-chart', 'Site visitor-days', net.visitors, net.visitors_prev, personDays, 'Network', net.visitors_prev == null && net.pageviews_gap ? gapNote : '')}
