@@ -529,15 +529,14 @@ function home({ chartNow = Date.now(), stats, rundown, topics } = {}) {
 }
 
 // ── Views (OpenVibe.Media's one view store): per item, per creator and per site ──────────────
-// A row is { id, service?, kind?, item_id?, site, creator, views, engaged, previews, preview_share, peak_concurrent }.
+// A row is { id, service?, kind?, item_id?, site, creator, views, engaged, previews, peak_concurrent }.
 // Every number came from Media's GET /api/v1/views/aggregate; a missing dimension leaves its table out, never a zero.
-const pctShare = (v) => (v == null ? '—' : `${Math.round(Number(v) * 1000) / 10}%`);
 function viewRow(row, label, href) {
     const name = href ? `<a href="${esc(href)}">${esc(label)}</a>` : esc(label || 'Unknown');
     return `<div class="rp-tr" role="row"><span role="cell" class="rp-site">${name}<small>${esc(row.site || '')}</small></span>`
         + `<span role="cell" data-l="Views">${exact(row.views)}</span>`
         + `<span role="cell" data-l="Engaged">${exact(row.engaged)}</span>`
-        + `<span role="cell" data-l="From previews">${pctShare(row.preview_share)}</span>`
+        + `<span role="cell" data-l="From previews">${exact(row.previews)}</span>`
         + `<span role="cell" data-l="Peak live">${row.peak_concurrent == null ? '—' : exact(row.peak_concurrent)}</span></div>`;
 }
 function viewTable(title, rows, kind) {
@@ -570,7 +569,7 @@ function creatorViewsSection(v) {
 
 function viewSectionMarkup(tables) {
     return `<section aria-labelledby="rp-views-h"><h2 id="rp-views-h">Views and engaged viewers</h2>
-<p class="rp-fine">Counted by OpenVibe.Media for every kind: a Feed preview counts from one second, once per person per item per 30 minutes, and a viewer is engaged after 30 seconds or a third of the video (60 seconds live). The peak is the most people watching a live stream at once. A preview is the share of views that started in the Feed.</p>
+<p class="rp-fine">Counted by OpenVibe.Media for every kind: a Feed preview counts from one second, once per person per item per 30 minutes, and a viewer is engaged after 30 seconds or a third of the video (60 seconds live). The peak is the most people watching a live stream at once. From previews counts views that started in the Feed. Small site counts are hidden.</p>
 ${tables}</section>`;
 }
 
