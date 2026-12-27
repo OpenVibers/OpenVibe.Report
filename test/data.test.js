@@ -55,6 +55,27 @@ const quiet = () => ({ warn() {}, error() {} });
         assert.deepStrictEqual((await client.stats(7)).totals, { pageviews: 2 }, 'then the refreshed numbers');
     });
 
+    await check('network stats: a copy made before UTC midnight is served once and refreshed at once, not at expiry', async () => {
+        let now = Date.parse('2026-12-26T23:59:00Z'), n = 0;
+        const client = createNetworkClient({
+            config: { networkUrl: 'http://network' },
+            fetchImpl: async () => { n++; return jsonResponse({ window_days: 7, generated_at: new Date(now).toISOString(), totals: { pageviews: n } }); },
+            now: () => now, log: quiet(),
+        });
+        const first = await client.stats(7);
+        await client.stats(7);
+        assert.strictEqual(n, 1, 'control: the same day inside five minutes is one fetch');
+        now = Date.parse('2026-12-27T00:01:00Z');
+        const late = await client.stats(7);
+        assert.strictEqual(late, first, 'the last good copy is still served at once');
+        assert.strictEqual(n, 2, 'and one refresh starts at once');
+        await client.stats(7);
+        assert.strictEqual(n, 2, 'one refresh, however many readers');
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual((await client.stats(7)).generated_at, '2026-12-27T00:01:00.000Z', 'then the copy of the new day');
+        assert.strictEqual(n, 2);
+    });
+
     await check('network stats: days other than 7, 30 or 90 become 30, in the request and in the cache key', async () => {
         const urls = [];
         const client = createNetworkClient({

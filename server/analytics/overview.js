@@ -35,62 +35,89 @@ function periodOf(query = {}, now = Date.now()) {
     return { period, from, to, days, previous, compare, sourceDays: period === 'custom' ? 365 : FIXED[period] };
 }
 
+// The total of a daily series over a span: one integer for every day of it, or unknown. A day twice, a day missing or a
+// hidden count makes the whole span unknown rather than a smaller number.
+function spanTotal(points, span) {
+    if (!Array.isArray(points)) return null;
+    const seen = new Map();
+    for (const p of points) {
+        if (!p || p.day < span.from || p.day > span.to) continue;
+        if (seen.has(p.day)) return null;
+        seen.set(p.day, integer(p.n));
+    }
+    if (seen.size !== span.days || [...seen.values()].some((v) => v == null)) return null;
+    return sum([...seen.values()]);
+}
+
 function networkOf(stats, range) {
     if (!stats) return null;
     const custom = range.period === 'custom';
+    const before = { ...range.previous, days: range.days };
+    // A fixed period's totals are Network's window to the day Network made them. A copy from an earlier UTC day (a cache
+    // kept over midnight) covers another window, so its totals are unknown here; daily points keep their own dates.
+    const sourceDay = stats.generated_at && Number.isFinite(Date.parse(stats.generated_at)) ? day(Date.parse(stats.generated_at)) : null;
+    const dated = custom || sourceDay === range.to;
+    const known = (value) => dated ? value : null;
     const inRange = (point, span) => point && point.day >= span.from && point.day <= span.to;
     const viewGap = (span) => span.from <= '2026-12-26' && span.to >= '2026-12-26';
+    const gap = viewGap(range) || viewGap(range.previous);
     const sites = (stats.sites || []).map((site) => {
         const views = Array.isArray(site.daily) ? site.daily.filter((p) => inRange(p, range)) : [];
         const visitors = Array.isArray(site.visitors_daily) ? site.visitors_daily.filter((p) => inRange(p, range)) : [];
-        const observed = (points, expected) => points && points.length === expected && points.every((p) => integer(p.n) != null)
-            ? sum(points.map((p) => p.n)) : null;
+        const pageviews = custom ? spanTotal(site.daily, range) : known(site.pageviews);
+        const pageviewsPrev = custom ? spanTotal(site.daily, before) : known(site.pageviews_prev);
         return {
             ...site,
-            pageviews: custom ? observed(views, range.days) : site.pageviews,
-            pageviews_prev: custom ? null : site.pageviews_prev,
-            unique_visitors: custom ? observed(visitors, range.days) : site.unique_visitors,
-            visitors_prev: custom ? null : site.visitors_prev,
+            pageviews,
+            pageviews_prev: pageviewsPrev,
+            unique_visitors: custom ? spanTotal(site.visitors_daily, range) : known(site.unique_visitors),
+            visitors_prev: custom ? spanTotal(site.visitors_daily, before) : known(site.visitors_prev),
             daily: custom ? views : site.daily,
             visitors_daily: custom ? visitors : site.visitors_daily,
-            change_pct: custom || viewGap(range) || viewGap(range.previous) ? null : site.change_pct,
+            change_pct: gap ? null : custom ? change(pageviews, pageviewsPrev) : known(site.change_pct),
         };
     });
     const measured = (key) => sites.filter((s) => integer(s[key]) != null);
     const visitors = measured('unique_visitors').filter((s) => Array.isArray(s.visitors_daily));
-    const visitorPrev = measured('visitors_prev').filter((s) => Array.isArray(s.visitors_daily));
+    const visitorPrev = (custom ? visitors : measured('visitors_prev').filter((s) => Array.isArray(s.visitors_daily)));
     const views = measured('pageviews');
-    const viewsPrev = measured('pageviews_prev');
+    // A custom comparison is made over the same sites; a site counted now but not before leaves it unknown.
+    const prevOver = (rows, key) => !rows.length || rows.some((s) => integer(s[key]) == null) ? null : sum(rows.map((s) => s[key]));
+    const visitorTotal = visitors.length ? sum(visitors.map((s) => s.unique_visitors)) : null;
+    const visitorPrevTotal = custom ? prevOver(visitorPrev, 'visitors_prev')
+        : visitorPrev.length ? sum(visitorPrev.map((s) => s.visitors_prev)) : null;
     const visitorDays = [];
     for (let i = 0; i < range.days; i += 1) {
         const date = day(Date.parse(`${range.from}T00:00:00Z`) + i * DAY);
         const counted = sites.filter((s) => Array.isArray(s.visitors_daily) && s.visitors_daily.some((p) => p.day === date));
-        const values = counted.map((s) => s.visitors_daily.find((p) => p.day === date).n);
-        visitorDays.push({ day: date, n: !values.length || values.some((v) => integer(v) == null) ? null : sum(values) });
+        const values = counted.map((s) => s.visitors_daily.filter((p) => p.day === date));
+        visitorDays.push({ day: date, n: !values.length || values.some((v) => v.length !== 1 || integer(v[0].n) == null)
+            ? null : sum(values.map((v) => v[0].n)) });
     }
     const viewDays = (custom ? (stats.pageviews_daily || []).filter((p) => inRange(p, range)) : stats.pageviews_daily || [])
         .map((p) => p.day === '2026-12-26' ? { ...p, n: null, gap: true } : p);
+    const accounts = stats.accounts || null;
+    const accountDays = accounts && Array.isArray(accounts.daily) ? accounts.daily : null;
     return {
         sites,
-        visitors: visitors.length ? sum(visitors.map((s) => s.unique_visitors)) : null,
-        visitors_prev: visitorPrev.length ? sum(visitorPrev.map((s) => s.visitors_prev)) : null,
+        visitors: visitorTotal,
+        visitors_prev: visitorPrevTotal,
         visitors_daily: visitorDays,
         visitors_sites_counted: visitors.length,
-        pageviews: custom ? (views.length ? sum(views.map((s) => s.pageviews)) : null) : integer(stats.totals && stats.totals.pageviews),
-        pageviews_prev: viewsPrev.length && !viewGap(range) && !viewGap(range.previous)
-            ? (custom ? sum(viewsPrev.map((s) => s.pageviews_prev)) : integer(stats.totals && stats.totals.pageviews_prev)) : null,
+        pageviews: custom ? (views.length ? sum(views.map((s) => s.pageviews)) : null) : known(integer(stats.totals && stats.totals.pageviews)),
+        pageviews_prev: gap ? null : custom ? prevOver(views, 'pageviews_prev')
+            : measured('pageviews_prev').length ? known(integer(stats.totals && stats.totals.pageviews_prev)) : null,
         pageviews_daily: viewDays,
-        pageviews_gap: viewGap(range) || viewGap(range.previous),
+        pageviews_gap: gap,
         accounts: custom ? {
-            ...stats.accounts,
-            new: Array.isArray(stats.accounts && stats.accounts.daily)
-                ? sum(stats.accounts.daily.filter((p) => inRange(p, range)).map((p) => p.n)) : null,
-            prev: null,
-            daily: (stats.accounts && stats.accounts.daily || []).filter((p) => inRange(p, range)),
-        } : stats.accounts,
+            ...accounts,
+            new: spanTotal(accountDays, range),
+            prev: spanTotal(accountDays, before),
+            daily: (accountDays || []).filter((p) => inRange(p, range)),
+        } : accounts && { ...accounts, new: known(accounts.new), prev: known(accounts.prev) },
         source_at: stats.generated_at || null,
-        visitor_change_pct: change(visitors.length ? sum(visitors.map((s) => s.unique_visitors)) : null,
-            visitorPrev.length ? sum(visitorPrev.map((s) => s.visitors_prev)) : null),
+        source_dated: dated,
+        visitor_change_pct: change(visitorTotal, visitorPrevTotal),
     };
 }
 

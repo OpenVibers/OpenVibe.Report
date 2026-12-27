@@ -567,7 +567,7 @@ function viewsSection(v) {
     return viewSectionMarkup(viewTable('Top items', items, 'item') + (sites.length ? '<p class="rp-fine">Site engagement is in the site table below.</p>' : ''));
 }
 
-function statsSiteTable(sites, mediaSites, days, observedAt) {
+function statsSiteTable(sites, mediaSites, days, observedAt, { compare = true } = {}) {
     const media = new Map((mediaSites || []).map((row) => [String(row.site || row.id), row]));
     const rows = (sites || []).filter((site) => site && site.name).map((site) => {
         const mediaId = site.id === 'media-hub' ? 'video' : site.id;
@@ -578,7 +578,8 @@ function statsSiteTable(sites, mediaSites, days, observedAt) {
             name: site.name, host: site.host, id: site.id, url: site.url, iconUrl: appIcon.faviconUrl(site.icon || site.id),
             people: site.unique_visitors == null ? null : Number(site.unique_visitors),
             views: site.pageviews == null ? null : Number(site.pageviews),
-            change: gap || site.change_pct == null ? null : Number(site.change_pct),
+            // With the comparison off the column is absent: no row carries a change, so neither table draws it.
+            change: !compare || gap || site.change_pct == null ? null : Number(site.change_pct),
             engaged: counted.engaged == null ? null : Number(counted.engaged),
             trend: daily.filter((point) => point.day < (gap ? '2026-12-26' : '9999-12-31'))
                 .filter((point) => point.n != null).map((point) => Number(point.n)).filter(Number.isFinite),
@@ -755,7 +756,7 @@ ${metric('speed-chart', 'Average answer time, ms', avgMs, null, traffic && traff
         + chart('views-chart', 'Page views by day', net.pageviews_daily) + chart('requests-chart', 'People page requests by day', traffic && traffic.people_daily)
         + chart('signup-chart', 'New accounts by day', net.accounts && net.accounts.daily) + chart('errors-chart', 'Server error requests by day', traffic && traffic.errors_daily)
         + chart('speed-chart', 'Average answer time by day', traffic && traffic.speed_daily);
-    const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at)}
+    const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at, { compare: range.compare })}
 ${viewsSection(v)}${chatSection(chatViews)}${charts}<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
     return layout({ title: 'OpenVibe analytics', description: 'Visitor, traffic, action and health counts across OpenVibe.', body,
         active: '/stats', path: '/stats', agent: true, jsonLd: [networkDataset()] });

@@ -31,13 +31,25 @@ function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         return cache.set(window, data, STATS_TTL_MS);
     }
     /** The numbers for the selected public stats window. A stale answer is served while it refreshes. */
+    function refreshBehind(window) {
+        if (!refreshing.has(window)) refreshing.set(window, load(window).catch(() => null).finally(() => refreshing.delete(window)));
+    }
+    // A copy Network made on an earlier UTC day covers another window (2026-12-27: a 23:59 copy was still fresh at
+    // 00:01). It is still the last good copy, so it is served, but one refresh starts at once instead of at expiry.
+    const earlierDay = (data) => {
+        const made = data && Date.parse(data.generated_at);
+        return Number.isFinite(made) && new Date(made).toISOString().slice(0, 10) < new Date(now()).toISOString().slice(0, 10);
+    };
     async function stats(days) {
         const window = STATS_WINDOWS.has(Number(days)) ? Number(days) : normaliseDays(days);
         const hit = cache.get(window);
-        if (hit !== undefined) return hit;
+        if (hit !== undefined) {
+            if (earlierDay(hit)) refreshBehind(window);
+            return hit;
+        }
         const stale = cache.peek(window, SERVE_STALE_MS);
         if (stale !== undefined) {
-            if (!refreshing.has(window)) refreshing.set(window, load(window).catch(() => null).finally(() => refreshing.delete(window)));
+            refreshBehind(window);
             return stale;
         }
         if (refreshing.has(window)) return refreshing.get(window);
