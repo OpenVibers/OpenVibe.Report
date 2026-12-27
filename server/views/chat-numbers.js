@@ -79,16 +79,20 @@ function panel(daily, metric, today, active) {
             +(r[k]!=null?'<i style="height:'+Math.min(100,r[k]/top*100).toFixed(3)+'%"></i>':'')+'<small>'+Number(r.day.slice(8))+'</small></span>').join('')
         +'</div></div>'+(daily.some(r=>r[k]==null)?'<small class="rp-chat-key"><i aria-hidden="true"></i> Not counted</small>':'')+'</div>';
 }
-function render(chat,chartNow,days) {
+function render(chat,chartNow,days,{compact=false,compare=true}={}) {
     if (!chat) return '';
     const today=iso(chartNow), daily=series(chat,today,days);
-    const shown=measures.filter(([key,,,value])=>count(value(chat))!=null || daily.some(r=>r[key]!=null));
+    const shown=measures.filter(([key,,,value])=>count(value(chat))!=null || !compact && daily.some(r=>r[key]!=null));
     if (!shown.length) return '';
+    const selected = compact ? shown.find(m=>daily.some(row=>row[m[0]]!=null)) : shown[0];
     return '<section class="rp-chat-numbers" aria-labelledby="rp-chat-h"><h2 id="rp-chat-h">Chat</h2>'
-        +'<p class="rp-chat-period">The last '+days+' days <span>· UTC</span></p><div class="rp-tiles rp-metric-grid">'
-        +shown.map(([k,title,,value],i)=>'<button type="button" class="rp-tile" data-chat-metric="'+k+'" aria-pressed="'+(i===0)+'" aria-controls="chat-plot-'+k+'"><span class="rp-tile-l">'+title+'</span><b class="rp-tile-v">'+(count(value(chat))==null?'Not counted':fmt(value(chat)))+'</b>'+comparison(chat,chat.previous,k,days,today)+spark(daily,k)+'</button>').join('')
-        +'</div>'+shown.map((m,i)=>panel(daily,m,today,i===0)).join('')
+        +(compact?'':'<p class="rp-chat-period">The last '+days+' days <span>· UTC</span></p>')+'<div class="rp-tiles rp-metric-grid">'
+        +shown.map(([k,title,,value],i)=>{
+            const measurable=daily.some(r=>r[k]!=null),body='<span class="rp-tile-l">'+title+'</span><b class="rp-tile-v">'+(count(value(chat))==null?'Not counted':fmt(value(chat)))+'</b>'+(compare?comparison(chat,chat.previous,k,days,today):'')+(compact&&!measurable?'':spark(daily,k));
+            return compact&&!measurable?'<div class="rp-tile">'+body+'</div>':'<button type="button" class="rp-tile" data-chat-metric="'+k+'" aria-pressed="'+(selected&&selected[0]===k)+'" aria-controls="chat-plot-'+k+'">'+body+'</button>';
+        }).join('')
+        +'</div>'+shown.map(m=>compact&&!daily.some(r=>r[m[0]]!=null)?'':panel(daily,m,today,selected&&selected[0]===m[0])).join('')
         +'<div class="rp-chat-links">'+table(daily,[['opens','Rooms opened'],['people','New people'],['chats','Daily room writers']],'Chat by day',chartNow)
-        +'<details class="rp-number-details"><summary>How this is counted</summary><p class="rp-fine">Room opens count visits, not distinct rooms. People in chat counts distinct people during the period. Wrote something and Only read split those people by whether they posted. By day, Media counts new people and writers once per room; it does not count daily read-only people. Direct messages are never counted. Daily coverage starts 15 Dec 2026. Missing days are not counted; zero is a measured zero. Today is the count so far, not a forecast.</p></details></div></section>';
+        +(compact?'':'<details class="rp-number-details"><summary>How this is counted</summary><p class="rp-fine">Room opens count visits, not distinct rooms. People in chat counts distinct people during the period. Wrote something and Only read split those people by whether they posted. By day, Media counts new people and writers once per room; it does not count daily read-only people. Direct messages are never counted. Daily coverage starts 15 Dec 2026. Missing days are not counted; zero is a measured zero. Today is the count so far, not a forecast.</p></details>')+'</div></section>';
 }
 module.exports={ render, series, comparison };

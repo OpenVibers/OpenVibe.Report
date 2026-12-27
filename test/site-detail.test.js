@@ -38,10 +38,10 @@ const store = { db: { prepare(sql) { return { async all(...args) {
     assert.equal(calls.length, 5);
     assert.ok(calls.every((call) => call.args[2] === 'openvibe.video'), 'all aggregates are scoped to the selected host');
 
-    const days = Array.from({ length: 28 }, (_, i) => ({ day: new Date(now - (27 - i) * 86400000).toISOString().slice(0, 10), n: 4 }));
-    const stats = { window_days: 28, generated_at: new Date(now).toISOString(), totals: { pageviews: 112 },
+    const days = Array.from({ length: 30 }, (_, i) => ({ day: new Date(now - (29 - i) * 86400000).toISOString().slice(0, 10), n: 8 }));
+    const stats = { window_days: 30, generated_at: new Date(now).toISOString(), totals: { pageviews: 240 },
         sites: [{ id: 'media-hub', name: 'OpenVibe.Video', host: 'openvibe.video', url: 'https://openvibe.video/', icon: 'video',
-            pageviews: 112, pageviews_prev: 88, change_pct: 27, unique_visitors: 56, visitors_prev: 42,
+            pageviews: 240, pageviews_prev: 88, change_pct: 27, unique_visitors: 60, visitors_prev: 42,
             daily: days, visitors_daily: days.map((point) => ({ day: point.day, n: 2 })) }],
         pageviews_daily: days, accounts: { new: 1, prev: 1, daily: [] } };
     const app = await boot({ now: () => now, data: { stats } });
@@ -50,10 +50,10 @@ const store = { db: { prepare(sql) { return { async all(...args) {
         assert.equal(page.status, 200);
         assert.match(page.text, /OpenVibe.Video analytics/);
         assert.match(page.text, /Site visitor-days/);
-        assert.match(page.text, /Where they came from/);
-        assert.match(page.text, /page-to-page journeys, sign-ups begun here, or time on this site/);
+        assert.doesNotMatch(page.text, /<h2>Where people came from/,'unavailable source list is omitted');
+        assert.doesNotMatch(page.text, /We do not count this yet/);
         assert.match(page.text, /site-views-chart/);
-        assert.match(page.text, /December 26 has a page-counter gap/);
+        assert.match(page.text, /Counting gap on Dec 26/);
         assert.equal((await app.get('/stats/sites/unknown?period=month')).status, 404);
         const overview = await app.get('/stats?period=month');
         assert.match(overview.text, /href="\/stats\/sites\/media-hub\?period=month&amp;compare=1"/);
@@ -85,8 +85,7 @@ async function midnightAndCustomRanges() {
         const page = await app.get('/stats/sites/media-hub?period=today');
         assert.equal(page.status, 200);
         assert.doesNotMatch(page.text, /rp-tile-v">(18|10)</, 'the site page shows no stale window as today');
-        assert.match(page.text, /Page views<\/span><b class="rp-tile-v">We do not count this yet/);
-        assert.match(page.text, /Site visitor-days<\/span><b class="rp-tile-v">No complete count for this period/);
+        assert.doesNotMatch(page.text, /data-rp-metric="site-views-chart"|data-rp-metric="site-visitors-chart"/, 'unknown tiles are omitted');
         const overview = await app.get('/stats?period=today');
         assert.equal(overview.status, 200);
         assert.doesNotMatch(overview.text, /rp-tile-v">(18|10)</, 'the overview shows no stale window as today');
@@ -100,20 +99,20 @@ async function midnightAndCustomRanges() {
         pageviews_daily: site.daily, accounts: { daily: days([[21, 1], [22, 1], [23, 2], [24, 2]]) } });
     const own = periodOf({ period: 'custom', from: '2026-12-23', to: '2026-12-24' }, noon);
     const site = { id: 'media-hub', name: 'OpenVibe.Video', host: 'openvibe.video', icon: 'video',
-        daily: days([[21, 2], [22, 3], [23, 4], [24, 5]]), visitors_daily: days([[21, 1], [22, 1], [23, 2], [24, 2]]) };
+        daily: days([[21, 5], [22, 5], [23, 9], [24, 9]]), visitors_daily: days([[21, 1], [22, 1], [23, 2], [24, 2]]) };
     const complete = networkOf(year(site), own);
     assert.deepEqual([complete.sites[0].pageviews, complete.sites[0].pageviews_prev, complete.sites[0].change_pct],
-        [9, 5, 80], 'a complete own range and its complete period before compare');
+        [18, 10, 80], 'a complete own range and its complete period before compare');
     assert.deepEqual([complete.pageviews, complete.pageviews_prev, complete.visitors, complete.visitors_prev, complete.accounts.new, complete.accounts.prev],
-        [9, 5, 4, 2, 4, 2]);
+        [18, 10, 4, 2, 4, 2]);
     const sitePage = views.statsSite({ site: complete.sites[0], range: own, traffic: null, trafficPrevious: null, chartNow: noon,
         sourceAt: new Date(noon).toISOString() });
-    assert.match(sitePage, /Page views<\/span><b class="rp-tile-v">9<\/b><span class="rp-tile-s">\+80% vs the period before/);
+    assert.match(sitePage, /Page views<\/span><b class="rp-tile-v">18<\/b><span class="rp-tile-s">\+80% vs the period before/);
     const overviewPage = views.stats({ stats: year(site), days: 365, chartNow: noon,
         overview: { range: own, network: complete, traffic: null, trafficPrevious: null } });
-    assert.match(overviewPage, /Page views<\/span><b class="rp-tile-v">9<\/b>\s*<span class="rp-tile-s">\+80% vs the period before/);
+    assert.match(overviewPage, /Page views<\/span><b class="rp-tile-v">18<\/b>\s*<span class="rp-tile-s">\+80% vs the period before/);
 
-    const twice = networkOf(year({ ...site, daily: days([[21, 2], [22, 3], [23, 4], [23, 4]]),
+    const twice = networkOf(year({ ...site, daily: days([[21, 5], [22, 5], [23, 9], [23, 9]]),
         visitors_daily: days([[23, 2], [23, 2]]) }), own);
     assert.deepEqual([twice.sites[0].pageviews, twice.sites[0].unique_visitors, twice.pageviews, twice.visitors],
         [null, null, null, null], 'a day sent twice does not stand in for a missing day');

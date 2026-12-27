@@ -67,12 +67,13 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         const overviewRange = input && typeof input === 'object' ? overviewData.periodOf(input, now()) : null;
         const days = overviewRange ? overviewRange.sourceDays : input;
         // The counting source answers 7, 30 or 90 days; networkOf reads the period out of the window it answered.
-        const [data, viewData, speed, speedDay, trafficData, trafficPrevious] = await Promise.all([numbers(overviewRange ? overviewRange.networkDays : days),
-            viewsData && days <= 90 ? viewsData.top(days) : null,
+        const [data, viewData, speed, speedDay, trafficData, trafficPrevious, trendData] = await Promise.all([numbers(overviewRange ? overviewRange.networkDays : days),
+            viewsData && (!overviewRange || overviewRange.period !== 'custom') && days <= 90 ? viewsData.top(days) : null,
             live && typeof live.speed === 'function' ? Promise.resolve(live.speed()).catch(() => null) : null,
             live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null,
             overviewRange ? overviewData.trafficOf(store, overviewRange) : null,
-            overviewRange && overviewRange.compare ? overviewData.trafficOf(store, { ...overviewRange.previous, days: overviewRange.days }) : null]);
+            overviewRange && overviewRange.compare ? overviewData.trafficOf(store, { ...overviewRange.previous, days: overviewRange.days }) : null,
+            overviewRange && overviewRange.networkDays < 30 ? numbers(30) : null]);
         // Chat's window split and days in one look (12-16): Media's network people for service=chat (the
         // service token, real only) plus the by-day rows. Either answer missing leaves its part out.
         const chartTime = now();
@@ -87,12 +88,12 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
             return { totals:total?.totals || {}, people:total?.people || null, from:total?.from ?? daily?.from,
                 to:total?.to ?? daily?.to, observedAt:total?.computed_at, daily:aligned && Array.isArray(daily?.daily) ? daily.daily : [] };
         };
-        const chatViews = viewsData && typeof viewsData.aggregate === 'function' ? await readWindow() : null;
+        const chatViews = viewsData && typeof viewsData.aggregate === 'function' && (!overviewRange || overviewRange.period !== 'custom') ? await readWindow() : null;
         // Today's count is not a complete period. Don't request previous data for a comparison we cannot show.
         if (chatViews?.to && Date.parse(chatViews.observedAt) >= Date.parse(chatViews.to + 'T00:00:00Z') + 86400000 && chatViews.to < new Date(chartTime).toISOString().slice(0,10)) chatViews.previous = await readWindow(days);
         const overview = overviewRange ? { range: overviewRange,
             network: data ? overviewData.networkOf(data, overviewRange) : null,
-            traffic: trafficData, trafficPrevious } : null;
+            traffic: trafficData, trafficPrevious, trends: (trendData || data)?.sites || [] } : null;
         return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay,
             overview, chartNow: chartTime }) } : null;
     }

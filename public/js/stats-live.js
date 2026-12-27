@@ -35,9 +35,9 @@
             const data = await answer.json();
             if (current !== revision) return;
             list.replaceChildren(...rowsOf(data.pages || [], (row) => `${row.host}${row.path}`,
-                'No public count yet; small counts stay hidden.'));
+                'Quiet right now'));
             if (botList) botList.replaceChildren(...rowsOf(data.bots || [], (row) => `${row.host} · ${row.who}`,
-                'No recent bot requests counted.'));
+                'Quiet right now'));
             read.textContent = data.read_at || 'time unknown';
         } catch (err) {
             if (err.name !== 'AbortError' && current === revision) read.textContent = 'Refresh failed; last answer is shown';

@@ -103,7 +103,7 @@ function sitePageViews(html, name) {
     assert.ok(column > 0, 'the site table has a Page views column');
     const row = [...table.matchAll(/<tr><td>(.*?)<\/tr>/g)].map((m) => m[0]).find((r) => r.includes(`alt="">${name}</a>`));
     assert.ok(row, `${name} has a row in the site table`);
-    const cells = [...row.matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]);
+    const cells = [...row.matchAll(/<td(?: [^>]*)?>(.*?)<\/td>/g)].map((m) => m[1].replace(/<[^>]*>/g,''));
     const data = html.match(/<script id="rp-site-data" type="application\/json">(.*?)<\/script>/);
     assert.ok(data, 'the site table data is on the page');
     const item = JSON.parse(data[1]).find((r) => r.name === name);
@@ -432,7 +432,7 @@ function assertNoSmallRebuilt(answers) {
             const r = await t.get('/stats?days=7');
             assert.strictEqual(r.status, 200, r.text);
             const small = sitePageViews(r.text, 'Small Site');
-            assert.deepStrictEqual([small.cell, small.data], ['We do not count this yet', null], 'small site page views stay hidden');
+            assert.deepStrictEqual([small.cell, small.data], ['—', null], 'small site page views stay hidden');
             assert.ok(!small.trend.includes(3), 'the small day stays out of the site curve');
             const big = sitePageViews(r.text, 'Big Site');
             assert.deepStrictEqual([big.cell, big.data], ['40', 40], 'the big site count is shown');

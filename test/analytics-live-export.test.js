@@ -54,18 +54,18 @@ const { boot } = require('./helpers/boot');
     assert.equal(csv([{ path: '/a,"b', requests: null }], ['path', 'requests']), 'path,requests\n"/a,""b",\n');
 
     const today = Date.parse('2026-12-27T12:00:00Z');
-    const daily = Array.from({ length: 28 }, (_, i) => ({ day: new Date(today - (27 - i) * 86400000).toISOString().slice(0, 10), n: 100 }));
-    const stats = { window_days: 28, generated_at: new Date(today).toISOString(),
-        totals: { pageviews: 2800, pageviews_prev: 2600 }, pageviews_daily: daily,
+    const daily = Array.from({ length: 30 }, (_, i) => ({ day: new Date(today - (29 - i) * 86400000).toISOString().slice(0, 10), n: 100 }));
+    const stats = { window_days: 30, generated_at: new Date(today).toISOString(),
+        totals: { pageviews: 3000, pageviews_prev: 2600 }, pageviews_daily: daily,
         accounts: { new: 80, prev: 60, daily: daily.map((p) => ({ day: p.day, n: 3 })) },
-        sites: [{ id: 'media-hub', name: 'OpenVibe.Video', host: 'openvibe.video', pageviews: 2800,
-            pageviews_prev: 2600, change_pct: 8, unique_visitors: 1400, visitors_prev: 1300,
+        sites: [{ id: 'media-hub', name: 'OpenVibe.Video', host: 'openvibe.video', pageviews: 3000,
+            pageviews_prev: 2600, change_pct: 8, unique_visitors: 1500, visitors_prev: 1300,
             daily, visitors_daily: daily.map((p) => ({ day: p.day, n: 50 })) }] };
     const app = await boot({ now: () => today, data: { stats } });
     try {
         const overview = await app.get('/api/v1/analytics/overview?period=month');
         assert.equal(overview.status, 200);
-        assert.equal(overview.json().metrics.visitor_days, 1400);
+        assert.equal(overview.json().metrics.visitor_days, 1500);
         assert.deepEqual(overview.json().tables.media_items, [], 'the visible item table has an export even when Media has no rows');
         assert.equal(overview.json().tables.page_views.find((p) => p.day === '2026-12-26').n, null,
             'the API chart retains the same Dec 26 gap as the page');
@@ -74,8 +74,8 @@ const { boot } = require('./helpers/boot');
         assert.equal(site.json().site.name, 'OpenVibe.Video');
         const rows = await app.get('/api/v1/analytics/overview?period=month&table=sites&format=csv');
         assert.equal(rows.status, 200);
-        assert.match(rows.text, /^id,name,visitor_days,page_views,change_pct,engaged\n/);
-        assert.match(rows.text, /"OpenVibe.Video","1400","2800"/);
+        assert.match(rows.text, /^id,name,visitor_days,page_views,change_pct,engaged,visitor_days_partial,page_views_partial\n/);
+        assert.match(rows.text, /"OpenVibe.Video","1500","3000"/);
         assert.equal((await app.get('/api/v1/analytics/overview?table=absent&format=csv')).status, 400);
         assert.equal((await app.get('/api/v1/analytics/sites/absent')).status, 404);
         const live = await app.get('/stats/live');
