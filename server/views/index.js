@@ -758,9 +758,18 @@ ${metric('speed-chart', 'Average answer time, ms', avgMs, null, traffic && traff
         + chart('signup-chart', 'New accounts by day', net.accounts && net.accounts.daily) + chart('errors-chart', 'Server error requests by day', traffic && traffic.errors_daily)
         + chart('speed-chart', 'Average answer time by day', traffic && traffic.speed_daily);
     const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at, range)}
-${viewsSection(v)}${chatSection(chatViews, chartNow)}${charts}<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
+${viewsSection(v)}${chatSection(chatViews, chartNow)}${charts}
+<section><h2>Live requests</h2><p>See <a href="/stats/live">page requests arriving now, by site and page</a>. This is request activity, not a count of people present.</p></section>
+${analyticsDownloads('/api/v1/analytics/overview', current, ['sites', 'visitor_days', 'page_views', 'accounts', 'people_requests', 'bot_requests', 'sources', 'pages', 'health', 'errors', 'speed', 'media', 'media_items'])}
+<section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
     return layout({ title: 'OpenVibe analytics', description: 'Visitor, traffic, action and health counts across OpenVibe.', body,
         active: '/stats', path: `/stats?${current}`, agent: true, jsonLd: [networkDataset()] });
+}
+
+function analyticsDownloads(path, query, tables) {
+    const root = `${path}?${query}`;
+    const links = tables.map((table) => `<li><span>${esc(table.replace(/_/g, ' '))}</span> <a href="${esc(`${root}&table=${table}&format=json`)}">JSON</a> · <a href="${esc(`${root}&table=${table}&format=csv`)}">CSV</a></li>`).join('');
+    return `<section><h2>Download the numbers</h2><p class="rp-fine">The same aggregates are in the <a href="${esc(root)}">public JSON API</a>. Empty tables mean the source has no answer for this period.</p><ul class="rp-overview-list">${links}</ul></section>`;
 }
 
 function statsSite({ site, range, traffic, trafficPrevious, media, live, chartNow, sourceAt }) {
@@ -808,8 +817,23 @@ ${mediaStats}${special}
 ${chart('site-visitors-chart', 'Site visitor-days by day', site.visitors_daily)}${chart('site-bots-chart', 'Bot requests by day', traffic && traffic.bots_daily)}${chart('site-views-chart', 'Page views by day', viewsDaily)}${chart('site-requests-chart', 'People page requests by day', traffic && traffic.people_daily)}
 <section id="site-health-chart"><h2>Response health</h2><p class="rp-fine">The period totals and average above come from Report's server request log.</p></section>
 ${media ? '<section id="site-media-chart"><h2>Viewing details</h2><p class="rp-fine">Media does not supply a daily site curve for these figures yet.</p></section>' : ''}
-${site.id === 'live' && live ? '<section id="site-live-chart"><h2>Live detail</h2><p class="rp-fine">These current counts have no period curve yet.</p></section>' : ''}`;
+${site.id === 'live' && live ? '<section id="site-live-chart"><h2>Live detail</h2><p class="rp-fine">These current counts have no period curve yet.</p></section>' : ''}
+${analyticsDownloads(`/api/v1/analytics/sites/${encodeURIComponent(site.id)}`, current, ['visitor_days', 'page_views', 'people_requests', 'bot_requests', 'sources', 'pages', 'countries', 'devices', 'media'])}
+<section><h2>Live requests</h2><p><a href="/stats/live">See recent page requests by site and page</a>; this does not count people currently present.</p></section>`;
     return layout({ title: `${site.name} analytics`, description: `Counts for ${site.name}.`, body, active: '/stats', path: `${page}?${current}` });
+}
+
+function statsLive(activity, bots) {
+    const rows = activity.pages.map((row) => `<li><span>${esc(row.host)}${esc(row.path)}</span><b>${exact(row.requests)}</b></li>`).join('');
+    const botRows = bots.map((row) => `<li><span>${esc(row.host)} · ${esc(row.who)}</span><b>${exact(row.requests)}</b></li>`).join('');
+    const body = `<header class="rp-page-h"><p class="rp-kicker"><a href="/stats">Every site</a></p><h1>Live request activity</h1>
+<p class="rp-lede">The last ${exact(activity.window_minutes)} minutes of page requests from browsers, grouped by site and page. Groups below five requests stay hidden. A request is not a person. We do not count how many people are here now or how they move between pages.</p></header>
+<section><h2>Pages receiving requests</h2><p class="rp-fine">Read <time id="rp-live-read">${esc(activity.read_at)}</time> UTC. Refreshes every 15 seconds while open.</p>
+<ol id="rp-live-pages" class="rp-overview-list">${rows || '<li>No public count yet; small counts stay hidden.</li>'}</ol></section>
+<section><h2>Bot requests</h2><p class="rp-fine">The same recent window, kept apart from browser requests.</p><ol class="rp-overview-list">${botRows || '<li>No recent bot requests counted.</li>'}</ol></section>
+<section><h2>Download these requests</h2><p><a href="/api/v1/analytics/live">JSON</a> · <a href="/api/v1/analytics/live?format=csv">CSV</a></p></section>
+<script src="${esc(asset('js/stats-live.js'))}" defer></script>`;
+    return layout({ title: 'Live request activity', description: 'Recent site page requests.', body, active: '/stats', path: '/stats/live' });
 }
 
 function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null, overview = null } = {}) {
@@ -1538,6 +1562,10 @@ function transparency({ data = {}, readAt = null } = {}) {
 function developers() {
     const rows = [
         ['GET /api/v1/stats?days=30', 'The network\'s open numbers over 7, 30 or 90 days: page views, accounts, Live, OpenCoins and every site.'],
+        ['GET /api/v1/analytics/overview?period=month&compare=1', 'The overview metrics and daily, site, source, page and health tables for today, 7, 28, 90 or 365 days; period=custom takes UTC from and to dates.'],
+        ['GET /api/v1/analytics/sites/:id?period=month', 'One site\'s visitor-days, views, request activity, sources, pages, countries, devices and available Media counts.'],
+        ['GET /api/v1/analytics/overview?period=month&table=sites&format=csv', 'Export any named overview or site table as CSV; format=json returns just that table. Missing counts stay empty, never zero.'],
+        ['GET /api/v1/analytics/live', 'Recent aggregate browser page requests by site and page, refreshed from the in-memory 10-minute window; format=csv exports its table. This is not presence.'],
         ['GET /api/v1/rundown', 'The Rundown\'s front: on air, the lead, recent streams, trending topics, voices and counts.'],
         ['GET /api/v1/rundown/topics', 'Every topic with its headline, takes and streamers.'],
         ['GET /api/v1/rundown/t/:slug', 'One topic with its takes and related topics.'],
@@ -1983,4 +2011,4 @@ function notFound({ elsewhere = null } = {}) {
     return layout({ title: 'Not found', robots: 'noindex, follow', body: `<header class="rp-page-h"><h1>Nothing here</h1><p class="rp-lede">That page does not exist, or its source has nothing for it. <a href="/">Back to Report</a>.</p>${there}</header>` });
 }
 
-module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, statsSite, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };
+module.exports = { tile, exact, fmt, dayTime, whenTag, spark, home, stats, statsSite, statsLive, datasets, state, searches, rundown, sessionReport, sharingChip, topic, episode, speaker, recap, channel, you, youSignedOut, me, meSignedOut, meError, publicStats, publicStatsPrivate, transparency, transparencyInputs, developers, aiExchange, staffOnly, usdNano, paretoRows, paretoChart, notFound, layout, canon, setRelease, configure };

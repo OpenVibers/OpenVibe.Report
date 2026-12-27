@@ -16,10 +16,12 @@ const MINUTE = 60 * 1000;
 /** A bot over this many requests a minute on one site, averaged over the window, is "heavy" (the alert's line). */
 const HEAVY_RPM = 600;
 const MAX_KEYS = 5000;   // per minute: a flood of made-up user agents cannot grow this without end
+const MIN_PUBLIC_PAGE_REQUESTS = 5;
 
 function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () => Date.now() } = {}) {
     const minutes = new Map();   // minute start (ms) → Map(`${host}\u0001${agent}` → counts)
     const beats = new Map();     // minute start (ms) → { people, bots, ai } for the last hour; OpenVibe's own calls left out
+    const pageBeats = new Map(); // minute start → grouped page requests; no person identifier is held
     const HOUR = 60 * MINUTE;
     function beat(r) {
         if (!r || r.who === 'own') return;
@@ -34,6 +36,13 @@ function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () 
         }
         if (r.who === 'person') b.people += 1;
         else { b.bots += 1; if (r.who === 'ai_crawler' || r.who === 'ai_assistant') b.ai += 1; }
+        if (r.who === 'person' && r.kind === 'page' && r.host && r.path && r.t > at - windowMs) {
+            let pages = pageBeats.get(m);
+            if (!pages) { pages = new Map(); pageBeats.set(m, pages); }
+            const key = `${r.host}\u0001${r.path}`;
+            if (pages.has(key) || pages.size < MAX_KEYS) pages.set(key, (pages.get(key) || 0) + 1);
+            for (const minute of pageBeats.keys()) if (minute + MINUTE <= at - windowMs) pageBeats.delete(minute);
+        }
     }
     function pulse() {
         const at = now();
@@ -44,6 +53,23 @@ function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () 
             out.push({ t: new Date(m).toISOString(), people: b.people, bots: b.bots, ai: b.ai });
         }
         return out;
+    }
+
+    function activity({ limit = 50 } = {}) {
+        const at = now();
+        const totals = new Map();
+        for (const [minute, pages] of pageBeats) {
+            if (minute + MINUTE <= at - windowMs) { pageBeats.delete(minute); continue; }
+            for (const [key, requests] of pages) totals.set(key, (totals.get(key) || 0) + requests);
+        }
+        return { read_at: new Date(at).toISOString(), window_minutes: Math.round(windowMs / MINUTE),
+            measure: 'person page requests', people_here_now: null,
+            pages: [...totals].map(([key, requests]) => {
+                const [host, path] = key.split('\u0001');
+                return { host, path, requests };
+            }).filter((row) => row.requests >= MIN_PUBLIC_PAGE_REQUESTS)
+                .sort((a, b) => b.requests - a.requests || a.host.localeCompare(b.host))
+                .slice(0, Math.max(0, limit)) };
     }
 
     function prune(at) {
@@ -98,7 +124,7 @@ function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () 
             .slice(0, Math.max(0, limit));
     }
 
-    return { add, top, pulse, windowMs, heavyRpm };
+    return { add, top, pulse, activity, windowMs, heavyRpm };
 }
 
 /** The process's one window: the collector writes it, the pages, the API and the gauge read it. */

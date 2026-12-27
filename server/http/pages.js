@@ -110,6 +110,11 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
             live: data.live, chartNow: chartTime, sourceAt: data.generated_at }) };
     }
 
+    function statsLive() {
+        const recent = require('../traffic/now').shared;
+        return { html: views.statsLive(recent.activity(), recent.top({ limit: 8 })) };
+    }
+
     async function state() {
         const [stats, rundown] = await Promise.all([numbers(7), live.rundown()]);
         if (!stats) return null;
@@ -150,7 +155,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: trafficViews.overview({ data, days, chartNow: now(), now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, statsSite, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, statsSite, statsLive, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -367,6 +372,7 @@ function createPageRoutes(ctx) {
         if (!page) return notFound(req, res);
         return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
     });
+    r.get('/stats/live', (req, res) => send(req, res, publicPages.statsLive().html, 200, 'public, max-age=10'));
 
     r.get('/transparency', async (req, res) => {
         const page = await publicPages.transparency();
