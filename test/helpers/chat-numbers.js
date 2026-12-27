@@ -3,7 +3,8 @@
 // the separate dated series (Media server/views/unified.js:1037–1052).
 const clock = Date.parse('2026-12-26T12:00:00Z');
 const daily = Array.from({ length: 10 }, (_, i) => ({ day: `2026-12-${14 + i}`, opens: 0, people: 0, chats: 0 }));
-daily.unshift({ day: '2026-12-13', opens: 0, people: null, chats: 0 });
+daily.splice(4, 1); // Dec 18 missing, not a measured zero.
+daily.unshift({ day:'2026-12-11', opens:1, people:1, chats:1 }, { day: '2026-12-13', opens: 0, people: null, chats: 0 });
 daily.push({ day: '2026-12-24', opens: 16, people: 4, chats: 2 },
     { day: '2026-12-25', opens: 4, people: 2, chats: 0 },
     { day: '2026-12-26', opens: 12, people: 3, chats: 1 });

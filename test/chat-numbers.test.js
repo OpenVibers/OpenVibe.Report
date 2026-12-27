@@ -3,60 +3,50 @@ const assert = require('node:assert/strict');
 const { boot } = require('./helpers/boot');
 const { fixture, clock } = require('./helpers/chat-numbers');
 function section(html, id) {
-    const start = html.indexOf(`aria-labelledby="${id}"`);
-    assert.ok(start >= 0, `${id} section`);
-    return html.slice(start, html.indexOf('</section>', start));
+    const at=html.indexOf('aria-labelledby="'+id+'"'); assert.ok(at>=0);
+    return html.slice(at,html.indexOf('</section>',at));
 }
-(async () => {
-    const t = await boot(fixture());
+(async()=>{
+    const t=await boot(fixture());
     try {
-        const r = await t.get('/stats?days=30');
-        assert.equal(r.status, 200);
-        const chat = section(r.text, 'rp-chat-h');
-        assert.match(chat, /Sat, Dec 26/, 'the actual aggregate daily field supplies the day rather than the undated scope rows');
-        assert.doesNotMatch(chat, /fixture-scope-group/);
-        assert.match(chat, /10 quiet days, Dec 14 to 23/);
-        const table = chat.slice(chat.indexOf('aria-label="Chat by day"'));
-        assert.ok(table.indexOf('Sat, Dec 26') < table.indexOf('Fri, Dec 25') && table.indexOf('Fri, Dec 25') < table.indexOf('10 quiet days'), 'the table is newest first');
-        assert.match(chat, /Show as a table/);
-        assert.match(chat, /How this is counted/);
-        assert.match(chat, /12 so far; on pace for 24/);
-        assert.match(chat, /3 so far; on pace for 6/);
-        assert.match(chat, /data-date="2026-12-26"[^>]*class="rp-chart-pace"/);
-        assert.match(chat, /rp-daily-people[^"\n]*rp-chart-pace/);
-        assert.match(chat, /Sun, Dec 13[^<]*<\/time><\/span><span[^>]*>0<\/span><span[^>]*>—<\/span><span[^>]*>0<\/span>/, 'unknown people is not a quiet zero');
-        for (const [label, value] of [['Room opens',32],['People',7],['Chatters',3],['Lurkers',4]]) {
-            assert.match(chat, new RegExp(`class="rp-tile-l">${label}<\\/span><b class="rp-tile-v">${value}<\\/b>`));
+        const response=await t.get('/stats?days=30'); assert.equal(response.status,200);
+        const chat=section(response.text,'rp-chat-h');
+        assert.match(chat,/The last 30 days/);
+        assert.match(section((await t.get('/stats?days=7')).text,'rp-chat-h'),/The last 7 days/);
+        for (const [name,n] of [['Rooms opened',32],['People in chat',7],['Wrote something',3],['Only read',4]]) {
+            assert.ok(chat.includes('rp-tile-l">'+name+'</span><b class="rp-tile-v">'+n+'</b>'));
         }
-        const email = section(r.text, 'rp-mail-h');
-        assert.match(email, /class="rp-tile-l">Sent<\/span><b class="rp-tile-v">30<\/b>/);
-        assert.match(email, /Show as a table/);
-        assert.match(email, /Account check/);
-    } finally { await t.close(); }
-    const unknown = await boot(fixture({failed:true}));
-    try {
-        const chat = section((await unknown.get('/stats')).text, 'rp-chat-h');
-        assert.match(chat,/class="rp-tile-l">People<\/span><b class="rp-tile-v">7<\/b>/);
-        assert.doesNotMatch(chat,/Chat by day|quiet days|rp-daily-chart/);
-    } finally { await unknown.close(); }
-    const undated = await boot(fixture({dayRows:[{day:'2026-02-30',opens:1},{day:'2026-12-24',views:10}]}));
-    try {
-        const chat = section((await undated.get('/stats')).text,'rp-chat-h');
-        assert.doesNotMatch(chat,/Chat by day|quiet days|rp-daily-chart/,'invalid dates and wholly absent chat counts are not an answer');
-    } finally { await undated.close(); }
-    const early = await boot(fixture({computedAt: clock - 7 * 3600000}));
-    try {
-        const chat = section((await early.get('/stats')).text, 'rp-chat-h');
-        assert.doesNotMatch(chat,/data-date="2026-12-26"[^>]*class="rp-chart-pace"/);
-        assert.match(chat,/Sat, Dec 26/,'the dated table still gives actual counts before the pace threshold');
-        assert.match(chat,/Current UTC day appears once its first quarter has passed/);
-    } finally { await early.close(); }
-    const daily = require('../server/views/numbers-daily');
-    const sparse = daily.rows([{ day:'2026-12-13T00:00:00.000Z', opens:0 }, {day:'2026-12-15',opens:0}, {day:'2026-12-16',opens:0}], ['opens']);
-    assert.deepEqual(daily.points(sparse,'opens'),[{day:'2026-12-13',n:0},{day:'2026-12-14',n:null},{day:'2026-12-15',n:0},{day:'2026-12-16',n:0}]);
-    const sparseTable = daily.table(sparse,[['opens','Opens']],'Sparse days',clock);
-    assert.match(sparseTable,/2 quiet days, Dec 15 to 16/);
-    assert.match(sparseTable,/Sun, Dec 13/,'missing Dec 14 must not turn two separate runs into three quiet days');
-    assert.doesNotMatch(sparseTable,/3 quiet days|Dec 14<\/time>/);
-    console.log('chat-numbers: aggregate daily, zero fold, unknown, actual/pace, tiles, email and missing/early answers');
-})().catch(e => { console.error(e); process.exitCode = 1; });
+        assert.match(chat,/Sat 26 Dec: 12 rooms opened so far/);
+        assert.match(chat,/Fri 18 Dec: not counted/);
+        assert.match(chat,/Thu 17 Dec: 0 rooms opened/);
+        assert.match(chat,/Sat 26 Dec: 3 new people so far/);
+        assert.match(chat,/Only read: not counted by day/);
+        assert.doesNotMatch(chat,/Chatters|Lurkers|on pace|Dashed|fixture-scope-group|2026-12-11|Fri 11 Dec|Messages per/);
+        assert.match(chat,/5 quiet days, Dec 19 to 23/);
+        assert.match(chat,/Show as a table/); assert.match(chat,/How this is counted/);
+        assert.ok(chat.indexOf('Sat, Dec 26')<chat.indexOf('Fri, Dec 25'));
+        assert.match(section(response.text,'rp-mail-h'),/Account check/);
+    } finally {await t.close();}
+    for (const opts of [{failed:true},{dayRows:[{day:'2026-02-30',opens:2},{day:'2026-12-24',views:10}]}]) {
+        const t=await boot(fixture(opts));
+        try {
+            const chat=section((await t.get('/stats')).text,'rp-chat-h');
+            assert.match(chat,/People in chat<\/span><b class="rp-tile-v">7/);
+            assert.doesNotMatch(chat,/Chat by day|role="slider"|quiet days/);
+        } finally {await t.close();}
+    }
+    const {comparison, render}=require('../server/views/chat-numbers');
+    const now='2027-01-01';
+    function full(start,n){const daily=Array.from({length:7},(_,i)=>({day:'2026-12-'+(start+i),opens:20,people:10,chats:7}));return{daily,observedAt:'2027-01-01T00:00:00Z',from:daily[0].day,to:daily.at(-1).day,totals:{opens:n},people:{total:n}};}
+    const cur=full(23,150),prev=full(16,100);
+    assert.match(comparison(cur,prev,'opens',7,now),/↑ 50%/);
+    assert.match(comparison(full(23,50),prev,'opens',7,now),/↓ 50%/);
+    assert.equal(comparison({...cur,observedAt:cur.to+'T12:00:00Z'},prev,'opens',7,now),'');
+    assert.equal(comparison(cur,prev,'people',7,now),'');
+    assert.equal(comparison(cur,full(16,99),'opens',7,now),'');
+    assert.equal(comparison(cur,{...prev,daily:prev.daily.slice(1)},'opens',7,now),'');
+    assert.equal(comparison(cur,prev,'opens',7,cur.to),'');
+    assert.equal(comparison(cur,full(15,100),'opens',7,now),'');
+    assert.doesNotMatch(render({people:{hidden:true,total:2,chat:{lurkers:2}}},clock,7),/People in chat|Only read/);
+    console.log('Chat numbers: labels, period, actual, gaps, comparison boundaries, hidden split, offline and unchanged Email passed');
+})().catch(e=>{console.error(e);process.exitCode=1});

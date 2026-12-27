@@ -41,6 +41,7 @@ const sharing = require('../sharing');
 const viewsNumbers = require('../views-numbers');
 const viewsDocs = require('../views-docs');
 const { createViewsTop, siteIdOf, clampLimit } = require('../data/views-top');
+const { createAnalyticsExport, COLUMNS, csv } = require('../analytics/export');
 
 const CACHE = 'public, max-age=120';
 
@@ -275,6 +276,18 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         res.set('Cache-Control', 'public, max-age=30').set('Access-Control-Allow-Origin', '*')
             .json({ window_minutes: Math.round(recent.windowMs / 60000), heavy_rpm: recent.heavyRpm, bots: recent.top({ limit: 50 }) });
     });
+    r.get('/analytics/live', (req, res) => {
+        const recent = require('../traffic/now').shared;
+        const body = { ...recent.activity(), bots: recent.top({ limit: 8 }).map(({ host, who, requests }) => ({ host, who, requests })) };
+        const table = req.query.table == null ? null : String(req.query.table);
+        if (table && table !== 'pages' && table !== 'bots') return problem(req, res, 400, 'report.invalid_table', 'Choose pages or bots.');
+        res.set('Cache-Control', 'public, max-age=10');
+        const name = table || 'pages';
+        if (req.query.format === 'csv') return res.type('text/csv; charset=utf-8')
+            .set('Content-Disposition', `attachment; filename="report-live-${name}.csv"`)
+            .send(csv(body[name], name === 'bots' ? ['host', 'who', 'requests'] : ['host', 'path', 'requests']));
+        return res.json(table ? { read_at: body.read_at, window_minutes: body.window_minutes, table, rows: body[table] } : body);
+    });
     // The last hour a minute at a time (12-13): /traffic's Live chart refreshes from this every 15 s.
     r.get('/traffic/live', (req, res) => {
         const recent = require('../traffic/now').shared;
@@ -298,6 +311,27 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!stats) return notFound(req, res, 'report.stats_not_found', 'The open numbers did not answer for this window.');
         return res.json(stats);
     });
+
+    const exports = createAnalyticsExport({ network, analytics, viewsData, store: trafficStore, now });
+    const analyticsAnswer = (id = null) => async (req, res) => {
+        let body;
+        try { body = await exports.material(req.query, id == null ? null : String(req.params.id || '')); }
+        catch (err) {
+            if (err instanceof RangeError) return problem(req, res, 400, 'report.invalid_period', err.message);
+            throw err;
+        }
+        if (!body) return notFound(req, res, 'report.analytics_not_found', 'The analytics source did not answer for this period or site.');
+        const table = req.query.table == null ? null : String(req.query.table);
+        if (table && !Object.hasOwn(body.tables, table)) return problem(req, res, 400, 'report.invalid_table', 'Choose a table shown in this answer.');
+        if (req.query.format === 'csv') {
+            if (!table) return problem(req, res, 400, 'report.table_required', 'Choose a table for CSV.');
+            return res.type('text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="report-${table}.csv"`)
+                .send(csv(body.tables[table], COLUMNS[table]));
+        }
+        return res.json(table ? { period: body.period, source_at: body.source_at, table, rows: body.tables[table] } : body);
+    };
+    r.get('/analytics/overview', analyticsAnswer());
+    r.get('/analytics/sites/:id', analyticsAnswer('site'));
 
     // The front door's five things people do now (plan L43): ranked from Report's own tables. Public and aggregate
     // only; a tool is a destination beside a site. Five-minute memo, so this answer is cheap for every reader.

@@ -1,0 +1,66 @@
+/* The Numbers pages use these pieces; keep the shared home stylesheet within its 64 KiB budget. */
+.rp:has(.rp-site-table-section) .rp-wrap { max-width: 1760px; }
+.rp-site-table-section { width: 100%; min-width: 0; }
+.rp-site-search { display: grid; gap: 6px; max-width: 320px; margin: 16px 0; font-weight: 600; }
+.rp-site-search input { min-height: 44px; padding: 8px 12px; border: 1px solid var(--border, #1f2d47); border-radius: 10px; background: var(--bg-card, #0f1729); color: inherit; font: inherit; }
+.rp-site-link { display: inline-flex; align-items: center; gap: 9px; color: inherit; font-weight: 700; text-decoration: none; }
+.rp-site-link img { flex: none; border-radius: 7px; }
+.rp-site-link:hover { color: var(--accent, #3b82f6); }
+.rp-site-table-section .ovm-spark { min-width: 90px; }
+.rp-period-tabs { display: flex; flex-wrap: wrap; width: fit-content; max-width: 100%; border-radius: 16px; }
+.rp-overview-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 12px; }
+.rp-overview-controls label { display: grid; gap: 4px; font-size: .8rem; color: var(--text-secondary, #96a7c2); }
+.rp-overview-controls input, .rp-overview-controls select { min-height: 44px; max-width: 100%; padding: 7px; border: 1px solid var(--border, #1f2d47); border-radius: 9px; background: var(--bg-card, #0f1729); color: var(--text-primary, #e6edf7); font: inherit; }
+.rp-overview-metric { color: inherit; text-decoration: none; min-height: 144px; padding-bottom: 44px; }
+.rp-overview-metric:hover { border-color: var(--room-accent); }
+.rp-overview-metric .rp-tile-v { font-size: clamp(1.15rem, 2vw, 1.8rem); overflow-wrap: anywhere; }
+.rp-metric-source { color: var(--text-muted, #7386a3); font-size: .72rem; position: relative; z-index: 1; }
+.rp-overview-list { display: grid; gap: 4px; padding-left: 22px; max-width: 880px; }
+.rp-overview-list li { padding: 10px; overflow-wrap: anywhere; }
+.rp-overview-list li:nth-child(odd) { background: var(--bg-card, #0f1729); border-radius: 8px; }
+.rp-overview-list li span { display: inline-block; width: min(72%, 680px); }
+.rp-overview-list li b { float: right; font-variant-numeric: tabular-nums; }
+.rp-bars .rp-chart-gap { stroke: var(--text-muted, #7386a3); stroke-width: 1.5; opacity: .85; }
+/* Numbers use the same compact full-width curves, simple controls and quiet
+   disclosure rows as Agents and bots. No curve sits behind a tile's number. */
+.rp:has(.rp-analytics) .rp-wrap { max-width: 1500px; }
+.rp-analytics-title-row { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+.rp-analytics-title-row h1 { font-size:clamp(1.6rem,3vw,2.25rem); display:flex; align-items:center; gap:10px; }
+.rp-analytics-period { display:flex; flex-wrap:wrap; align-items:center; gap:10px; max-width:100%; }
+.rp-analytics-period .rp-tabs { margin:0; }
+.rp-analytics-period .rp-tabs a { min-height:44px; display:inline-flex; align-items:center; padding:0 10px; box-sizing:border-box; }
+.rp-compare-switch { display:inline-flex; align-items:center; gap:7px; min-height:44px; color:inherit; text-decoration:none; font-weight:600; }
+.rp-compare-switch span { width:34px; height:20px; border:1px solid var(--border); border-radius:99px; background:var(--bg-tertiary); position:relative; flex:none; }
+.rp-compare-switch span:after { content:''; width:14px; height:14px; position:absolute; left:2px; top:2px; background:var(--text-secondary); border-radius:50%; }
+.rp-compare-switch[aria-checked=true] span { background:var(--room-fill); }
+.rp-compare-switch[aria-checked=true] span:after { left:auto; right:2px; background:var(--room-on); }
+.rp-own-dates { display:flex; flex-wrap:wrap; align-items:end; gap:8px; margin-top:8px; }
+.rp-own-dates label { display:grid; gap:3px; font-size:.83rem; max-width:100%; }
+.rp-own-dates input[type=date] { min-height:44px; max-width:100%; background:var(--bg-card); color:inherit; border:1px solid var(--border); border-radius:8px; padding:7px; }
+.rp-analytics .rp-lede { margin:8px 0 0; }
+.rp-analytics-tiles { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; margin:18px 0; }
+.rp-analytics-tiles .rp-overview-metric { min-height:104px; padding:12px; }
+.rp-analytics-tiles .rp-tile .rp-spark { position:static; width:100%; height:36px; margin-top:auto; }
+.rp-analytics-tiles a[aria-current=true] { border-color:var(--room-accent); box-shadow:inset 0 0 0 1px var(--room-accent); }
+.rp-analytics .rp-tile-s { font-size:.75rem; }
+.rp-analytics-chart[hidden] { display:none!important; }
+.rp-analytics-charts:has(.rp-analytics-chart:target) .rp-analytics-chart:not(:target) { display:none; }
+.rp-analytics-charts .rp-analytics-chart:target { display:block!important; }
+.rp-analytics-chart .rp-bars svg { height:clamp(160px,23vw,240px); }
+.rp-bars .rp-chart-gap { fill:none; stroke:var(--text-secondary); stroke-dasharray:3 3; stroke-width:1.5; }
+.rp-bars .rp-chart-gap-dash { stroke:var(--text-secondary); stroke-width:2; }
+.rp-analytics-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; align-items:start; }
+.rp-analytics-pair>section { min-width:0; }
+.rp-bar-list { list-style:none; padding:0; max-width:none; }
+.rp-bar-list li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; padding:8px 10px; }
+.rp-bar-list li span { width:auto; overflow-wrap:anywhere; }
+.rp-bar-list li b { float:none; text-align:end; }
+.rp-list-bar { grid-column:1/-1; display:block; height:4px; border-radius:99px; background:var(--bg-tertiary); overflow:hidden; }
+.rp-list-bar:before { content:''; display:block; width:var(--rp-bar); height:100%; background:var(--room-accent); border-radius:99px; opacity:.75; }
+.rp-analytics-live-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.rp-analytics-live-row h2 { margin:0; }
+.rp-analytics-fold { margin-top:18px; border:1px solid var(--border); border-radius:12px; padding:0 12px 8px; }
+.rp-analytics-fold summary { min-height:44px; padding:9px 0; box-sizing:border-box; }
+.rp-site-table-section .rp-spark { width:100%; height:30px; }
+@media(max-width:1000px){ .rp-analytics-tiles { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:700px){ .rp-analytics-tiles { grid-template-columns:repeat(2,minmax(0,1fr)); } .rp-analytics-pair { grid-template-columns:1fr; gap:4px; } .rp-analytics-title-row,.rp-analytics-period { gap:6px; } .rp-analytics-period .rp-tabs a { padding:0 8px; } }

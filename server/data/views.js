@@ -133,6 +133,22 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return await p;
     }
 
+    // Media's public answer has views and peak only. These are the engagement and preview counts of whole sites, never item
+    // rows or creator fields, and small nonzero counts are left out like in the stats API. Only what may be published is
+    // kept, for as long as a public answer is.
+    const publish = (value) => Number.isSafeInteger(value) && value >= 0 && (value === 0 || value >= 5) ? value : null;
+    const engaged = new Map();   // days → { at, bySite }
+    async function engagedBySite(days) {
+        const kept = engaged.get(days);
+        if (kept && now() - kept.at < TTL_MS) return kept.bySite;
+        const real = await load({ scope: 'site', days, limit: 24 }, { real: true });
+        if (!real || real.real !== true || !Array.isArray(real.rows)) return new Map();
+        const bySite = new Map(real.rows.map((row) => [row.site || row.id, { engaged: publish(row.engaged), previews: publish(row.previews) }]));
+        if (engaged.size >= 20) engaged.clear();
+        engaged.set(days, { at: now(), bySite });
+        return bySite;
+    }
+
     return {
         /** One item's numbers (service and kind name the owner and type). */
         item({ service, kind, id, days = 30, real = false, by_day = false } = {}) {
@@ -178,12 +194,20 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         },
         /** The public dimensions: items and sites. A creator list requires a service or admin read. */
         async top(days = 30) {
-            const [items, sites] = await Promise.all([
+            const [items, sites, realBySite] = await Promise.all([
                 load({ scope: 'item', days, limit: 12 }),
                 load({ scope: 'site', days, limit: 24 }),
+                engagedBySite(days),
             ]);
             if (!items && !sites) return null;
-            return { days, items, sites };
+            const publicSites = sites && Array.isArray(sites.rows) ? {
+                ...sites,
+                rows: sites.rows.map((row) => {
+                    const real = realBySite.get(row.site || row.id);
+                    return { ...row, engaged: real ? real.engaged : null, previews: real ? real.previews : null };
+                }),
+            } : sites;
+            return { days, items, sites: publicSites };
         },
     };
 }

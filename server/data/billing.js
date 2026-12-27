@@ -70,6 +70,27 @@ function createBillingClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         try { return await res.json(); } catch (err) { warn(log, `billing ${path.split('?')[0]} failed: ${(err && err.message) || 'bad JSON'}`); return null; }
     }
 
+    // The same public Billing answer Live uses. A missing or failed answer is closed.
+    let paymentState = { at: 0, open: false, pending: null };
+    async function paymentsOpen() {
+        if (now() - paymentState.at < 60_000) return paymentState.open;
+        if (!paymentState.pending) {
+            paymentState.pending = (async () => {
+                let open = false;
+                try {
+                    const res = await fetchImpl(`${baseUrl}/api/v1/rates`, {
+                        headers: { Accept: 'application/json' },
+                        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(deadline) : undefined,
+                    });
+                    if (res && res.ok) open = (await res.json())?.payments?.open === true;
+                } catch { /* No answer counts as closed. */ }
+                paymentState = { at: now(), open, pending: null };
+                return open;
+            })();
+        }
+        return paymentState.pending;
+    }
+
     /** Network-wide money counts, exactly as Billing answers them. */
     async function stats(days = 30) {
         const d = Math.min(Math.max(parseInt(days, 10) || 30, 1), 90);
@@ -123,7 +144,7 @@ function createBillingClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         }
     }
 
-    return { stats, revenue, baseUrl, capabilities: CAPABILITIES, ttlMs: deadline, get };
+    return { stats, revenue, paymentsOpen, baseUrl, capabilities: CAPABILITIES, ttlMs: deadline, get };
 }
 
 module.exports = { createBillingClient, CAPABILITIES, DEFAULTS, TIMEOUT_MS };
