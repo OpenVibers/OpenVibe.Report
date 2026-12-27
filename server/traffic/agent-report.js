@@ -40,8 +40,9 @@ async function report(store,query={},options={}){
     const starts=startRow?.starts_at ? dated(new Date(startRow.starts_at).getTime()):null;
     const splitRow=await store.db.prepare('SELECT starts_at FROM report_agent_api_coverage WHERE singleton').get();
     const archives=await store.db.prepare('SELECT day::text AS day FROM report_agent_api_days WHERE day>=?::date AND day<?::date ORDER BY day').all(dated(p.from),dated(p.end));
-    const before=(splitRow?.starts_at?'Expanded API split since '+dated(new Date(splitRow.starts_at).getTime()).slice(0,10)+' UTC.':'No expanded API collection start recorded.')+
-        (archives.length?' Restored UTC days: '+archives.map(x=>x.day).join(', ')+'.':'');
+    // Said only when the window begins before the first day whose endpoints are named.
+    const named=archives[0]?.day||(splitRow?.starts_at?dated(new Date(splitRow.starts_at).getTime()).slice(0,10):null);
+    const before=!named?'No endpoint is named yet.':named>dated(p.from).slice(0,10)?'Endpoints are named from '+named+' UTC.':'';
     const validAgent=!agent || labels.has(agent)||agent==='Other program';
     if(!validAgent || (site&&!hosts.has(site))) return null;
     async function groups(by,start,end,{detailed=false,time='day',extra=[]}={}){

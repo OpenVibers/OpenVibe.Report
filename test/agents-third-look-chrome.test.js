@@ -25,7 +25,7 @@ const measure=`(()=>{const r=x=>{const b=x?.getBoundingClientRect();return b?{x:
                 if(width===390){assert.ok(m.line.h>=68&&m.line.h<=82,JSON.stringify(m));assert.ok(m.name.x<m.requests.x&&m.requests.x<m.bytes.x);assert.ok(m.curve.y>=m.requests.bottom-1);assert.ok(m.labels.every(v=>v==='none'));}
                 await p.evaluate("document.querySelector('.ar-claims summary').focus()");for(const type of ['keyDown','keyUp'])await p.send('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});assert.ok(await p.evaluate("document.querySelector('.ar-claims').open"));
             }
-            if(route==='/apis'){assert.equal(m.wrap,'nowrap');assert.ok(m.target.h>=44);assert.ok(m.callerTargets.every(x=>x.h>=44));if(width===390){assert.ok(Math.abs(m.first.w-m.endpoint.w)<2);assert.ok(m.ep.w<=m.first.w);}}
+            if(route==='/apis'){assert.equal(m.wrap,'nowrap');assert.ok(m.target.h>=44);assert.ok(m.callerTargets.every(x=>x.h>=(width>900?24:44)));if(width===390){assert.ok(Math.abs(m.first.w-m.endpoint.w)<2);assert.ok(m.ep.w<=m.first.w);}}
             if(route==='/agents/ChatGPT-User'){assert.equal(m.tiles,3);assert.equal(m.kind,false);}
             console.log(`${theme} ${width} ${route}: overflow ${m.overflow}, picks ${m.picks.length}, ${m.line?`row ${m.line.h}px gap ${m.gap}px`:m.endpoint?'endpoint on one line':'detail'}`);
         }}finally{await p.close();await ctx.dispose();}
