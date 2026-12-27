@@ -18,7 +18,7 @@ document.addEventListener('DOMContentLoaded', () => {
         { key: 'name', label: 'Site', format: (value, site) => { drawn.push(site); return value == null ? '' : String(value); } },
         { key: 'views', label: 'Page views', numeric: true, format: (v,site) => count(v,site.viewsPartial) },
         { key: 'people', label: 'People', numeric: true, format: (v,site) => count(v,site.peoplePartial) },
-        ...(sites.some(site=>site.compare!==false) ? [{ key: 'change', label: 'Change', numeric: true, format: v => v==null?'—':`${v>0?'+':''}${v}%` }] : []),
+        ...(sites.some(site=>site.change!=null) ? [{ key: 'change', label: 'Change', numeric: true, format: v => v==null?'—':`${v>0?'+':''}${v}%` }] : []),
         { key: 'trend', label: sites[0]?.trendLabel || '30-day curve', format: () => '—' },
         ...(sites.some(site=>site.engaged!=null)?[{ key:'engaged',label:'Engaged',numeric:true,format:v=>count(v) }]:[]),
     ];
@@ -79,7 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const chart=calendarSpark(site.curve||[],site.name);
                 if(chart){
                     cell.replaceChildren(chart);
-                    if(site.gap){const note=document.createElement('span');note.className='rp-site-gap';note.textContent='Gap Dec 26';cell.append(note);}
+                    if(site.gap)cell.title='The counter was silent for part of Dec 26';
                 }else cell.title='No published daily series';
             }
         });

@@ -7,7 +7,6 @@
 .rp-site-link img { flex: none; border-radius: 7px; }
 .rp-site-link:hover { color: var(--accent, #3b82f6); }
 .rp-site-table-section .ovm-spark { min-width: 90px; }
-.rp-site-gap { display: block; margin-top: 4px; color: var(--text-muted, #7386a3); font-size: 12px; }
 .rp-period-tabs { display: flex; flex-wrap: wrap; width: fit-content; max-width: 100%; border-radius: 16px; }
 .rp-overview-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 12px; }
 .rp-overview-controls label { display: grid; gap: 4px; font-size: .8rem; color: var(--text-secondary, #96a7c2); }

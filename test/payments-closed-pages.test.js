@@ -25,7 +25,7 @@ for (const open of [false, true]) {
     for (const html of [own, pub]) assert.strictEqual(html.includes('Vibes earned'), open);
     assert.strictEqual(own.includes('name="money"'), open);
     assert.strictEqual(stream.includes('payments in Vibes'), open);
-    assert.strictEqual(after.includes('>Tips<'), open);
+    assert.strictEqual(after.includes('rp-tile-l">Tips<'), open);
     if (!open) assert.ok(own.includes('1 section is public'), 'hidden money does not add to the public count');
 }
 
@@ -38,7 +38,7 @@ for (const open of [false, true]) {
                 const r = await t.get('/after-show/7');
                 assert.strictEqual(r.status, 200);
                 assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
-                assert.strictEqual(r.text.includes('>Tips<'), open);
+                assert.strictEqual(r.text.includes('rp-tile-l">Tips<'), open);
             });
         } finally { await t.close(); }
     }

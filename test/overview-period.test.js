@@ -38,7 +38,7 @@ assert.equal(source.pageviews_daily[1].n, 2, 'the measured source row is not cha
 const html = views.stats({ stats: source, days: 7, chartNow: now,
     overview: { range: week, network: net, traffic: null, trafficPrevious: null } });
 assert.match(html, /period=week&amp;compare=1/);
-assert.match(html, /Site visitor-days/);
+assert.match(html, /Visitors<\/span>/);
 assert.match(html, /Counting gap on Dec 26; comparison unavailable/);
 assert.doesNotMatch(html, /-29%/);
 assert.match(html, /href="#visitor-chart"/);
@@ -99,7 +99,7 @@ async function sourceWindows() {
         assert.equal(bare.status,200);
         assert.deepEqual(asked,[30],'default asks source for 30');
         assert.match(bare.text,/Page views<\/span><b class="rp-tile-v">270<\/b><span class="rp-tile-s">\+80% vs the period before/);
-        assert.match(bare.text,/Site visitor-days<\/span><b class="rp-tile-v">30<\/b>/);
+        assert.match(bare.text,/Visitors<\/span><b class="rp-tile-v">30<\/b>/);
         const rows=JSON.parse(/<script id="rp-site-data" type="application\/json">([^<]+)<\/script>/.exec(bare.text)[1]);
         assert.deepEqual([rows[0].views,rows[0].people,rows[0].change],[270,30,80]);
         const site=await app.get('/stats/sites/video?period=month');

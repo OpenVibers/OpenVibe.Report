@@ -607,10 +607,10 @@ function statsSiteTable(sites, mediaSites, days, observedAt, range = null, trend
     });
     if (!rows.length) return '';
     const payload = JSON.stringify(rows).replace(/</g, '\\u003c');
-    const fields = [['views','Page views'],['people','People'],...(!range || range.compare ? [['change','Change']] : []),
+    const fields = [['views','Page views'],['people','People'],...(rows.some(row=>row.change!=null) ? [['change','Change']] : []),
         ['trend',range?'30-day curve':'Daily opens'],...(rows.some(row=>row.engaged!=null)?[['engaged','Engaged']]:[])];
     const reason=(row,key)=>key==='change'&&row.periodGap?'Counting gap on Dec 26; comparison unavailable':key==='change'?'No comparable published count':'No published count for this measure and period';
-    const cell=(row,key)=>key==='trend'?(dailyChart(row.curve)?spark(row.curve,{preserve:true,label:`${row.name}: daily opens`})+(row.gap?'<span class="rp-site-gap">Gap Dec 26</span>':''):'<span title="No published daily series">—</span>')
+    const cell=(row,key)=>key==='trend'?(dailyChart(row.curve)?spark(row.curve,{preserve:true,label:`${row.name}: daily opens`}):'<span title="No published daily series">—</span>')
         :row[key]==null?`<span title="${esc(reason(row,key))}">—</span>`:key==='change'?`${row[key]>0?'+':''}${exact(row[key])}%`:`${(key==='views'&&row.viewsPartial||key==='people'&&row.peoplePartial)?'At least ':''}${exact(row[key])}`;
     const fallback=`<table class="ovm-table"><caption>${rows.length} sites</caption><thead><tr><th scope="col">Site</th>${fields.map(([,label])=>`<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><td>${row.url?`<a class="rp-site-link" href="${esc(row.url)}">`:'<span class="rp-site-link">'}<img src="${esc(row.iconUrl)}" width="26" height="26" alt="">${esc(row.name)}${row.url?'</a>':'</span>'}</td>${fields.map(([key,label])=>`<td data-l="${label}">${cell(row,key)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     return `<section id="sites" class="rp-site-table-section" aria-labelledby="rp-sites-h"><h2 id="rp-sites-h">Every site</h2>
@@ -742,7 +742,7 @@ function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, s
     if(range.period==='custom'){query.set('from',range.from);query.set('to',range.to);}
     const header = analyticsHeader('What happened on OpenVibe','/stats',range,`Counts across the network · ${esc(range.from)} to ${esc(range.to)} UTC`);
     const metrics = [
-        {id:'visitor-chart',label:'Site visitor-days',value:net?.visitors,previous:net?.visitors_prev,points:net?.visitors_daily,partial:net?.visitors_partial},
+        {id:'visitor-chart',label:'Visitors',value:net?.visitors,previous:net?.visitors_prev,points:net?.visitors_daily,partial:net?.visitors_partial},
         {id:'views-chart',label:'Page views',value:net?.pageviews,previous:net?.pageviews_prev,points:net?.pageviews_daily,partial:net?.pageviews_partial,note:net?.pageviews_gap?'Counting gap on Dec 26; comparison unavailable':''},
         {id:'bots-chart',label:'Bot requests',value:traffic?.bot_requests,previous:before?.bot_requests,points:traffic?.bots_daily},
         {id:'signup-chart',label:'New accounts',value:net?.accounts?.new,previous:net?.accounts?.prev,points:net?.accounts?.daily,partial:net?.accounts?.partial},
@@ -771,7 +771,7 @@ function statsSite({site,range,traffic,trafficPrevious:before,media,live,chartNo
     const gap=range.from<='2026-12-26'&&range.to>='2026-12-26'||range.previous.from<='2026-12-26'&&range.previous.to>='2026-12-26';
     const points=(site.daily||[]).map(r=>r.day==='2026-12-26'?{...r,n:null,gap:true}:r);
     const metrics=[
-        {id:'site-visitors-chart',label:'Site visitor-days',value:site.unique_visitors,previous:site.visitors_prev_partial?null:site.visitors_prev,points:site.visitors_daily,partial:site.visitors_partial},
+        {id:'site-visitors-chart',label:'Visitors',value:site.unique_visitors,previous:site.visitors_prev_partial?null:site.visitors_prev,points:site.visitors_daily,partial:site.visitors_partial},
         {id:'site-views-chart',label:'Page views',value:site.pageviews,previous:site.change_pct==null?null:site.pageviews_prev,points,partial:site.pageviews_partial,note:gap?'Counting gap on Dec 26; comparison unavailable':''},
         {id:'site-bots-chart',label:'Bot requests',value:traffic?.bot_requests,previous:before?.bot_requests,points:traffic?.bots_daily},
         {id:'site-accounts-chart',label:'New accounts',value:site.accounts?.new,previous:site.accounts?.prev,points:site.accounts?.daily},

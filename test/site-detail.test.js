@@ -49,7 +49,7 @@ const store = { db: { prepare(sql) { return { async all(...args) {
         const page = await app.get('/stats/sites/media-hub?period=month&compare=1');
         assert.equal(page.status, 200);
         assert.match(page.text, /OpenVibe.Video analytics/);
-        assert.match(page.text, /Site visitor-days/);
+        assert.match(page.text, /Visitors<\/span>/);
         assert.doesNotMatch(page.text, /<h2>Where people came from/,'unavailable source list is omitted');
         assert.doesNotMatch(page.text, /We do not count this yet/);
         assert.match(page.text, /site-views-chart/);

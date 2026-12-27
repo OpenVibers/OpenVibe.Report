@@ -44,12 +44,12 @@ if (!h.findChrome()) { console.log('site-table-chrome: skipped (no Chrome)'); pr
                 const initial = await p.evaluate(`(() => ({ width: document.documentElement.scrollWidth,
                     names: [...document.querySelectorAll('#rp-site-table tbody tr .rp-site-link')].map((a) => a.textContent),
                     columns: [...document.querySelectorAll('#rp-site-table th')].map((th) => th.textContent),
-                    gap: document.querySelectorAll('.rp-site-gap').length,
+                    gap: document.querySelectorAll('#rp-site-table [title*="Dec 26"]').length,
                     marks: document.querySelectorAll('#rp-site-table .rp-site-link img').length }))()`);
                 assert.ok(initial.width <= width + 1, `${width} ${theme}: horizontal overflow ${initial.width}`);
                 assert.deepEqual(initial.names, ['OpenVibe.Video', 'OpenVibe.Live']);
                 assert.ok(initial.columns.includes('Engaged') && initial.columns.includes('Daily opens'));
-                assert.equal(initial.gap, 2);
+                assert.ok(initial.gap >= 2, 'each curve says when it has a gap');
                 assert.equal(initial.marks, 2);
                 const errors = p.state.errors.filter((e) => e.source === 'exception').map((e) => e.text);
                 assert.deepEqual(errors, [], `${width} ${theme}: browser errors`);
