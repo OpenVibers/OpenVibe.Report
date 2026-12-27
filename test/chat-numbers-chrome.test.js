@@ -1,87 +1,54 @@
 'use strict';
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const h = require('openvibe-shared/browser-harness');
-const { boot } = require('./helpers/boot');
-const { fixture } = require('./helpers/chat-numbers');
-
-if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) {
-    console.log('chat-numbers-chrome: skipped (no Chrome)');
-    process.exit(0);
-}
-(async () => {
-    const t = await boot(fixture());
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'report-chat-numbers-'));
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const h=require('openvibe-shared/browser-harness');
+const {boot}=require('./helpers/boot'), {fixture}=require('./helpers/chat-numbers');
+if(process.env.OV_SKIP_BROWSER==='1'||!h.findChrome()){console.log('chat-numbers-chrome: skipped (no Chrome)');process.exit(0);}
+(async()=>{
+    const t=await boot(fixture()), tmp=fs.mkdtempSync(path.join(os.tmpdir(),'chat-figures-'));
     let browser;
-    try {
-        browser = await h.launch({ tmpDir: tmp });
-        for (const width of [390, 1280, 1900]) for (const theme of ['light', 'dark']) {
-            const context = await browser.newContext();
-            const p = await h.openPage(browser, context, { width, height: 900, block: ['https://*'] });
-            try {
-                const themeId = theme === 'light' ? 'daylight' : 'vibe';
-                await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
-                await p.send('Network.setCookie', { name: 'ov_theme_id', value: themeId, url: t.base });
-                await p.send('Page.addScriptToEvaluateOnNewDocument', { source: `try {
-                    localStorage.setItem('ov_theme', JSON.stringify({ id: ${JSON.stringify(themeId)} }));
-                    localStorage.setItem('ov_display', JSON.stringify({ scheme: 'manual', seasonal: 'off' }));
-                } catch {}` });
-                await p.goto(`${t.base}/stats?days=30`, { maxMs: 10000 });
-                const measure = await p.evaluate(`(() => {
-                    const s = document.querySelector('[aria-labelledby=rp-chat-h]');
-                    const chart = s.querySelector('.rp-daily-chart');
-                    const tile = [...s.querySelectorAll('.rp-tile')].map(e => {
-                        const r=e.getBoundingClientRect(), a=e.querySelector('.rp-tile-l').getBoundingClientRect(), b=e.querySelector('.rp-tile-v').getBoundingClientRect();
-                        return { x:r.x, y:r.y, w:r.width, h:r.height, labelBottom:a.bottom, valueTop:b.top,
-                            overflow:e.scrollWidth-e.clientWidth, spark:!!e.querySelector('.rp-spark') };
-                    });
-                    const table=s.querySelector('details'); const bar=chart.querySelector('rect[data-date="2026-12-26"]');
-                    const line=chart.querySelector('path.rp-daily-people.rp-chart-pace');
-                    const prior=chart.querySelector('rect[data-date="2026-12-25"]');
-                    const hit=[...chart.querySelectorAll('.rp-daily-target')].at(-1);
-                    return { tile, theme:document.documentElement.dataset.themeMode,
-                        sectionWidth:s.getBoundingClientRect().width, chartWidth:chart.getBoundingClientRect().width,
-                        overflow:document.documentElement.scrollWidth-innerWidth, tableOpen:table.open,
-                        scrollWidth:document.querySelector('main').scrollWidth, buttonHeight:table.querySelector('summary').getBoundingClientRect().height,
-                        tooltip:hit.querySelector('title').textContent, keyboard:hit.tabIndex, aria:hit.getAttribute('aria-label'),
-                        barDash:getComputedStyle(bar).strokeDasharray, lineDash:line&&getComputedStyle(line).strokeDasharray,
-                        previousDash:getComputedStyle(prior).strokeDasharray,
-                        emailCards:document.querySelectorAll('#email .rp-tile').length };
-                })()`);
-                assert.equal(measure.theme, theme);
-                assert.equal(measure.tile.length,4);
-                assert.equal(new Set(measure.tile.map(x=>Math.round(x.x))).size,width===390?2:4, 'two by two on phone, equal row on wide screens');
-                assert.equal(new Set(measure.tile.map(x=>Math.round(x.y))).size,width===390?2:1);
-                for (const tile of measure.tile) assert.ok(tile.labelBottom <= tile.valueTop + .5 && tile.overflow <= 1, 'label and value do not overlap or overflow');
-                assert.deepEqual(measure.tile.map(t=>t.spark),[true,true,true,false], 'no invented lurker curve');
-                assert.ok(measure.sectionWidth >= width-42 && measure.chartWidth >= width-42, `use full available width: ${width} ${JSON.stringify(measure)}`);
-                assert.ok(measure.overflow <= 1 && measure.scrollWidth <= width+1,'no horizontal scrolling');
-                assert.equal(measure.tableOpen,false);
-                assert.ok(measure.buttonHeight >= 44);
-                assert.match(measure.tooltip,/opens 12 so far; on pace for 24; new people 3 so far; on pace for 6; chatters 1 so far/);
-                assert.equal(measure.aria,measure.tooltip); assert.equal(measure.keyboard,0);
-                assert.notEqual(measure.barDash,'none'); assert.ok(measure.lineDash && measure.lineDash!=='none'); assert.equal(measure.previousDash,'none');
-                assert.equal(measure.emailCards,3);
-                assert.ok(await p.evaluate(`(() => { const button=document.querySelector('[aria-labelledby=rp-chat-h] details summary'); button.focus(); return document.activeElement === button; })()`),'disclosure receives keyboard focus');
-                await p.send('Input.dispatchKeyEvent', { type:'keyDown', key:' ', code:'Space', windowsVirtualKeyCode:32, text:' ' });
-                await p.send('Input.dispatchKeyEvent', { type:'keyUp', key:' ', code:'Space', windowsVirtualKeyCode:32 });
-                await h.eventually(async () => assert.equal(await p.evaluate(`document.querySelector('[aria-labelledby=rp-chat-h] details').open`),true,'keyboard disclosure opens'));
-                const opened = await p.evaluate(`(() => {
-                    const s=document.querySelector('[aria-labelledby=rp-chat-h]'), details=s.querySelector('details'), tab=details.querySelector('[role=table]');
-                    return { open:details.open, text:tab.textContent, first:tab.querySelector('time')?.textContent,
-                        dates:[...tab.querySelectorAll('time')].map(t=>t.getAttribute('datetime')),
-                        quiet:tab.querySelector('.rp-quiet-days').textContent, overflow:document.documentElement.scrollWidth-innerWidth,
-                        tableWidth:tab.getBoundingClientRect().width };
-                })()`);
-                assert.equal(opened.open,true,'keyboard disclosure opens');
-                assert.equal(opened.first,'Sat, Dec 26');
-                assert.equal(opened.quiet,'10 quiet days, Dec 14 to 23');
-                assert.deepEqual(opened.dates,['2026-12-26','2026-12-25','2026-12-24','2026-12-13']);
-                assert.ok(opened.overflow <= 1 && opened.tableWidth <= width,'expanded table still fits');
-                console.log(`chat-numbers-chrome: ${width} ${theme}, chart ${Math.round(measure.chartWidth)}px, ${new Set(measure.tile.map(x=>Math.round(x.x))).size} columns, table ${Math.round(opened.tableWidth)}px, overflow ${opened.overflow}px`);
-            } finally { await p.close(); await context.dispose(); }
+    try{
+        browser=await h.launch({tmpDir:tmp});
+        for(const width of [320,360,390,768,1280]) for(const theme of ['daylight','vibe','abyss']){
+            const ctx=await browser.newContext(), p=await h.openPage(browser,ctx,{width,height:850,block:['https://*']});
+            try{
+                await p.send('Network.setCookie',{name:'ov_theme_id',value:theme,url:t.base});
+                await p.send('Page.addScriptToEvaluateOnNewDocument',{source:`localStorage.setItem('ov_theme',JSON.stringify({id:${JSON.stringify(theme)}}));localStorage.setItem('ov_display',JSON.stringify({scheme:'manual',seasonal:'off'}));`});
+                await p.goto(t.base+'/stats?days=30',{maxMs:10000});
+                const size=await p.evaluate(`(()=>{const s=document.querySelector('.rp-chat-numbers'), b=s.querySelector('.rp-chat-bars');s.scrollIntoView();
+                    return { theme:document.documentElement.dataset.themeMode,overflow:document.documentElement.scrollWidth-innerWidth,
+                    chat:s.scrollWidth-s.clientWidth,targets:[...s.querySelectorAll('button,summary')].map(x=>x.getBoundingClientRect().height),
+                    series:s.querySelectorAll('[data-plot]:not([hidden])').length, selected:s.querySelector('[aria-pressed=true]').dataset.chatMetric,
+                    axis:s.querySelector('.rp-chat-axis').innerText,labels:b.querySelectorAll('.has-label').length,
+                    spark:s.querySelector('.rp-chat-spark path').getAttribute('d'), gap:getComputedStyle(b.querySelector('.is-missing')).backgroundImage,
+                    partial:getComputedStyle(b.querySelector('.is-today i')).opacity,initial:b.getAttribute('aria-valuetext'),
+                    links:[...s.querySelectorAll('summary')].map(x=>x.getBoundingClientRect().top), email:document.querySelectorAll('#email .rp-tile').length};})()`);
+                assert.equal(size.theme,theme==='daylight'?'light':'dark');
+                assert.ok(size.chat<=1 && size.overflow<=1,JSON.stringify({width,theme,size}));
+                assert.ok(size.targets.every(h=>h>=44)); assert.equal(size.email,3);
+                assert.equal(size.series,1);assert.equal(size.selected,'opens');
+                assert.deepEqual(size.axis.split('\n').filter(Boolean),['20','10','0']);
+                assert.ok(size.labels>=2);assert.ok(size.spark.split('M').length>=3);assert.match(size.gap,/gradient/);
+                assert.ok(Number(size.partial)<1);assert.equal(size.initial,'Sat 26 Dec: 12 rooms opened so far');
+                assert.ok(Math.abs(size.links[0]-size.links[1])<=1);
+                const rect=await p.evaluate(`(()=>{const b=document.querySelector('[data-plot=opens] .rp-chat-bars');b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();return {x:r.left+r.width*(3.5/12),y:r.top+20,left:r.left,w:r.width};})()`);
+                await p.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:rect.x,y:rect.y});
+                const read=()=>p.evaluate("document.querySelector('[data-plot]:not([hidden]) output').textContent");
+                await h.eventually(async()=>assert.match(await read(),/Fri 18 Dec: not counted/));
+                await p.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+                await p.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:rect.left+rect.w*.125,y:rect.y}]});
+                await p.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+                await h.eventually(async()=>assert.match(await read(),/Wed 16 Dec: 0 rooms opened/));
+                await p.evaluate("document.querySelector('[data-chat-metric=people]').click();document.querySelector('[data-plot=people] .rp-chat-bars').focus()");
+                await p.send('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowLeft',code:'ArrowLeft',windowsVirtualKeyCode:37});
+                await h.eventually(async()=>assert.equal(await read(),'Fri 25 Dec: 2 new people'));
+                const ax=await p.send('Accessibility.getFullAXTree');
+                assert.ok(ax.nodes.some(n=>!n.ignored&&n.role?.value==='slider'&&n.name?.value==='People in chat by UTC day'&&n.description?.value==='Fri 25 Dec: 2 new people'));
+                await p.evaluate("document.querySelector('[data-chat-metric=readers]').click()");
+                assert.match(await p.evaluate("document.querySelector('[data-plot]:not([hidden])').textContent"),/Only read: not counted by day/);
+                const opened=await p.evaluate(`(()=>{const s=document.querySelector('.rp-chat-numbers'),d=s.querySelector('details');d.querySelector('summary').click();return {open:d.open,text:d.innerText,over:document.documentElement.scrollWidth-innerWidth};})()`);
+                assert.equal(opened.open,true);assert.match(opened.text,/5 quiet days/);assert.ok(opened.over<=1);
+                console.log('chat figures: '+width+'px '+theme+' passed');
+            }finally{await p.close();await ctx.dispose();}
         }
-    } finally { if (browser) await browser.close(); await t.close(); fs.rmSync(tmp,{recursive:true,force:true}); }
+    }finally{if(browser)await browser.close();await t.close();fs.rmSync(tmp,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

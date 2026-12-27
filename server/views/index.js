@@ -283,7 +283,7 @@ ${seo.feedLinkTags({ rss: '/feed.xml', atom: '/feed.atom', json: '/feed.json', t
 <link rel="stylesheet" href="${esc(ovServe.url('showcase.css'))}">
 <link rel="stylesheet" href="${esc(asset('css/app.css'))}">
 ${active === '/stats' ? `<link rel="stylesheet" href="${esc(asset('css/analytics.css'))}">` : ''}
-${numbers ? `<link rel="stylesheet" href="${esc(asset('css/numbers.css'))}">` : ''}
+${numbers ? `<link rel="stylesheet" href="${esc(asset('css/numbers.css'))}"><script defer src="${esc(asset('js/chat-numbers.js'))}"></script>` : ''}
 <script src="${esc(ovServe.url('kit-web.js'))}" defer></script>
 <script src="${esc(ovServe.url('kit-data-web.js'))}" defer></script>
 <script src="${esc(ovServe.url('motion.js'))}" defer></script>
@@ -677,32 +677,7 @@ function speedSection(s, day = null) {
 <div class="rp-table" role="table" aria-label="How fast OpenVibe.Live feels"><div class="rp-tr rp-th" role="row"><span role="columnheader">Page</span><span role="columnheader">Loads in</span><span role="columnheader">Answers a tap in</span><span role="columnheader">Moves while loading</span><span role="columnheader">Visits</span></div>${rows}</div></section>`;
 }
 
-// Chat (12-16): rooms opened on openvibe.chat, split into lurkers (opened without posting in the window)
-// and chatters (posted in it). Counts only; DMs are never counted anywhere. Media answers the split
-// (people.chat) and the per-day chats counter; a source that does not answer leaves the section out.
-function chatSection(chat, chartNow) {
-    if (!chat) return '';
-    const t = chat.totals || {};
-    const people = chat.people || null;
-    const split = people && people.chat ? people.chat : null;
-    const dated = numbersDaily.rows(chat.daily, ['opens', 'people', 'chats']);
-    const daily = dated.some((r) => ['opens', 'people', 'chats'].some((field) => r[field] != null)) ? dated : [];
-    const pace = { chartNow, observedAt: chat.observedAt };
-    const metrics = [
-        ['Room opens', t.opens, 'opens', 'Room opens a day'],
-        ['People', people?.total, 'people', 'New people a day'],
-        ['Chatters', split?.chatters, 'chats', 'Chatters a day'],
-        ['Lurkers', split?.lurkers],
-    ].filter(([, value]) => numbersDaily.count(value) != null);
-    if (!metrics.length && !daily.length) return '';
-    const cards = metrics.map(([label, value, field, curve]) => tile(label, exact(value), '',
-        field && daily.filter((r) => r[field] != null).length > 1 ? spark(numbersDaily.points(daily, field), { pace, label: curve, preserve: true }) : '')).join('');
-    return `<section aria-labelledby="rp-chat-h"><h2 id="rp-chat-h">Chat</h2><p class="rp-fine">How many rooms people opened, and how many people posted or only read.</p>
-${cards ? `<div class="rp-tiles rp-metric-grid">${cards}</div>` : ''}
-${numbersDaily.combined(daily, pace)}
-${numbersDaily.table(daily, [['opens', 'Opens'], ['people', 'New people'], ['chats', 'Chatters']], 'Chat by day', chartNow)}
-<details class="rp-number-details"><summary>How this is counted</summary><p class="rp-fine">OpenVibe.Chat rooms only; direct messages are never counted. Lurkers opened without posting in the window; chatters posted in it. The daily chatters count is once a day however often they post. The daily people measure is new people, not the sum of the window's distinct people. Unreported counts stay unknown.</p></details></section>`;
-}
+const chatSection = require('./chat-numbers').render;
 
 function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, speedDay, overview: o }) {
     const range = o.range, net = o.network, traffic = o.traffic, before = o.trafficPrevious;
@@ -735,9 +710,9 @@ ${points ? spark(points, { pace, label: `${label} by day`, preserve: true }) : '
 <nav class="rp-tabs rp-period-tabs" aria-label="Time range">${links}</nav>
 <form class="rp-overview-controls" action="/stats" method="get"><input type="hidden" name="period" value="${esc(range.period)}">${range.period === 'custom' ? `<label>From <input type="date" name="from" value="${esc(range.from)}" required></label><label>To <input type="date" name="to" value="${esc(range.to)}" required></label>` : ''}
 <label>Compare with the period before <select name="compare"><option value="1"${range.compare ? ' selected' : ''}>On</option><option value="0"${!range.compare ? ' selected' : ''}>Off</option></select></label><button class="rp-btn" type="submit">Apply</button></form></header>`;
-    if (!net) return layout({ title: 'OpenVibe analytics', description: 'OpenVibe site analytics.', active: '/stats', path: '/stats',
+    if (!net) return layout({ title: 'OpenVibe analytics', description: 'OpenVibe site analytics.', active: '/stats', path: '/stats', numbers: true,
         body: `${header}<p class="rp-fine">The selected period is not available from the configured counting source yet.</p>
-${viewsSection(v)}${chatSection(chatViews, chartNow)}${speedSection(speed, speedDay)}`,
+${viewsSection(v)}${chatSection(chatViews, chartNow, Number(days))}${speedSection(speed, speedDay)}`,
         jsonLd: [networkDataset()] });
     const visitors = `<section id="visitors" aria-labelledby="rp-visitors-h"><h2 id="rp-visitors-h">People and bots</h2>
 <div class="rp-tiles">${metric('visitor-chart', 'Site visitor-days', net.visitors, net.visitors_prev, personDays, 'Network', net.visitors_prev == null && net.pageviews_gap ? gapNote : '')}
@@ -762,12 +737,12 @@ ${metric('speed-chart', 'Average answer time, ms', avgMs, null, traffic && traff
         + chart('signup-chart', 'New accounts by day', net.accounts && net.accounts.daily) + chart('errors-chart', 'Server error requests by day', traffic && traffic.errors_daily)
         + chart('speed-chart', 'Average answer time by day', traffic && traffic.speed_daily);
     const body = `${header}${visitors}${where}${looked}${actions}${health}${statsSiteTable(net.sites, v && v.sites && v.sites.rows, range.days, d.generated_at, range)}
-${viewsSection(v)}${chatSection(chatViews, chartNow)}${charts}
+${viewsSection(v)}${chatSection(chatViews, chartNow, Number(days))}${charts}
 <section><h2>Live requests</h2><p>See <a href="/stats/live">page requests arriving now, by site and page</a>. This is request activity, not a count of people present.</p></section>
 ${analyticsDownloads('/api/v1/analytics/overview', current, ['sites', 'visitor_days', 'page_views', 'accounts', 'people_requests', 'bot_requests', 'sources', 'pages', 'health', 'errors', 'speed', 'media', 'media_items'])}
 <section><h2>About these numbers</h2><p class="rp-fine">The running day is shown on pace with a dashed mark. The page counter was silent for part of December 26, so that date is a gap rather than a fall. ${esc(d.note || '')}</p></section>`;
     return layout({ title: 'OpenVibe analytics', description: 'Visitor, traffic, action and health counts across OpenVibe.', body,
-        active: '/stats', path: '/stats', agent: true, jsonLd: [networkDataset()] });
+        active: '/stats', path: '/stats', agent: true, numbers: true, jsonLd: [networkDataset()] });
 }
 
 function analyticsDownloads(path, query, tables) {
@@ -866,7 +841,7 @@ ${L ? tile('Live right now', exact(L.live_now), L.watching != null ? `${exact(L.
 ${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(C.earned_window)} in ${d.window_days || days} days ${pct(change(C.earned_window, C.earned_prev))}` : '') : ''}
 </section>
 ${viewsSection(v)}
-${chatSection(chatViews, chartNow)}
+${chatSection(chatViews, chartNow, Number(days))}
 ${viewDays.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(viewDays, 'Page views a day', { pace })}</section>` : ''}
 ${statsSiteTable(d.sites, v && v.sites && v.sites.rows, d.window_days || days, d.generated_at)}
 ${L ? `<section aria-labelledby="rp-live-h"><h2 id="rp-live-h">OpenVibe.Live</h2><div class="rp-minis">${[['Streamers', L.streamers], ['Streams', L.streams], ['Hours watched', L.hours_watched], ['Chat messages', L.messages], ['Recordings', L.vods], ['Clips', L.clips], ['AI moments', L.ai_moments]].filter(([, v]) => n(v)).map(([l, v]) => `<div><b>${fmt(v)}</b><span>${esc(l)}</span></div>`).join('')}</div></section>` : ''}
@@ -879,7 +854,7 @@ ${promptBlock([
     askPrompt(`Which OpenVibe sites got the most page views in the last ${days} days? Include the dates, the totals and how much each changed.`, `/stats?days=${days}`),
     askPrompt(`How did OpenVibe's traffic change over the last ${days} days, and which numbers are missing? Use the dates and totals on this page.`, `/stats?days=${days}`),
 ])}
-<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out guests and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>, and the daily table as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=${esc(days)}">Datasets</a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
+<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out anons and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>, and the daily table as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=${esc(days)}">Datasets</a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
     return layout({ title: `Every site's numbers, ${days} days`, description: 'Page views, people, streams and how fast each OpenVibe service answers, open to everyone.', body, active: '/stats', path: `/stats${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [networkDataset()], numbers: true });
 }
 

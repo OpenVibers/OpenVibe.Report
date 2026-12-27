@@ -75,15 +75,21 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
             overviewRange && overviewRange.compare ? overviewData.trafficOf(store, { ...overviewRange.previous, days: overviewRange.days }) : null]);
         // Chat's window split and days in one look (12-16): Media's network people for service=chat (the
         // service token, real only) plus the by-day rows. Either answer missing leaves its part out.
-        const chatViews = viewsData && typeof viewsData.aggregate === 'function' ? await Promise.all([
-            viewsData.aggregate({ scope: 'creator', service: 'chat', days }, { real: true, extra: { people: 1 } }),
-            viewsData.aggregate({ scope: 'creator', service: 'chat', days, by_day: 1 }, { real: true }),
-        ]).then(([totalsAns, dailyAns]) => totalsAns || dailyAns
-            ? { totals: (totalsAns && totalsAns.totals) || {}, people: totalsAns ? totalsAns.people || null : null,
-                // Media returns scope-grouped rows separately from the requested UTC day series.
-                daily: Array.isArray(dailyAns?.daily) ? dailyAns.daily : [], observedAt: dailyAns?.computed_at || null }
-            : null).catch(() => null) : null;
         const chartTime = now();
+        const readWindow = async (offset = 0) => {
+            const query = { scope: 'creator', service: 'chat', days, ...(offset ? {offset_days:offset} : {}) };
+            const [total, daily] = await Promise.all([
+                viewsData.aggregate(query, { real: true, extra: { people: 1 } }),
+                viewsData.aggregate({ ...query, by_day: 1 }, { real: true }),
+            ].map(p => Promise.resolve(p).catch(() => null)));
+            if (!total && !daily) return null;
+            const aligned = !total || !daily || (total.from === daily.from && total.to === daily.to);
+            return { totals:total?.totals || {}, people:total?.people || null, from:total?.from ?? daily?.from,
+                to:total?.to ?? daily?.to, observedAt:total?.computed_at, daily:aligned && Array.isArray(daily?.daily) ? daily.daily : [] };
+        };
+        const chatViews = viewsData && typeof viewsData.aggregate === 'function' ? await readWindow() : null;
+        // Today's count is not a complete period. Don't request previous data for a comparison we cannot show.
+        if (chatViews?.to && Date.parse(chatViews.observedAt) >= Date.parse(chatViews.to + 'T00:00:00Z') + 86400000 && chatViews.to < new Date(chartTime).toISOString().slice(0,10)) chatViews.previous = await readWindow(days);
         const overview = overviewRange ? { range: overviewRange,
             network: data ? overviewData.networkOf(data, overviewRange) : null,
             traffic: trafficData, trafficPrevious } : null;
