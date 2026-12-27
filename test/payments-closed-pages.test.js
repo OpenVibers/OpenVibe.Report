@@ -23,7 +23,9 @@ for (const open of [false, true]) {
     const stream = views.you({ user: { username: 'goosely' }, stats, ...options });
     const after = views.recap({ recap, ...options });
     for (const html of [own, pub]) assert.strictEqual(html.includes('Vibes earned'), open);
-    assert.strictEqual(own.includes('name="money"'), open);
+    assert.strictEqual(own.includes('type="checkbox" role="switch" name="money"'), open);
+    // Closed (or Billing silent): the form keeps what the person published, so turning on another section does not take money back.
+    assert.strictEqual(own.includes('<input type="hidden" name="money" value="true">'), !open);
     assert.strictEqual(stream.includes('payments in Vibes'), open);
     assert.strictEqual(after.includes('rp-tile-l">Tips<'), open);
     if (!open) assert.ok(own.includes('1 section is public'), 'hidden money does not add to the public count');

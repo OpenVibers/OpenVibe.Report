@@ -1917,6 +1917,8 @@ function publishRow(key, checked, note) {
     return `<li class="rp-publish-row"><label><input type="hidden" name="${esc(key)}" value="false"><input class="rp-switch" type="checkbox" role="switch" name="${esc(key)}" value="true"${checked ? ' checked' : ''}> <b>${esc(STAT_LABEL[key] || key)}</b></label> <span class="rp-fine">· ${esc(note)}</span></li>`;
 }
 
+// While payments are closed the money row is not shown, and the form carries its value along: a missing field reads as off,
+// and only the person's own Off may take a section back.
 function publishPanel({ doc, username, paymentsOpen = false }) {
     const p = doc.published || {};
     const any = Object.entries(p).some(([key, value]) => value && (paymentsOpen || key !== 'money'));
@@ -1924,7 +1926,7 @@ function publishPanel({ doc, username, paymentsOpen = false }) {
     return `<section class="rp-share" id="rp-share" aria-labelledby="rp-pub-h"><h2 id="rp-pub-h">Share your stats</h2>
 <p class="rp-lede">Private by default: only you see this page. Turn a section on to publish it at <a href="/u/${encodeURIComponent(username)}">/u/${esc(username)}</a>. Each section is a separate choice; a published section shows the numbers in this snapshot.</p>
 <form class="rp-publish" method="post" action="/api/v1/me/stats/published">
-<fieldset><legend class="rp-sr">Public sections</legend><ul>${STAT_SECTIONS.filter(([key]) => paymentsOpen || key !== 'money').map(([key]) => publishRow(key, p[key], p[key] ? 'Public now' : 'Only you')).join('')}</ul>
+<fieldset><legend class="rp-sr">Public sections</legend><ul>${STAT_SECTIONS.filter(([key]) => paymentsOpen || key !== 'money').map(([key]) => publishRow(key, p[key], p[key] ? 'Public now' : 'Only you')).join('')}</ul>${paymentsOpen ? '' : `<input type="hidden" name="money" value="${p.money ? 'true' : 'false'}">`}
 ${kit.button({ label: 'Save public sections', icon: 'check' })}
 </fieldset></form>
 ${any ? `<div class="rp-share-card"><p class="rp-kicker">Share card</p><h3><span${nameAttr({ subject: doc.person.subject, username })}>${esc(doc.person.display_name || username)}</span>’s OpenVibe stats</h3><p class="rp-fine">Anyone with this link sees only the sections you made public.</p><p><a href="/u/${encodeURIComponent(username)}">${esc(publicUrl)}</a></p></div>` : `<p class="rp-fine">Nothing is public yet. Your public link will be <code>/u/${esc(username)}</code>.</p>`}
