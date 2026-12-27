@@ -1,5 +1,7 @@
 'use strict';
 
+// The site table in a real headless Chrome, through Shared's DevTools harness (no Playwright, which neither this repo
+// nor CI installs): 390, 1280 and 1900 px in dark and light, no sideways scroll, marks, the gap note, search and sort.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
