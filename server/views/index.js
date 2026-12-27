@@ -998,7 +998,7 @@ function recap({ recap: d } = {}) {
         ? `<div class="rp-tiles">${tile('Interruptions', exact(health.count))}${tile('Total interrupted', gapSec(health.total_s) ? esc(gapSec(health.total_s)) : null)}${tile('Longest interruption', gapSec(health.longest_s) ? esc(gapSec(health.longest_s)) : null)}</div>${causes.length ? `<p class="rp-meta">Causes: ${causes.map(([key, value]) => `${esc(String(key))} × ${exact(value)}`).join(', ')}</p>` : ''}`
         : '<p class="rp-fine">No interruptions between parts.</p>'}</section>` : '';
     const body = `<header class="rp-page-h rp-recap-h"><p class="rp-kicker">After-show report</p><h1>${esc(w.headline || s.title || 'Stream')}</h1>
-<p class="rp-meta">${imgFallback.mark({ name: who(u), src: u.avatar_url, size: 28 })} <a href="https://openvibe.live/@${encodeURIComponent(u.username || '')}"${nameAttr(u)}>@${esc(u.username || '')}</a>${s.title && w.headline ? ` · ${esc(s.title)}` : ''}${s.started_at ? ` · ${whenTag(s.started_at)}` : ''}${n(s.duration_seconds) ? ` · ${esc(mins(s.duration_seconds))}` : ''}</p>
+<p class="rp-meta">${imgFallback.mark({ name: who(u), src: u.avatar_url, size: 28 })} <a href="https://openvibe.live/@${encodeURIComponent(u.username || '')}"${nameAttr(u)}>@${esc(who(u))}</a>${s.title && w.headline ? ` · ${esc(s.title)}` : ''}${s.started_at ? ` · ${whenTag(s.started_at)}` : ''}${n(s.duration_seconds) ? ` · ${esc(mins(s.duration_seconds))}` : ''}</p>
 ${w.summary ? `<p class="rp-summary">${esc(w.summary)}</p><p class="rp-meta">${AI}</p>` : ''}</header>
 <section class="rp-tiles" aria-label="The stream in numbers">
 ${tile('Peak viewers', n(s.peak_viewers) != null ? exact(s.peak_viewers) : null, v.peak_at ? whenTag(v.peak_at) : '')}
