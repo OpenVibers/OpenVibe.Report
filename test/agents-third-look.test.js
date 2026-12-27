@@ -67,6 +67,16 @@ async function explicitKindAndMethodExport(){
     const csv=(await call(Object.fromEntries(links.CSV.searchParams))).body;assert.match(csv,/ChatGPT-User/);assert.doesNotMatch(csv,/GPTBot|OpenVibe/,'CSV export keeps the selected scope');
     const legacy=(await call({format:'json'})).body;assert.deepEqual(legacy.rows.map(r=>r.requests).sort((a,b)=>a-b),[15,20,25],'no method keeps the legacy per-caller shape');assert.equal(Object.hasOwn(legacy,'previousRows'),false);
     assert.deepEqual((await call({format:'json',method:'get'})).body.rows.length,3,'an invalid method is ignored, not applied');
+    // A method-name search on an endpoint page: the page and both linked exports answer with the same rows.
+    for(const [method,agent,n] of [['GET','ChatGPT-User',15],['POST','GPTBot',20]])for(const q of [method,agent]){
+        const res=await call({method,q});const searched=parseHTML(res.body).document;
+        const lines=[...searched.querySelectorAll('.ar-table [role=row]:not(.ar-head)')].map(r=>r.textContent);assert.equal(lines.length,1,method+' q='+q+' page');assert.match(lines[0],new RegExp(agent));
+        const out=Object.fromEntries([...searched.querySelectorAll('.ar-exports a')].map(a=>[a.textContent,Object.fromEntries(new URL(a.getAttribute('href'),'https://example.invalid').searchParams)]));
+        assert.equal(out.JSON.q,q);assert.equal(out.JSON.method,method);
+        const j=await call(out.JSON);assert.equal(j.code,200);assert.deepEqual(j.body.rows.map(r=>[r.agent,r.method,r.requests]),[[agent,method,n]],method+' q='+q+' JSON export');
+        const c=await call(out.CSV);assert.equal(c.code,200);assert.equal(c.kind,'text/csv');const body=c.body.trim().split('\r\n');assert.equal(body.length,2,method+' q='+q+' CSV export');assert.match(body[1],new RegExp(agent));
+    }
+    assert.deepEqual((await call({format:'json',q:'ChatGPT'})).body.rows.map(r=>r.agent),['ChatGPT-User'],'no method: caller-name search unchanged');
 }
 (async()=>{
     const s=store(), all=await report(s,{days:'7'},{api:true,html:true});assert.equal(all.rows.length,3);assert.ok(all.rows.every(r=>r.who!=='own'));assert.equal(all.previousRows.length,2);assert.ok(s.calls.some(x=>x.sql.includes("who<>'own'")));

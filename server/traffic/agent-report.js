@@ -85,7 +85,8 @@ async function report(store,query={},options={}){
     if(api){
         const dims=['host','template','method','version','agent','who'];
         let rows=await routes(dims);
-        const matches=r=>[r.template,r.host,r.agent,...(html?[r.method]:[])].some(x=>x&&x.toLowerCase().includes(p.q));
+        // The selected scope (the page, or an export carrying its method) also searches the method name; legacy exports do not.
+        const matches=r=>[r.template,r.host,r.agent,...(selected?[r.method]:[])].some(x=>x&&x.toLowerCase().includes(p.q));
         if(p.q){
             if(html&&!template&&!staff){ // A search finds matching endpoints, then shows all their eligible callers.
                 const key=r=>JSON.stringify([r.host,r.template,r.method]);
