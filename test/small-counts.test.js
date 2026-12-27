@@ -93,6 +93,23 @@ const CHANGES = [
     ...[0, 1].map((i) => [`sites.${i}.growth_7d_pct`, `sites.${i}.opens_7d`, `sites.${i}.opens_prev_7d`]),
     ['tools.0.growth_7d_pct', 'tools.0.opens_7d', 'tools.0.opens_prev_7d'],
 ];
+// The "Every site" table on /stats: the page-views cell of one site's row, and the same row in the table's script data.
+function sitePageViews(html, name) {
+    const start = html.indexOf('id="rp-site-table"');
+    assert.ok(start >= 0, 'the site table is on the page');
+    const table = html.slice(start, html.indexOf('</table>', start));
+    const heads = [...table.matchAll(/<th scope="col">([^<]*)<\/th>/g)].map((m) => m[1]);
+    const column = heads.indexOf('Page views');
+    assert.ok(column > 0, 'the site table has a Page views column');
+    const row = [...table.matchAll(/<tr><td>(.*?)<\/tr>/g)].map((m) => m[0]).find((r) => r.includes(`alt="">${name}</a>`));
+    assert.ok(row, `${name} has a row in the site table`);
+    const cells = [...row.matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]);
+    const data = html.match(/<script id="rp-site-data" type="application\/json">(.*?)<\/script>/);
+    assert.ok(data, 'the site table data is on the page');
+    const item = JSON.parse(data[1]).find((r) => r.name === name);
+    assert.ok(item, `${name} is in the site table data`);
+    return { cell: cells[column], data: item.views, trend: item.trend };
+}
 const at = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
 
 /** What a reader can work out from a published answer: every sum and change solved until nothing new comes out. */
@@ -361,8 +378,11 @@ function assertNoSmallRebuilt(answers) {
             assert.strictEqual(page.status, 200, page.text);
             assert.ok(!page.text.includes('363'), 'the total that holds the 3 is not on the page');
             assert.ok(page.text.includes('360'), 'the network total is on the page');
-            assert.ok(!page.text.includes('data-l="Page views">43'), 'nor the small site total that holds it');
-            assert.ok(page.text.includes('data-l="Page views">120'), 'a site without a hidden day keeps its total');
+            const small = sitePageViews(page.text, 'Small Site');
+            assert.deepStrictEqual([small.cell, small.data], ['40', 40], 'nor the small site total that holds it');
+            assert.ok(!small.trend.includes(3), 'nor the small site day in its curve');
+            const big = sitePageViews(page.text, 'Big Site');
+            assert.deepStrictEqual([big.cell, big.data], ['120', 120], 'a site without a hidden day keeps its total');
         });
     } finally {
         await c.close();
@@ -411,8 +431,11 @@ function assertNoSmallRebuilt(answers) {
         await check('the public HTML does not show a hidden small site count', async () => {
             const r = await t.get('/stats?days=7');
             assert.strictEqual(r.status, 200, r.text);
-            assert.ok(!r.text.includes('data-l="Page views">3'), 'small site page views stay hidden');
-            assert.ok(r.text.includes('data-l="Page views">40'), 'the big site count is shown');
+            const small = sitePageViews(r.text, 'Small Site');
+            assert.deepStrictEqual([small.cell, small.data], ['We do not count this yet', null], 'small site page views stay hidden');
+            assert.ok(!small.trend.includes(3), 'the small day stays out of the site curve');
+            const big = sitePageViews(r.text, 'Big Site');
+            assert.deepStrictEqual([big.cell, big.data], ['40', 40], 'the big site count is shown');
             assert.ok(!r.text.includes('4 page views') && !r.text.includes('3 page views'), 'no small total wording');
         });
     } finally {

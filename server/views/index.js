@@ -583,7 +583,7 @@ function statsSiteTable(sites, mediaSites, days, observedAt, range = null) {
             iconUrl: appIcon.faviconUrl(site.icon || site.id),
             people: site.unique_visitors == null ? null : Number(site.unique_visitors),
             views: site.pageviews == null ? null : Number(site.pageviews),
-            change: gap || site.change_pct == null ? null : Number(site.change_pct),
+            change: gap || (range && !range.compare) || site.change_pct == null ? null : Number(site.change_pct),
             engaged: counted.engaged == null ? null : Number(counted.engaged),
             trend: daily.filter((point) => point.day < (gap ? '2026-12-26' : '9999-12-31'))
                 .filter((point) => point.n != null).map((point) => Number(point.n)).filter(Number.isFinite),
