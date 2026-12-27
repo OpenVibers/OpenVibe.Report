@@ -367,6 +367,9 @@ function createPageRoutes(ctx) {
         return send(req, res, page.html);
     });
 
+    // The menu calls this page Numbers, so people type that.
+    r.get('/numbers', (req, res) => res.redirect(301, `/stats${new URL(req.originalUrl, 'https://openvibe.report').search}`));
+
     r.get('/stats', async (req, res) => {
         let page;
         try { page = await publicPages.stats(req.query.days != null && req.query.period == null
