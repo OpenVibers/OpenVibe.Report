@@ -33,6 +33,41 @@ function store(split='2026-01-01T00:00:00Z'){
     const calls=[];let routeReads=0;
     return {now:()=>Date.parse('2026-12-26T12:00:00Z'),calls,db:{prepare(sql){return {get:async()=>({starts_at:split}),all:async(...params)=>{calls.push({sql,params});if(!sql.includes('report_agent_api_hours'))return [];let data=(routeReads++?prior:current).slice();if(sql.includes("who<>'own'"))data=data.filter(r=>r.who!=='own');if(sql.includes("who IN ('own')"))data=data.filter(r=>r.who==='own');if(sql.includes('method=?'))data=data.filter(r=>r.method===params.at(-1));return data;}};}}};
 }
+// Inert synthetic rows. Each generated predicate is applied in order, so an excluded row can never reappear.
+function scoped(rows){
+    return {now:()=>Date.parse('2026-12-26T12:00:00Z'),db:{prepare(sql){return {get:async()=>({starts_at:'2026-01-01T00:00:00Z'}),all:async(...params)=>{
+        if(!sql.includes('report_agent_api_hours'))return [];
+        const pars=params.slice(2);
+        const tests=sql.slice(sql.indexOf(' WHERE ')+7).split(' GROUP BY ')[0].split(' AND ').map(c=>{
+            if(c==="who<>'own'")return r=>r.who!=='own';
+            const group=/^who IN \((.+)\)$/.exec(c);if(group){const list=group[1].split(',').map(x=>x.slice(1,-1));return r=>list.includes(r.who);}
+            const eq=/^(agent|host|who|template|method)=\?$/.exec(c);if(eq){const v=pars.shift();return r=>r[eq[1]]===v;}
+            return ()=>true;
+        });
+        return rows.filter(r=>tests.every(t=>t(r)));
+    }};}}};
+}
+async function explicitKindAndMethodExport(){
+    const kinds=[raw('ChatGPT-User',15),raw('OpenVibe',15,{who:'own'})];
+    assert.deepEqual((await report(scoped(kinds),{kind:'own'},{api:true,html:true})).rows.map(r=>[r.agent,r.requests]),[['OpenVibe',15]],'explicit OpenVibe Kind shows own as the main rows');
+    assert.deepEqual((await report(scoped(kinds),{},{api:true,html:true})).rows.map(r=>r.agent),['ChatGPT-User'],'default page leaves own out');
+    assert.deepEqual((await report(scoped(kinds),{group:'own'},{api:true,html:true})).rows.map(r=>[r.agent,r.requests]),[['OpenVibe',15]],'own group control');
+    const html=parseHTML(view(await report(scoped(kinds),{kind:'own'},{api:true,html:true}),{api:true},{kind:'own'})).document;
+    assert.match(html.querySelector('.ar-api-table').textContent,/OpenVibe/);
+    // One endpoint: public GET 15, POST 20, own GET 25. The page and its exports must cover the same rows.
+    const rows=[raw('ChatGPT-User',15),raw('GPTBot',20,{method:'POST'}),raw('OpenVibe',25,{who:'own'})];
+    const {mount}=require('../server/http/agent-report');const routes={};mount({get:(path,fn)=>{routes[path]=fn;}},{store:scoped(rows)});
+    const call=async query=>{const res={headers:{},code:200,set(k,v){this.headers[k]=v;return this;},status(c){this.code=c;return this;},type(t){this.kind=t;return this;},send(b){this.body=b;return this;},json(b){this.body=b;return this;}};
+        await routes['/apis/:site/:template']({params:{site:'openvibe.report',template:'/api/frame/online'},query},res);assert.equal(res.code,200);return res;};
+    const page=parseHTML((await call({method:'GET'})).body).document;
+    const shown=[...page.querySelectorAll('.ar-table [role=row]:not(.ar-head)')].map(r=>r.textContent);assert.equal(shown.length,1);assert.match(shown[0],/ChatGPT-User/);
+    const links=Object.fromEntries([...page.querySelectorAll('.ar-exports a')].map(a=>[a.textContent,new URL(a.getAttribute('href'),'https://example.invalid')]));
+    const exported=Object.fromEntries(links.JSON.searchParams);assert.equal(exported.method,'GET');
+    assert.deepEqual((await call(exported)).body.rows.map(r=>[r.agent,r.method,r.requests]),[['ChatGPT-User','GET',15]],'JSON export keeps the selected scope');
+    const csv=(await call(Object.fromEntries(links.CSV.searchParams))).body;assert.match(csv,/ChatGPT-User/);assert.doesNotMatch(csv,/GPTBot|OpenVibe/,'CSV export keeps the selected scope');
+    const legacy=(await call({format:'json'})).body;assert.deepEqual(legacy.rows.map(r=>r.requests).sort((a,b)=>a-b),[15,20,25],'no method keeps the legacy per-caller shape');assert.equal(Object.hasOwn(legacy,'previousRows'),false);
+    assert.deepEqual((await call({format:'json',method:'get'})).body.rows.length,3,'an invalid method is ignored, not applied');
+}
 (async()=>{
     const s=store(), all=await report(s,{days:'7'},{api:true,html:true});assert.equal(all.rows.length,3);assert.ok(all.rows.every(r=>r.who!=='own'));assert.equal(all.previousRows.length,2);assert.ok(s.calls.some(x=>x.sql.includes("who<>'own'")));
     const own=await report(store(),{group:'own'},{api:true,html:true});assert.deepEqual(own.rows.map(r=>r.agent),['OpenVibe']);
@@ -40,5 +75,7 @@ function store(split='2026-01-01T00:00:00Z'){
     const search=await report(store(),{q:'ChatGPT-User'},{api:true,html:true});assert.deepEqual(search.rows.map(r=>r.agent),['ChatGPT-User','Claude-User'],'search matches an endpoint but keeps all eligible callers');
     const detail=await report(store(),{method:'GET'},{api:true,html:true,site:'openvibe.report',template:'/api/frame/online'});assert.ok(detail.rows.every(r=>r.method==='GET'));assert.deepEqual(detail.rows.map(r=>r.agent),['ChatGPT-User','Claude-User']);
     const unknown=await report(store('2026-12-26T00:00:00Z'),{days:'7'},{api:true,html:true});assert.equal(unknown.previousRows,null,'incomplete baseline is unknown');
-    console.log('endpoint scope, search, method and previous coverage: pass');assert.deepEqual(cases,[]);
+    console.log('endpoint scope, search, method and previous coverage: pass');
+    await explicitKindAndMethodExport();console.log('explicit-kind-and-method-export: pass');
+    assert.deepEqual(cases,[]);
 })().catch(e=>{console.error(e);process.exitCode=1;});

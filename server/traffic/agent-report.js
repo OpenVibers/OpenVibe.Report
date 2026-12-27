@@ -61,19 +61,23 @@ async function report(store,query={},options={}){
         return store.db.prepare(sql).all(...pars);
     }
     const header={days:p.days,from:dated(p.from),until:dated(Math.min(p.end,store.now?.()||Date.now())),coverage:before};
+    // A validated method on an endpoint page selects the page's scope in every format; without one JSON/CSV keep their legacy shape.
+    const method=api&&template&&typeof query.method==='string'&&/^[A-Z]{1,12}$/.test(query.method)?query.method:'';
+    const selected=html||!!method;
     const routes=async(by,start=p.from,end=p.end)=>{
         // A restored closed day selects history, otherwise only the live split. Neither source changes the hourly totals.
         const where=["hour>=?::timestamptz","hour<?::timestamptz","who<>'person'","host IN ("+allowedHosts+")",
             "(source='history')=(EXISTS (SELECT 1 FROM report_agent_api_days d WHERE d.day=(hour AT TIME ZONE 'UTC')::date))"];
         const pars=[dated(start),dated(end)];
         if(!staff)where.push('NOT staff_only');
-        if(api&&html&&!staff&&p.group!=='own')where.push("who<>'own'");
+        // OpenVibe's own calls are left out by default; choosing their group or Kind shows them.
+        if(api&&selected&&!staff&&p.group!=='own'&&p.kind!=='own')where.push("who<>'own'");
         if(agent){where.push('agent=?');pars.push(agent);}
         if(p.site||site){where.push('host=?');pars.push(site||p.site);}
         if(p.kind){where.push('who=?');pars.push(p.kind);}
         if(p.group)where.push('who IN ('+GROUP_WHO[p.group].map(quote).join(',')+')');
         if(template){where.push('template=?');pars.push(template);}
-        if(api&&html&&template&&typeof query.method==='string'&&/^[A-Z]{1,12}$/.test(query.method)){where.push('method=?');pars.push(query.method);}
+        if(method){where.push('method=?');pars.push(method);}
         const sums=fields.map(k=>'SUM('+k+') AS '+k), keys=[...by,'documented',...(staff?['staff_only']:[])];
         return (await store.db.prepare('SELECT '+[...keys,...sums].join(',')+' FROM report_agent_api_hours WHERE '+where.join(' AND ')+' GROUP BY '+keys.join(',')).all(...pars))
             .filter(r=>Number(r.requests)>=5).map(r=>({...Object.fromEntries(keys.map(k=>[k,r[k]])),...count(r)})).sort((a,b)=>b.requests-a.requests);
