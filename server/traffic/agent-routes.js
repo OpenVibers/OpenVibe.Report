@@ -3,8 +3,14 @@
 const { openapi } = require('openvibe-contracts');
 const { ROWS } = require('./agents');
 const { kindOf } = require('./paths');
+// Our own services' route templates, by site, as their metrics name them (scripts/known-routes.js writes the file): the
+// endpoints the contracts do not describe yet, so a call to one is named too. Values are ':id'; nothing here comes from
+// a caller.
+const known = require('./known-routes.json');
 const origins = openapi.index();
-const hosts = new Set(origins.map(x => new URL(x.origin).hostname));
+const hosts = new Set([...origins.map(x => new URL(x.origin).hostname), ...Object.keys(known)]);
+const knownParts = new Map(Object.entries(known).map(([host, list]) => [host, list.map(t => ({ template: t, parts: t.slice(1).split('/') }))
+    .sort((a, b) => a.parts.filter(x => x === ':id').length - b.parts.filter(x => x === ':id').length)]));
 const labels = new Set([...ROWS.map(x => x[0]), 'No user agent']);
 const spec = new Map();
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE']);
@@ -56,6 +62,8 @@ function dimension(host, rawMethod, raw) {
     const hit=!unsafe && routes.find(r=>r.method===m && matches(r));
     if(hit) return {template:hit.template,method,version:hit.template.match(/^\/api\/(v\d{1,2})(?:\/|$)/)?.[1]||'',documented:true,staffOnly:privatePath||!hit.isPublic};
     if(!unsafe && routes.some(r=>!r.isPublic && matches(r))) privatePath=true;
+    const own=!unsafe && (knownParts.get(host)||[]).find(matches);
+    if(own) return {template:own.template,method,version:own.template.match(/^\/api\/(v\d{1,2})(?:\/|$)/)?.[1]||'',documented:false,staffOnly:privatePath};
     // Undocumented endpoints keep only the fixed root and a literal prefix from the local route grammar.
     // Once the grammar reaches a parameter or no longer matches, all remaining components are opaque.
     const root=parts[0]?.toLowerCase();
