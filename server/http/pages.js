@@ -78,7 +78,9 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
             viewsData.aggregate({ scope: 'creator', service: 'chat', days }, { real: true, extra: { people: 1 } }),
             viewsData.aggregate({ scope: 'creator', service: 'chat', days, by_day: 1 }, { real: true }),
         ]).then(([totalsAns, dailyAns]) => totalsAns || dailyAns
-            ? { totals: (totalsAns && totalsAns.totals) || {}, people: totalsAns ? totalsAns.people || null : null, daily: (dailyAns && dailyAns.rows) || [] }
+            ? { totals: (totalsAns && totalsAns.totals) || {}, people: totalsAns ? totalsAns.people || null : null,
+                // Media returns scope-grouped rows separately from the requested UTC day series.
+                daily: Array.isArray(dailyAns?.daily) ? dailyAns.daily : [], observedAt: dailyAns?.computed_at || null }
             : null).catch(() => null) : null;
         const chartTime = now();
         const overview = overviewRange ? { range: overviewRange,

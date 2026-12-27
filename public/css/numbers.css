@@ -1,0 +1,28 @@
+/* Numbers only: use the whole room, not the width of the story pages. */
+.rp-numbers .rp-wrap { max-width: none; }
+.rp-numbers .rp-metric-grid { grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); margin: 12px 0; }
+.rp-metric-grid .rp-tile { min-height: 120px; }
+.rp-metric-grid .rp-tile-v { overflow-wrap: anywhere; font-size: clamp(1.35rem, 3vw, 1.8rem); }
+.rp-metric-grid .rp-tile .rp-spark { position: static; width: 100%; height: 34px; margin-top: auto; }
+.rp-numbers .rp-daily-chart { margin-top: 12px; }
+.rp-daily-chart svg { height: clamp(160px, 24vw, 260px); }
+.rp-daily-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 10px; font-size: .85rem; color: var(--text-secondary); }
+.rp-daily-legend span { display: flex; align-items: center; gap: 6px; }
+.rp-daily-legend i { display: inline-block; width: 16px; }
+.rp-daily-bar-key { height: 10px; border-radius: 2px; background: var(--room-accent); }
+.rp-daily-line-key { border-top: 2px solid var(--text-primary); }
+.rp-daily-people, .rp-daily-people-dot { fill: none; stroke: var(--text-primary); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linecap: round; }
+.rp-daily-people-dot { fill: var(--bg-card); }
+.rp-daily-people.rp-chart-pace, .rp-daily-people-dot.rp-chart-pace { stroke: var(--text-primary); }
+.rp-daily-chart rect.rp-daily-hit { fill: transparent; opacity: 1; }
+.rp-daily-target:focus { outline: none; }
+.rp-daily-target:focus-visible .rp-daily-hit { stroke: var(--text-primary); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.rp-number-details { margin-top: 10px; }
+.rp-number-details summary { display: list-item; padding: 12px 10px; min-height: 44px; cursor: pointer; font-weight: 700; color: var(--text-primary); border-radius: 8px; }
+.rp-number-details summary:focus-visible { outline: 2px solid var(--room-accent); outline-offset: 2px; }
+.rp-number-details .rp-table, .rp-number-details .rp-fine { margin-top: 6px; }
+.rp-number-details .rp-quiet-days > span { grid-column: 1 / -1; color: var(--text-muted); font-weight: 650; }
+@media (max-width: 699px) {
+    .rp-numbers .rp-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rp-metric-grid .rp-tile { padding: 12px; min-height: 104px; }
+}
