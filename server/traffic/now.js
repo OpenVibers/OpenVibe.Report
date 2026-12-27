@@ -58,8 +58,11 @@ function createNowWindow({ windowMs = WINDOW_MS, heavyRpm = HEAVY_RPM, now = () 
     function activity({ limit = 50 } = {}) {
         const at = now();
         const totals = new Map();
+        // A minute is counted only while the whole of it is inside the window: a bucket that began before the window
+        // may hold requests that have already expired, and those must never lift a page group over the public line.
         for (const [minute, pages] of pageBeats) {
             if (minute + MINUTE <= at - windowMs) { pageBeats.delete(minute); continue; }
+            if (minute < at - windowMs) continue;
             for (const [key, requests] of pages) totals.set(key, (totals.get(key) || 0) + requests);
         }
         return { read_at: new Date(at).toISOString(), window_minutes: Math.round(windowMs / MINUTE),

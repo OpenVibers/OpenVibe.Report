@@ -832,7 +832,7 @@ function statsLive(activity, bots) {
 <p class="rp-lede">The last ${exact(activity.window_minutes)} minutes of page requests from browsers, grouped by site and page. Groups below five requests stay hidden. A request is not a person. We do not count how many people are here now or how they move between pages.</p></header>
 <section><h2>Pages receiving requests</h2><p class="rp-fine">Read <time id="rp-live-read">${esc(activity.read_at)}</time> UTC. Refreshes every 15 seconds while open.</p>
 <ol id="rp-live-pages" class="rp-overview-list">${rows || '<li>No public count yet; small counts stay hidden.</li>'}</ol></section>
-<section><h2>Bot requests</h2><p class="rp-fine">The same recent window, kept apart from browser requests.</p><ol class="rp-overview-list">${botRows || '<li>No recent bot requests counted.</li>'}</ol></section>
+<section><h2>Bot requests</h2><p class="rp-fine">The same recent window, kept apart from browser requests.</p><ol id="rp-live-bots" class="rp-overview-list">${botRows || '<li>No recent bot requests counted.</li>'}</ol></section>
 <section><h2>Download these requests</h2><p>Page requests: <a href="/api/v1/analytics/live?table=pages">JSON</a> · <a href="/api/v1/analytics/live?table=pages&amp;format=csv">CSV</a></p>
 <p>Bot requests: <a href="/api/v1/analytics/live?table=bots">JSON</a> · <a href="/api/v1/analytics/live?table=bots&amp;format=csv">CSV</a></p></section>
 <script src="${esc(asset('js/stats-live.js'))}" defer></script>`;
