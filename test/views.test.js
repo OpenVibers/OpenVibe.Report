@@ -67,7 +67,7 @@ const views = require('../server/views');
         },
     });
     assert.ok(chatHtml.includes('id="rp-chat-h"') && chatHtml.includes('Lurkers'), 'the Chat section with the split');
-    assert.ok(chatHtml.includes('>6</b><span>Lurkers</span>') && chatHtml.includes('2026-12-16'), 'window lurkers and the daily rows');
+    assert.ok(chatHtml.includes('class="rp-tile-l">Lurkers</span><b class="rp-tile-v">6</b>') && chatHtml.includes('datetime="2026-12-16">Wed, Dec 16</time>'), 'window lurkers and the daily rows');
     assert.ok(!html.includes('id="rp-chat-h"'), 'no Chat answer: no section, never a zero');
 
     // Email (plan §AB.38): Network's open numbers' email part, by kind in words and by day; nothing when nothing was sent.
@@ -75,7 +75,7 @@ const views = require('../server/views');
         by_kind: [{ kind: 'Operator alert', sent: 284, failed: 0 }, { kind: 'Email check <b>x</b>', sent: 2, failed: 2 }],
         daily: [{ day: '2026-11-13', sent: 40, failed: 0 }, { day: '2026-11-14', sent: 246, failed: 2 }] } }, days: 7 });
     assert.ok(mailHtml.includes('id="email"') && mailHtml.includes('>Email</h2>'), 'an Email section, linkable as #email');
-    assert.ok(mailHtml.includes('<b>286</b><span>Sent</span>') && mailHtml.includes('<b>2</b><span>Failed</span>') && mailHtml.includes('<b>99.3%</b><span>Sent OK</span>'));
+    assert.ok(mailHtml.includes('class="rp-tile-l">Sent</span><b class="rp-tile-v">286</b>') && mailHtml.includes('class="rp-tile-l">Failed</span><b class="rp-tile-v">2</b>') && mailHtml.includes('class="rp-tile-l">Sent OK</span><b class="rp-tile-v">99.3%</b>'));
     assert.ok(mailHtml.includes('Operator alert') && mailHtml.includes('Email check &lt;b&gt;x&lt;/b&gt;'), 'kinds in words, as text');
     assert.ok(mailHtml.includes('Emails sent a day'), 'a bar a day');
     assert.ok(!views.stats({ stats: { totals: {}, window_days: 7, sites: [], email: { sent: 0, failed: 0, by_kind: [], daily: [] } }, days: 7 }).includes('id="email"'), 'nothing sent: no section');
