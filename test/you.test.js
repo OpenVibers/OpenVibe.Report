@@ -62,7 +62,7 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
             };
         },
     };
-    const t = await boot({ sso, analytics, aiUsage });
+    const t = await boot({ sso, analytics, aiUsage, billing: { paymentsOpen: async () => true } });
     try {
         await check('signed out: what it is, a sign-in back to /you, private and not indexed', async () => {
             const r = await t.get('/you');
@@ -80,7 +80,7 @@ const goosely = token({ sub: '7', subject_id: 'usr_01JTESTGOOSELY0000000000000',
             assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
             assert.deepStrictEqual(asked[asked.length - 1], ['goosely', 7], 'their own channel, the asked window');
             const html = r.text;
-            assert.ok(html.includes('In the last 7 days, goosely, you streamed 3 times for 3 h, with up to 41 viewers at once, drew 230 chat messages from 9 people, received 2 payments in Vibes and were written up in The Rundown 1 time.'), 'the sentence');
+            assert.ok(html.includes('In the last 7 days, goosely, you streamed 3 times for 3 h, with up to 41 viewers at once, had 230 chat messages from 9 people, received 2 payments in Vibes and were written up in The Rundown 1 time.'), 'the sentence');
             assert.ok(html.includes('<h2 id="rp-you-st">Your streams</h2>') && html.includes('Most at once'));
             assert.ok(html.includes('href="/after-show/7"'), 'their after-show reports');
             assert.ok(html.includes('2 payments in Vibes reached you') && html.includes('https://billing.openvibe.network/'), 'money says where the amounts are');
