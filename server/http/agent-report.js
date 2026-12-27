@@ -20,7 +20,7 @@ function csv(data){
 }
 function mount(r,{store,json=false}){
     const handle=opts=>async(req,res)=>{
-        const options={...opts,site:req.params.site,template:req.params.template,agent:req.params.agent};
+        const options={...opts,site:req.params.site,template:req.params.template,agent:req.params.agent,html:!json&&!['csv','json'].includes(req.query.format)};
         if(options.staff){
             res.set('Cache-Control','private, no-store').set('X-Robots-Tag','noindex, nofollow');
             if(!req.user||!staff.can(req.user,'staff.site.view'))return res.status(req.user?403:401).send('Staff sign-in required.');
