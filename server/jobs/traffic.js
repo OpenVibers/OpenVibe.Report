@@ -11,33 +11,46 @@ const { createVerifier } = require('../traffic/verify');
 
 function createTrafficJobs({ config = {}, store = null, log = console, collector = null } = {}) {
     const cfg = config.jobs || {};
-    const c = collector || (store ? createTrafficCollector({ store, file: cfg.trafficLog, verify: createVerifier(), log }) : null);
-    let timer = null;
+    const c = collector || (store ? createTrafficCollector({ store, file: cfg.trafficLog, verify: createVerifier(), log, landings: config.trafficLandings === true }) : null);
+    let timer = null, first = null, active = null;
+    let stopping = false;
     let lastPrune = 0;
 
     async function runOnce() {
         if (!c) return { skipped: 'no_database' };
         if (config.drill) return { skipped: 'drill' };
         if (cfg.enabled === false) return { skipped: 'disabled' };
-        const out = await c.runOnce();
-        if (Date.now() - lastPrune > 24 * 60 * 60 * 1000 && !out.skipped) {
-            lastPrune = Date.now();
-            await c.prune(cfg.trafficRetentionDays || 400).catch(() => {});
-        }
-        return out;
+        if (stopping) return { skipped: 'stopped' };
+        if (active) return { skipped: 'running' };
+        active = (async () => {
+            const out = await c.runOnce();
+            if (!stopping && Date.now() - lastPrune > 24 * 60 * 60 * 1000 && !out.skipped && !out.error) {
+                lastPrune = Date.now();
+                await c.prune(cfg.trafficRetentionDays || 400).catch(() => {});
+            }
+            return out;
+        })().finally(() => { active = null; });
+        return active;
     }
 
     function start() {
         if (timer || !c || config.drill || cfg.enabled === false || !cfg.trafficLog) return null;
+        stopping = false;
         const every = Math.max(15_000, Number(cfg.trafficIntervalMs) || 60_000);
         timer = setInterval(() => { runOnce().catch(() => {}); }, every);
         if (typeof timer.unref === 'function') timer.unref();
-        const first = setTimeout(() => { runOnce().catch(() => {}); }, 5_000);
+        first = setTimeout(() => { first = null; runOnce().catch(() => {}); }, 5_000);
         if (typeof first.unref === 'function') first.unref();
         return timer;
     }
 
-    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    async function stop() {
+        stopping = true;
+        if (timer) { clearInterval(timer); timer = null; }
+        if (first) { clearTimeout(first); first = null; }
+        if (c && typeof c.stop === 'function') await c.stop();
+        if (active) await active;
+    }
 
     return { start, stop, runOnce };
 }

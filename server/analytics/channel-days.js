@@ -24,7 +24,7 @@
  * (./raw-events creatorErased), so a stream that ends after the deletion adds nothing back: not its stream row, its
  * raw copy or its day counts. Ingest shares the lock, so a stream racing the deletion either commits first and is
  * erased with the rest, or waits and is refused. Deletions applied before this release lost their stream rows and raw
- * copies to migrations/0026 first; migrations/0027_channel_days_erased.sql erases the day counts those streams left.
+ * copies to migrations/0026 first; migrations/0031_channel_days_erased.sql erases the day counts those streams left.
  *
  * A failed read throws and the whole erase rolls back to be redelivered; nothing is read as "no one".
  */

@@ -28,11 +28,13 @@ const views = require('../server/views');
     assert.strictEqual(calls.length, 1, 'a second read is cached');
     const top = await client.top(7);
     assert.strictEqual(top.items.rows.length, 1);
-    assert.ok(calls.length >= 2);
+    assert.strictEqual(top.sites.rows.length, 1);
+    assert.deepStrictEqual(Object.keys(top).sort(), ['days', 'items', 'sites']);
+    assert.deepStrictEqual(calls.slice(1).map((url) => new URL(url).searchParams.get('scope')).sort(), ['item', 'site']);
     const down = createViewsClient({ config: { mediaUrl: 'http://offline.test' }, fetchImpl });
     assert.strictEqual(await down.creator('nadia', 7), null, 'a source that does not answer is null, not a zero');
 
-    // The room's tables show each dimension's numbers and the preview share.
+    // The room's tables show public dimensions and the preview share, even if a stale caller passes creator rows.
     const html = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
         days: 7,
@@ -43,22 +45,29 @@ const views = require('../server/views');
         },
     });
     assert.ok(html.includes('Views and engaged viewers'), 'the room has a views section');
-    assert.ok(html.includes('Top items') && html.includes('Top creators') && html.includes('By site'));
-    assert.ok(html.includes('From previews') && html.includes('50%'), 'the Feed share is the number Media gave');
+    assert.ok(html.includes('Top items') && html.includes('Site engagement is in the site table below.'));
+    assert.ok(!html.includes('Top creators') && !html.includes('rp-v-creator'));
+    const legacyOnly = views.stats({
+        stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
+        days: 7,
+        views: { creators: source },
+    });
+    assert.ok(!legacyOnly.includes('id="rp-views-h"'), 'creator rows alone do not leave an empty summary heading');
+    assert.ok(html.includes('From previews') && html.includes('60'), 'the Feed preview count is the number Media gave');
     assert.ok(html.includes('Peak live'));
 
     // Chat (12-16): the window split and the days, counts only; no answer, no section (never a zero).
     const chatHtml = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
-        days: 7,
+        days: 7, chartNow:Date.parse('2026-12-17T12:00:00Z'),
         chatViews: {
             totals: { opens: 40 },
             people: { total: 9, new: 4, returning: 5, chat: { chatters: 3, lurkers: 6 } },
             daily: [{ day: '2026-12-16', opens: 10, people: 2, chats: 1 }, { day: '2026-12-15', opens: 30, people: 7, chats: 2 }],
         },
     });
-    assert.ok(chatHtml.includes('id="rp-chat-h"') && chatHtml.includes('Lurkers'), 'the Chat section with the split');
-    assert.ok(chatHtml.includes('>6</b><span>Lurkers</span>') && chatHtml.includes('2026-12-16'), 'window lurkers and the daily rows');
+    assert.ok(chatHtml.includes('id="rp-chat-h"') && chatHtml.includes('Only read'), 'the Chat section with the split');
+    assert.ok(chatHtml.includes('class="rp-tile-l">Only read</span><b class="rp-tile-v">6</b>') && chatHtml.includes('datetime="2026-12-16">Wed, Dec 16</time>'), 'window lurkers and the daily rows');
     assert.ok(!html.includes('id="rp-chat-h"'), 'no Chat answer: no section, never a zero');
 
     // Email (plan §AB.38): Network's open numbers' email part, by kind in words and by day; nothing when nothing was sent.
@@ -66,7 +75,7 @@ const views = require('../server/views');
         by_kind: [{ kind: 'Operator alert', sent: 284, failed: 0 }, { kind: 'Email check <b>x</b>', sent: 2, failed: 2 }],
         daily: [{ day: '2026-11-13', sent: 40, failed: 0 }, { day: '2026-11-14', sent: 246, failed: 2 }] } }, days: 7 });
     assert.ok(mailHtml.includes('id="email"') && mailHtml.includes('>Email</h2>'), 'an Email section, linkable as #email');
-    assert.ok(mailHtml.includes('<b>286</b><span>Sent</span>') && mailHtml.includes('<b>2</b><span>Failed</span>') && mailHtml.includes('<b>99.3%</b><span>Sent OK</span>'));
+    assert.ok(mailHtml.includes('class="rp-tile-l">Sent</span><b class="rp-tile-v">286</b>') && mailHtml.includes('class="rp-tile-l">Failed</span><b class="rp-tile-v">2</b>') && mailHtml.includes('class="rp-tile-l">Sent OK</span><b class="rp-tile-v">99.3%</b>'));
     assert.ok(mailHtml.includes('Operator alert') && mailHtml.includes('Email check &lt;b&gt;x&lt;/b&gt;'), 'kinds in words, as text');
     assert.ok(mailHtml.includes('Emails sent a day'), 'a bar a day');
     assert.ok(!views.stats({ stats: { totals: {}, window_days: 7, sites: [], email: { sent: 0, failed: 0, by_kind: [], daily: [] } }, days: 7 }).includes('id="email"'), 'nothing sent: no section');
@@ -76,7 +85,7 @@ const views = require('../server/views');
     assert.ok(channel.includes('Views and engaged viewers'), 'a creator page shows their numbers');
 
     // The API answers from the same source.
-    const fake = { item: async () => source, creator: async () => source, site: async () => source, top: async () => ({ items: source, creators: source, sites: source }) };
+    const fake = { item: async () => source, creator: async () => source, site: async () => source, top: async () => ({ days: 30, items: source, sites: source }) };
     const app = express();
     app.use('/api/v1', require('../server/http/api').createApi({ viewsData: fake, network: null, live: null, config: {} }));
     const server = http.createServer(app);
@@ -89,6 +98,7 @@ const views = require('../server/views');
     assert.strictEqual(r.status, 200);
     r = await fetch(`${base}/views/top?days=30`);
     assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(Object.keys(await r.json()).sort(), ['days', 'items', 'sites']);
     r = await fetch(`${base}/views?scope=item&id=42`);
     assert.strictEqual(r.status, 404);
     server.close();

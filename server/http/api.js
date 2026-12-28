@@ -41,6 +41,7 @@ const sharing = require('../sharing');
 const viewsNumbers = require('../views-numbers');
 const viewsDocs = require('../views-docs');
 const { createViewsTop, siteIdOf, clampLimit } = require('../data/views-top');
+const { createAnalyticsExport, COLUMNS, csv } = require('../analytics/export');
 
 const CACHE = 'public, max-age=120';
 
@@ -130,7 +131,7 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         return res.json(out);
     });
 
-    // The three dimensions the room's tables use, in one answer (items, creators, sites) — and, with ?site=, the
+    // The two public dimensions the room's tables use, in one answer (items, sites) — and, with ?site=, the
     // site's most-viewed items (public views; people only for the caller's own items or an admin). Public answers are
     // cached 60 s keyed by site, days and limit; an answer carrying real numbers is private, no-store.
     r.get('/views/top', async (req, res) => {
@@ -267,12 +268,25 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         res.set('Cache-Control', 'public, max-age=60').set('Access-Control-Allow-Origin', '*').json(out);
     };
     // ?sort=bytes ranks the bot list by bandwidth before its limit (requests otherwise); bots_sort and bots_count say how.
+    require('./agent-report').mount(r,{store:trafficStore,json:true});
     r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days, sort: req.query.sort })));
     // The last ten minutes of bots, busiest first (server/traffic/now.js): what /traffic's "Right now" shows.
     r.get('/traffic/now', (req, res) => {
         const recent = require('../traffic/now').shared;
         res.set('Cache-Control', 'public, max-age=30').set('Access-Control-Allow-Origin', '*')
             .json({ window_minutes: Math.round(recent.windowMs / 60000), heavy_rpm: recent.heavyRpm, bots: recent.top({ limit: 50 }) });
+    });
+    r.get('/analytics/live', (req, res) => {
+        const recent = require('../traffic/now').shared;
+        const body = { ...recent.activity(), bots: recent.top({ limit: 8 }).map(({ host, who, requests }) => ({ host, who, requests })) };
+        const table = req.query.table == null ? null : String(req.query.table);
+        if (table && table !== 'pages' && table !== 'bots') return problem(req, res, 400, 'report.invalid_table', 'Choose pages or bots.');
+        res.set('Cache-Control', 'public, max-age=10');
+        const name = table || 'pages';
+        if (req.query.format === 'csv') return res.type('text/csv; charset=utf-8')
+            .set('Content-Disposition', `attachment; filename="report-live-${name}.csv"`)
+            .send(csv(body[name], name === 'bots' ? ['host', 'who', 'requests'] : ['host', 'path', 'requests']));
+        return res.json(table ? { read_at: body.read_at, window_minutes: body.window_minutes, table, rows: body[table] } : body);
     });
     // The last hour a minute at a time (12-13): /traffic's Live chart refreshes from this every 15 s.
     r.get('/traffic/live', (req, res) => {
@@ -297,6 +311,27 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!stats) return notFound(req, res, 'report.stats_not_found', 'The open numbers did not answer for this window.');
         return res.json(stats);
     });
+
+    const exports = createAnalyticsExport({ network, analytics, viewsData, store: trafficStore, now });
+    const analyticsAnswer = (id = null) => async (req, res) => {
+        let body;
+        try { body = await exports.material(req.query, id == null ? null : String(req.params.id || '')); }
+        catch (err) {
+            if (err instanceof RangeError) return problem(req, res, 400, 'report.invalid_period', err.message);
+            throw err;
+        }
+        if (!body) return notFound(req, res, 'report.analytics_not_found', 'The analytics source did not answer for this period or site.');
+        const table = req.query.table == null ? null : String(req.query.table);
+        if (table && !Object.hasOwn(body.tables, table)) return problem(req, res, 400, 'report.invalid_table', 'Choose a table shown in this answer.');
+        if (req.query.format === 'csv') {
+            if (!table) return problem(req, res, 400, 'report.table_required', 'Choose a table for CSV.');
+            return res.type('text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="report-${table}.csv"`)
+                .send(csv(body.tables[table], COLUMNS[table]));
+        }
+        return res.json(table ? { period: body.period, source_at: body.source_at, table, rows: body.tables[table] } : body);
+    };
+    r.get('/analytics/overview', analyticsAnswer());
+    r.get('/analytics/sites/:id', analyticsAnswer('site'));
 
     // The front door's five things people do now (plan L43): ranked from Report's own tables. Public and aggregate
     // only; a tool is a destination beside a site. Five-minute memo, so this answer is cheap for every reader.

@@ -23,6 +23,8 @@
  */
 const SERVICE = 'report';
 const KIND = 'session-report';
+/** A person's saved Report view (server/report-views.js): the same four audiences, starting as Only me. */
+const VIEW_KIND = 'report-view';
 /** The old column's three words, mapped 1:1 onto the four audiences (design, "How each product moves"). */
 const FROM_VISIBILITY = { private: 'private', unlisted: 'link', public: 'public' };
 /** And back: what the old column says for an audience. 'people' has no old word; Only me is the safe one. */
@@ -68,6 +70,8 @@ function sdk() {
  * hourly sweep is the backstop.
  */
 async function defaultAudienceChange(ref, audience, tx) {
+    // A Report view is never in Search or IndexNow: only session reports are.
+    if (ref && ref.kind && ref.kind !== KIND) return;
     try {
         const index = require('./search-index').instance && require('./search-index').instance();
         if (index && typeof index.syncReport === 'function') await index.syncReport(ref.id, audience, tx);
@@ -155,11 +159,11 @@ function viewerOf(user) {
  * Register a report the moment it is written, with the audience its visibility means. An existing row is left alone
  * (the owner's choice in the sheet wins over the write's default) and the answer says whether this call made the row.
  */
-async function register(id, owner, visibility) {
+async function register(id, owner, visibility, kind = KIND) {
     const shares = sdk();
     if (!shares || !owner) return false;
     try {
-        await shares.register({ service: SERVICE, kind: KIND, id: String(id) }, {
+        await shares.register({ service: SERVICE, kind, id: String(id) }, {
             owner_subject: { type: 'user', id: String(owner) },
             audience: audienceFor(visibility),
         });
@@ -176,12 +180,12 @@ async function register(id, owner, visibility) {
  * May this viewer open the report? The share row decides. Without the sharing system (an old release, or no database)
  * the old column decides, so nothing that worked stops working — and nothing hidden opens.
  */
-async function canView(viewer, report) {
+async function canView(viewer, report, kind = KIND) {
     if (!report) return false;
     const shares = sdk();
     if (shares) {
         try {
-            return await shares.canView(viewer || null, { service: SERVICE, kind: KIND, id: String(report.id) });
+            return await shares.canView(viewer || null, { service: SERVICE, kind, id: String(report.id) });
         } catch (err) {
             console.warn(`[Sharing] the access check for ${report.id} failed: ${err.message}`);
             // A failing check is never an open door: fall through to the column.
@@ -193,30 +197,37 @@ async function canView(viewer, report) {
     return Boolean(id && id === report.owner);
 }
 
-/** The audience a report has now: the share row's, else the column's. */
-async function audienceOf(report) {
+/**
+ * The audience a report has now: the share row's, else the column's. With `strict`, a lookup that failed answers null
+ * instead of the column's word: a Report view has no column, and "Only you" there would be a guess said as a fact.
+ */
+async function audienceOf(report, kind = KIND, { strict = false } = {}) {
     if (!report) return 'private';
-    const row = await shareRow(report.id);
+    let row = null;
+    try { row = await readShareRow(report.id, kind); } catch { if (strict) return null; }
     if (row && AUDIENCES.includes(row.audience)) return row.audience;
     return audienceFor(report.visibility);
 }
 
-/** The raw share row (audience and revision), or null when the report has none. */
-async function shareRow(id) {
+/** The share row, or null when there is none; a failed lookup throws. */
+async function readShareRow(id, kind) {
     if (!state.store || !state.store.db) return null;
-    try {
-        return await state.store.db.maybe('SELECT audience, revision FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3',
-            [SERVICE, KIND, String(id)]);
-    } catch { return null; }
+    return state.store.db.maybe('SELECT audience, revision FROM shares WHERE service = $1 AND kind = $2 AND resource_id = $3',
+        [SERVICE, kind, String(id)]);
+}
+
+/** The raw share row (audience and revision), or null when the report has none. */
+async function shareRow(id, kind = KIND) {
+    try { return await readShareRow(id, kind); } catch { return null; }
 }
 
 /** The people a report is shared with, as subject ids (the count the owner's chip shows). */
-async function memberSubjects(id) {
+async function memberSubjects(id, kind = KIND) {
     if (!state.store || !state.store.db) return [];
     try {
         const rows = await state.store.db.many(`SELECT subject->>'id' AS id FROM share_members
             WHERE service = $1 AND kind = $2 AND resource_id = $3 AND (expires_at IS NULL OR expires_at > NOW())`,
-            [SERVICE, KIND, String(id)]);
+            [SERVICE, kind, String(id)]);
         return rows.map((r) => r.id).filter(Boolean);
     } catch { return []; }
 }
@@ -226,6 +237,10 @@ async function describe(ref) {
     let base = 'https://openvibe.report';
     try { base = String(require('./config').load().baseUrl || base).replace(/\/+$/, ''); } catch { /* the default */ }
     const db = state.store && state.store.db;
+    if (ref.kind === VIEW_KIND) {
+        const view = db ? await db.maybe('SELECT name FROM report_views WHERE id = $1', [String(ref.id)]).catch(() => null) : null;
+        return { title: view && view.name ? view.name : 'A Report view', link: `${base}/reports/${encodeURIComponent(String(ref.id))}`, roles: ['viewer'], transferable: false };
+    }
     const row = db ? await db.maybe('SELECT task_title FROM report_sessions WHERE id = $1', [String(ref.id)]).catch(() => null) : null;
     return {
         title: row && row.task_title ? row.task_title : 'A session report',
@@ -251,7 +266,7 @@ async function flushDeliveries() {
 }
 
 module.exports = {
-    SERVICE, KIND, AUDIENCES, FROM_VISIBILITY, TO_VISIBILITY,
+    SERVICE, KIND, VIEW_KIND, AUDIENCES, FROM_VISIBILITY, TO_VISIBILITY,
     init, available, register, canView, audienceOf, shareRow, memberSubjects, describe, router, flushDeliveries, isPublicReport,
     visibilityFor, audienceFor, viewerOf,
     _reset() { state = { store: null, shares: null, loaded: false, network: null, events: null, notify: null, onAudienceChange: null, onPublic: null }; _events = null; },

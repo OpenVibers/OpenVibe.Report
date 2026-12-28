@@ -158,6 +158,7 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 /* 6 touch targets (2026-10-29): chips are 44 px tall; the two headlines and section link gain vertical-only hit areas. */
 @media (pointer: coarse) {
   .rp-chips a, .rp-act .rp-btn { min-height: 44px; }
+  .rp-tabs a { display: inline-flex; align-items: center; min-height: 44px; }
   .rp-lead h2 a { position: relative; }
   .rp-lead h2 a::after { content: ''; position: absolute; left: 0; right: 0; top: -11px; bottom: -11px; }
   .rp-more { position: relative; }
@@ -683,3 +684,10 @@ html[data-ov-motion=off] .rp-vw-step-bar span, html[data-ov-motion=off] .rp-vw-s
 .rp-vw-h-slot { flex: 1 1 0; min-width: 0; }
 .rp-vw-h.rp-chart-pace { min-height: 2px; border: 1px dashed var(--room-accent); background: transparent; }
 .rp-pace-note { margin: 8px 0 0; font-size: .78rem; color: var(--text-secondary, #96a7c2); }
+
+/* Report views (/reports): the editor's section boxes are full 44 px rows; the fieldset is plain. */
+.rp-rv-form fieldset { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.rp-rv-form legend { padding: 0 0 4px; color: var(--text-muted, #7386a3); font-size: .9rem; }
+.rp-rv-form .ovk-check { min-height: 44px; align-items: center; cursor: pointer; }
+.rp-rv-form .ovk-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--room-accent); }
+.rp-rv-act .rp-btn { min-height: 44px; }

@@ -90,11 +90,11 @@ function statsFixture() {
         assert.deepStrictEqual([tiny.opens_24h, tiny.opens_7d, tiny.opens_prev_7d, tiny.growth_7d_pct], [null, null, null, null]);
         assert.strictEqual(tiny.score, 5, 'the score is the person (5), not 3 opens + 5');
         const quiet = body.items.find((i) => i.id === 'quiet');
-        assert.strictEqual(quiet.opens_7d, null, 'the week holding the three-view day is withheld');
-        assert.strictEqual(quiet.growth_7d_pct, null, 'and so is its growth');
+        assert.strictEqual(quiet.opens_7d, 240, 'the week is shown without the three-view day it held (243)');
+        assert.strictEqual(quiet.growth_7d_pct, 20, 'and its growth is the one between the two published weeks');
         assert.strictEqual(quiet.opens_24h, 40, 'today, without a small count, stays');
         assert.strictEqual(quiet.score, 240, 'ranked by its published days only: 243 - 240 would be the 3');
-        assert.strictEqual(quiet.reason, 'Popular this week');
+        assert.strictEqual(quiet.reason, 'Rising this week');
     };
 
     await check('the popular list withholds small opens and builds the score from published numbers only', async () => {
@@ -117,7 +117,7 @@ function statsFixture() {
         assert.ok(!JSON.stringify(await pop.popular({ limit: 20 })).includes('43'));
     });
 
-    await check('the week before and growth come from the thirty-day answer only when none of its days is withheld', async () => {
+    await check('the week before and growth come from the thirty-day answer, without a day it withholds', async () => {
         const at = (back, len, n) => Array.from({ length: len }, (_, i) => ({ day: day(back + len - 1 - i), n }));
         const monthWith = (prevWeek) => ({
             generated_at: new Date(NOW).toISOString(),
@@ -128,7 +128,9 @@ function statsFixture() {
         const clean = at(7, 7, 70);                                       // 490 before, every day published
         const small = [...at(8, 6, 81), { day: day(7), n: 3 }];          // 489 before, one day of 3
         const read = async (month) => {
-            const pop = createPopularity({ now: () => NOW, statsOf: async (days) => (days === 30 ? month : statsFixture()) });
+            const week = statsFixture();   // a seven-day answer that does not say the week before
+            for (const site of week.sites) { delete site.opens_prev_7d; delete site.growth_7d_pct; }
+            const pop = createPopularity({ now: () => NOW, statsOf: async (days) => (days === 30 ? month : week) });
             return (await pop.popular({ limit: 20 })).items.find((i) => i.id === 'live');
         };
         const shown = await read(monthWith(clean));
@@ -136,9 +138,9 @@ function statsFixture() {
         assert.strictEqual(shown.growth_7d_pct, 43);
         assert.strictEqual(shown.reason, 'Rising this week');
         const hidden = await read(monthWith(small));
-        assert.strictEqual(hidden.opens_prev_7d, null, '489 - 486 would give the withheld 3 back');
-        assert.strictEqual(hidden.growth_7d_pct, null);
-        assert.strictEqual(hidden.reason, 'Popular this week');
+        assert.strictEqual(hidden.opens_prev_7d, 486, '489 would give the withheld 3 back');
+        assert.strictEqual(hidden.growth_7d_pct, 44);
+        assert.strictEqual(hidden.reason, 'Rising this week');
         const none = await read(null);
         assert.deepStrictEqual([none.opens_prev_7d, none.growth_7d_pct], [null, null], 'no thirty-day answer: no growth, not a guess');
     });

@@ -11,6 +11,7 @@
  * series is summed from report_metric_days; a channel is aggregated from report_streams. A number that is not
  * present is null / left out, never a made-up zero.
  */
+const { publishCount } = require('./small-counts');
 const { normaliseDays } = require('../data/source');
 
 const DAY = 86_400_000;
@@ -71,7 +72,7 @@ function daySum(idx, metric, scope, id, from, to) {
     let total = 0;
     let seen = false;
     for (const [day, v] of m) {
-        if (day >= from && day <= to) { total += v.value || 0; seen = true; }
+        if (day >= from && day <= to && v.value != null) { total += v.value; seen = true; }
     }
     return seen ? total : null;
 }
@@ -101,6 +102,11 @@ async function reportStats(store, days = 30, { now = () => Date.now() } = {}) {
     const nowMs = now();
     const idx = await loadIndex(store, windowDays, nowMs);
     const w = idx.w;
+    // The open answer's sums leave a small page-view day out (small-counts.js), as OpenVibe.Network's do. That rule sees
+    // this window's days; the days before it are only in the sums made here, so they lose their one to four views here.
+    for (const [key, byDay] of idx.day) {
+        if (key.endsWith('|pageviews')) for (const [day, v] of byDay) if (day < w.currentStart) v.value = publishCount(v.value);
+    }
     const anyCurrentDay = idx.rows.some((r) => r.day >= w.currentStart && r.day <= w.currentEnd);
     if (!anyCurrentDay && !idx.winRows.length && !idx.jsonRows.length) return null;
 

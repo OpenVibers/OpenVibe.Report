@@ -5,7 +5,7 @@
  * username of the time) go with the account, through the same erase the account-events consumer runs. Every day only
  * the creator streamed on goes, whoever holds the name now; a day another person also streamed on under the name
  * stays. A stream that ends after the deletion adds nothing back (main's fence), and deletions the previous release
- * applied are backfilled by migration 0027, after 0026 erased their streams; it leaves the tombstone to eraseEarlier so
+ * applied are backfilled by migration 0031, after 0026 erased their streams; it leaves the tombstone to eraseEarlier so
  * that pass still erases the rest.
  *   node test/channel-days-erase.test.js
  */
@@ -168,10 +168,10 @@ function ended(streamId, channel, subject, startedAt, { eventId, messages = 10 }
     }
 
     // Deletions applied before this release, in the order a deploy runs: the rows are there, migration 0026 (main #502)
-    // erases the streams and raw copies of every earlier deletion, then 0027 erases the day counts they left. The
-    // database is built from the migrations numbered below 0027 only, so a later migration changes nothing here.
+    // erases the streams and raw copies of every earlier deletion, then 0031 erases the day counts they left. The
+    // database is built from the migrations numbered below 0031 only, so a later migration changes nothing here.
     const MIGRATIONS = path.join(__dirname, '..', 'migrations');
-    const MINE = '0027_channel_days_erased.sql';
+    const MINE = '0031_channel_days_erased.sql';
     const below = fs.mkdtempSync(path.join(require('os').tmpdir(), 'report-0027-'));
     for (const f of fs.readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql') && n < MINE)) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(below, f));
     const old = await createTestDb({ migrations: below, store: process.env.REPORT_TEST_STORE || 'pglite', service: 'report', max: 4 });
@@ -185,7 +185,7 @@ function ended(streamId, channel, subject, startedAt, { eventId, messages = 10 }
     const Y = ids.newId('user');
     const Z = ids.newId('user');
     try {
-        await check('a deletion the previous release applied is backfilled once by migration 0027, after 0026 erased its streams', async () => {
+        await check('a deletion the previous release applied is backfilled once by migration 0031, after 0026 erased its streams', async () => {
             // X deleted under a release before the erasure fences: the SDK erased its table map and recorded the
             // deletion, the channel day counts and X's stats snapshot stayed and no tombstone was written. B also
             // streamed under X's name on one of X's days, and Y never was deleted.

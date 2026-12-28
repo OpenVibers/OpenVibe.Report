@@ -19,8 +19,8 @@ const { testDb } = require('./helpers/db');
     }
     console.log('ok - no two migrations share a number');
 
-    // The real migrator over the real folder: it throws on a shared number, and the AI meter's evidence columns
-    // (plan 107) land after main's session report unread mark.
+    // The real migrator over the real folder: it throws on a shared number, the AI meter's evidence columns
+    // (plan 107) land after main's session report unread mark, and the traffic landings table (plan 108) after both.
     const t = await testDb();
     try {
         const cols = await t.db.prepare(`SELECT column_name FROM information_schema.columns
@@ -30,6 +30,14 @@ const { testDb } = require('./helpers/db');
         const unread = await t.db.prepare(`SELECT COUNT(*)::int AS n FROM information_schema.columns
             WHERE table_name = 'report_sessions' AND column_name = 'owner_unread'`).get();
         assert.strictEqual(unread.n, 1, 'main\'s 0021 ran too');
+        // Plan 108's landing counts come after main's 0023-0027 (0028), so the table exists beside theirs.
+        const landings = await t.db.prepare(`SELECT COUNT(*)::int AS n FROM information_schema.tables
+            WHERE table_name = 'report_traffic_landings'`).get();
+        assert.strictEqual(landings.n, 1, 'the traffic landings migration ran');
+        const mains = await t.db.prepare(`SELECT table_name FROM information_schema.tables
+            WHERE table_name IN ('report_erased_subjects', 'report_session_revisions', 'report_views') ORDER BY table_name`).all();
+        assert.deepStrictEqual(mains.map((r) => r.table_name), ['report_erased_subjects', 'report_session_revisions', 'report_views'],
+            'main\'s 0023, 0025 and 0027 ran too');
     } finally { await t.close(); }
     console.log('ok - the SDK migrator runs the folder');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -361,7 +361,9 @@ function curve(buckets) {
 
 /**
  * Bots by day (Media's aggregate by_day, real answers): a sparkline beside the crawler names, only when every day
- * carries Media's own bot_views — never a made-up zero for a day Media did not answer.
+ * carries Media's own bot_views — never a made-up zero for a day Media did not answer. Media answers only the days that
+ * have a row, so the line sits on the window's calendar (as Day by day does): a missing day breaks the line and is
+ * counted in the note, and the axis names the whole window.
  */
 function botsSpark(doc, chartNow) {
     const rows = (doc.by_day || []).filter((r) => r && r.day);
@@ -369,9 +371,20 @@ function botsSpark(doc, chartNow) {
     const points = rows.map((r) => ({ day: r.day, n: Math.max(0, num(r.bot_views)) }));
     const total = points.reduce((a, p) => a + p.n, 0);
     const legend = chartPace.todayNote(points.map((p) => chartPace.bucket(p.day, { chartNow })));
+    // Undated or repeated days cannot be placed (null): the answered order stays, and no gap is claimed. A row Media sent
+    // without a day was dropped above, so it is judged on the original answer: one undated row keeps the whole line in
+    // the answered order, never a calendar that would call its day blank.
+    const undated = (doc.by_day || []).some((r) => r && !r.day);
+    const cal = undated ? null : calendar(rows, doc);
+    // A day not yet begun (or today before its first quarter) is not a gap: Media could not have counted it yet.
+    const blank = cal ? cal.filter((s) => !s.row && chartPace.visible(chartPace.bucket(s.day, { chartNow }))).length : 0;
+    const gaps = blank ? `Blank: ${blank} ${blank === 1 ? 'day' : 'days'} with no count from Media.` : '';
+    const first = cal ? cal[0].day : rows[0].day, last = cal ? cal[cal.length - 1].day : rows[rows.length - 1].day;
+    const line = daySpark(points, { pace: { chartNow }, label: 'Bots by day', preserve: true, separator: ', ', slots: cal && cal.map((s) => s.day), note: gaps,
+        describe: (p) => `${p.day}: ${exact(p.value)} ${p.value === 1 ? 'look' : 'looks'}` });
     return `<figure class="rp-vw-botspark"><figcaption><b>Bots</b><span>${exact(total)} ${total === 1 ? 'look' : 'looks'} by day</span></figcaption>
-${daySpark(points, { pace: { chartNow }, label: 'Bots by day', preserve: true, separator: ', ', describe: (p) => `${p.day}: ${exact(p.value)} ${p.value === 1 ? 'look' : 'looks'}` })}
-<div class="rp-vw-botspark-days" aria-hidden="true"><span>${esc(rows[0].day)}</span><span>${esc(rows[rows.length - 1].day)}</span></div>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}</figure>`;
+${line}
+<div class="rp-vw-botspark-days" aria-hidden="true"><span>${esc(first)}</span><span>${esc(last)}</span></div>${legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}${gaps ? `<p class="rp-pace-note rp-vw-gaps">${esc(gaps)}</p>` : ''}</figure>`;
 }
 
 function crawlers(doc, { daySpark = false, chartNow } = {}) {

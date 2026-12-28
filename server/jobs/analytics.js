@@ -19,17 +19,21 @@ const rawEvents = require('../analytics/raw-events');
 function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, network = null, now = () => Date.now(), log = console } = {}) {
     const cfg = config.jobs || {};
     const timers = [];
+    let stopping = false;
     let ingestBusy = false;
     let shadowBusy = false;
     let pruneBusy = false;
 
     async function runIngest() {
-        if (!analytics || ingestBusy) return null;
+        if (stopping || !analytics || ingestBusy) return null;
         ingestBusy = true;
         try {
             const out = [];
-            for (const days of cfg.ingestWindows || [7, 30, 90]) out.push(await analytics.ingestNetwork({ days }));
-            if (out.every((x) => x && x.ok === false && x.reason === 'network_did_not_answer')) log.warn('[OpenVibe.Report] ingest: Network did not answer; keeping the last numbers');
+            for (const days of cfg.ingestWindows || [7, 30, 90]) {
+                if (stopping) break;
+                out.push(await analytics.ingestNetwork({ days }));
+            }
+            if (out.length && out.every((x) => x && x.ok === false && x.reason === 'network_did_not_answer')) log.warn('[OpenVibe.Report] ingest: Network did not answer; keeping the last numbers');
             return out;
         } catch (err) {
             log.warn(`[OpenVibe.Report] ingest failed: ${String((err && err.message) || err).replace(/\s+/g, ' ').slice(0, 200)}`);
@@ -38,7 +42,7 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
     }
 
     async function runShadow() {
-        if (!shadow || shadowBusy) return null;
+        if (stopping || !shadow || shadowBusy) return null;
         shadowBusy = true;
         try {
             const days = cfg.shadowWindowDays || 7;
@@ -49,8 +53,10 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
             let stats;
             if (network && typeof network.stats === 'function' && analytics) {
                 stats = await network.stats(days);
+                if (stopping) return null;
                 if (stats) await analytics.ingestStats(stats);
             }
+            if (stopping) return null;
             const out = await shadow.compare(stats ? { days, stats } : { days });
             if (out && out.status === 'differences') log.warn(`[OpenVibe.Report] shadow: ${out.differences} difference(s) over ${cfg.shadowWindowDays || 7} days`);
             return out;
@@ -62,7 +68,7 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
 
     async function runPrune() {
         const days = rawEvents.retentionDays(cfg.eventsRetentionDays);
-        if (!days || !analytics || !analytics.store || pruneBusy) return null;
+        if (stopping || !days || !analytics || !analytics.store || pruneBusy) return null;
         pruneBusy = true;
         try {
             const out = await rawEvents.pruneEvents(analytics.store, { days, now: now() });
@@ -82,6 +88,7 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
 
     function start() {
         if (!cfg.enabled) return false;
+        stopping = false;
         if (cfg.onBoot) {
             const t = setTimeout(async () => { await runIngest(); await runShadow(); await runPrune(); }, 2_000);
             if (typeof t.unref === 'function') t.unref();
@@ -94,6 +101,7 @@ function createAnalyticsJobs({ config = {}, analytics = null, shadow = null, net
     }
 
     async function stop() {
+        stopping = true;
         while (timers.length) { const t = timers.pop(); clearTimeout(t); clearInterval(t); }
         // Let an in-flight pass finish before the database closes (gracefulStop awaits this step).
         const until = Date.now() + 5_000;

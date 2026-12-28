@@ -38,6 +38,7 @@ const designViews = require('../views/design');
 const designHealth = require('../data/design-health');
 const sharing = require('../sharing');
 const datasetsLib = require('../datasets');
+const overviewData = require('../analytics/overview');
 
 const CACHE = 'public, max-age=120';
 // Do not cache a chart past the start or first quarter of its UTC hour. This also
@@ -62,20 +63,64 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { chartTime, html: views.home({ stats, rundown, topics, chartNow: chartTime }) };
     }
 
-    async function stats(days) {
-        const [data, viewData, speed, speedDay] = await Promise.all([numbers(days), viewsData ? viewsData.top(days) : null,
+    async function stats(input) {
+        const overviewRange = input && typeof input === 'object' ? overviewData.periodOf(input, now()) : null;
+        const days = overviewRange ? overviewRange.sourceDays : input;
+        // The counting source answers 7, 30 or 90 days; networkOf reads the period out of the window it answered.
+        const [data, viewData, speed, speedDay, trafficData, trafficPrevious, trendData] = await Promise.all([numbers(overviewRange ? overviewRange.networkDays : days),
+            viewsData && (!overviewRange || overviewRange.period !== 'custom') && days <= 90 ? viewsData.top(days) : null,
             live && typeof live.speed === 'function' ? Promise.resolve(live.speed()).catch(() => null) : null,
-            live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null]);
+            live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null,
+            overviewRange ? overviewData.trafficOf(store, overviewRange) : null,
+            overviewRange && overviewRange.compare ? overviewData.trafficOf(store, { ...overviewRange.previous, days: overviewRange.days }) : null,
+            overviewRange && overviewRange.networkDays < 30 ? numbers(30) : null]);
         // Chat's window split and days in one look (12-16): Media's network people for service=chat (the
         // service token, real only) plus the by-day rows. Either answer missing leaves its part out.
-        const chatViews = viewsData && typeof viewsData.aggregate === 'function' ? await Promise.all([
-            viewsData.aggregate({ scope: 'creator', service: 'chat', days }, { real: true, extra: { people: 1 } }),
-            viewsData.aggregate({ scope: 'creator', service: 'chat', days, by_day: 1 }, { real: true }),
-        ]).then(([totalsAns, dailyAns]) => totalsAns || dailyAns
-            ? { totals: (totalsAns && totalsAns.totals) || {}, people: totalsAns ? totalsAns.people || null : null, daily: (dailyAns && dailyAns.rows) || [] }
-            : null).catch(() => null) : null;
         const chartTime = now();
-        return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay, chartNow: chartTime }) } : null;
+        const readWindow = async (offset = 0) => {
+            const query = { scope: 'creator', service: 'chat', days, ...(offset ? {offset_days:offset} : {}) };
+            const [total, daily] = await Promise.all([
+                viewsData.aggregate(query, { real: true, extra: { people: 1 } }),
+                viewsData.aggregate({ ...query, by_day: 1 }, { real: true }),
+            ].map(p => Promise.resolve(p).catch(() => null)));
+            if (!total && !daily) return null;
+            const aligned = !total || !daily || (total.from === daily.from && total.to === daily.to);
+            return { totals:total?.totals || {}, people:total?.people || null, from:total?.from ?? daily?.from,
+                to:total?.to ?? daily?.to, observedAt:total?.computed_at, daily:aligned && Array.isArray(daily?.daily) ? daily.daily : [] };
+        };
+        const chatViews = viewsData && typeof viewsData.aggregate === 'function' && (!overviewRange || overviewRange.period !== 'custom') ? await readWindow() : null;
+        // Today's count is not a complete period. Don't request previous data for a comparison we cannot show.
+        if (chatViews?.to && Date.parse(chatViews.observedAt) >= Date.parse(chatViews.to + 'T00:00:00Z') + 86400000 && chatViews.to < new Date(chartTime).toISOString().slice(0,10)) chatViews.previous = await readWindow(days);
+        const overview = overviewRange ? { range: overviewRange,
+            network: data ? overviewData.networkOf(data, overviewRange) : null,
+            traffic: trafficData, trafficPrevious, trends: (trendData || data)?.sites || [] } : null;
+        return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay,
+            overview, chartNow: chartTime }) } : null;
+    }
+
+    async function statsSite(id, input) {
+        const range = overviewData.periodOf(input, now());
+        const data = await numbers(range.networkDays);
+        if (!data) return null;
+        const projected = overviewData.networkOf(data, range);
+        const site = projected.sites.find((row) => row.id === id);
+        if (!site) return null;
+        const [trafficData, trafficPrevious, mediaData] = await Promise.all([
+            overviewData.siteTrafficOf(store, range, site.host),
+            range.compare ? overviewData.siteTrafficOf(store, { ...range.previous, days: range.days }, site.host) : null,
+            viewsData && range.period !== 'custom' && range.days <= 90 ? viewsData.top(range.days) : null,
+        ]);
+        const mediaId = id === 'media-hub' ? 'video' : id;
+        const media = mediaData && mediaData.sites && mediaData.sites.rows
+            ? mediaData.sites.rows.find((row) => (row.site || row.id) === mediaId) : null;
+        const chartTime = now();
+        return { chartTime, html: views.statsSite({ site, range, traffic: trafficData, trafficPrevious, media,
+            live: data.live, chartNow: chartTime, sourceAt: data.generated_at }) };
+    }
+
+    function statsLive() {
+        const recent = require('../traffic/now').shared;
+        return { html: views.statsLive(recent.activity(), recent.top({ limit: 8 })) };
     }
 
     async function state() {
@@ -118,7 +163,7 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         return { html: trafficViews.overview({ data, days, chartNow: now(), now: require('../traffic/now').shared.top({ limit: 8 }), pulse: require('../traffic/now').shared.pulse() }) };
     }
 
-    return { home, stats, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
+    return { home, stats, statsSite, statsLive, state, datasets, transparency, developers, design, rundown, traffic: trafficPage };
 }
 
 /** The new-results feed: one item per public run, with its own Bench date and no invented number. */
@@ -145,6 +190,8 @@ function createPageRoutes(ctx) {
     const chartNow = ctx.now || Date.now;
     const { live, bench, sessionReports, viewsData } = ctx;
     const r = express.Router();
+    const paymentsOpen = async () => ctx.billing && typeof ctx.billing.paymentsOpen === 'function'
+        ? await ctx.billing.paymentsOpen().catch(() => false) === true : false;
     const publicPages = ctx.publicPages || createPublicPages(ctx);
     const numbers = async (days) => (ctx.analytics ? ctx.analytics.stats(days) : hideSmallCounts(await ctx.network.stats(days)));
     const datasetFor = async (req) => {
@@ -269,6 +316,7 @@ function createPageRoutes(ctx) {
     });
 
     // Who visits OpenVibe (plan AD.40): people and bots on every site, from the host's request log (server/traffic/).
+    require('./agent-report').mount(r,{store:ctx.store});
     r.get('/traffic', async (req, res) => {
         const days = traffic.normaliseDays(req.query.days);
         const data = ctx.store ? await traffic.summary(ctx.store, { days }).catch(() => null) : null;
@@ -285,6 +333,25 @@ function createPageRoutes(ctx) {
         const chartTime = chartNow();
         return send(req, res, trafficViews.siteView({ data, days, chartNow: chartTime }), 200, chartCache(chartTime));
     });
+    // Where arrivals land on one site (plan card 108): staff only (staff.site.view), behind REPORT_TRAFFIC_LANDINGS, never
+    // cached. Off, it is a 404 for everyone. A read that fails is a 503, never an empty list.
+    r.get('/traffic/sites/:host/arrivals', async (req, res) => {
+        if (!ctx.config.trafficLandings) return notFound(req, res);
+        const host = String(req.params.host || '').toLowerCase();
+        if (!/^[a-z0-9][a-z0-9.-]{0,252}$/.test(host)) return notFound(req, res);
+        res.set('X-Robots-Tag', 'noindex, nofollow');
+        const gate = { what: 'the landing pages of OpenVibe\'s sites', next: `/traffic/sites/${host}/arrivals` };
+        if (!req.user) return send(req, res, views.staffOnly({ ...gate, signedIn: false }), 401, 'private, no-store');
+        if (!contracts.staff.can(req.user, 'staff.site.view')) return send(req, res, views.staffOnly({ ...gate, signedIn: true }), 403, 'private, no-store');
+        if (!ctx.store) return contracts.http.sendProblem(res, 503, 'report.no_database', { detail: 'Report has no database in this process.', ctx: req.ov });
+        const days = traffic.normaliseDays(req.query.days);
+        let data;
+        try { data = await traffic.landings(ctx.store, host, { days }); } catch (err) {
+            ctx.log.error('[OpenVibe.Report] the landing pages read failed:', String((err && err.message) || err).slice(0, 200));
+            return contracts.http.sendProblem(res, 503, 'report.traffic_unavailable', { detail: 'The landing pages could not be read just now.', ctx: req.ov });
+        }
+        return send(req, res, trafficViews.arrivalsView({ data, days }), 200, 'private, no-store');
+    });
     r.get('/traffic/bots/:agent', async (req, res) => {
         const agent = String(req.params.agent || '').slice(0, 80);
         const days = traffic.normaliseDays(req.query.days);
@@ -300,11 +367,26 @@ function createPageRoutes(ctx) {
         return send(req, res, page.html);
     });
 
+    // The menu calls this page Numbers, so people type that.
+    r.get('/numbers', (req, res) => res.redirect(301, `/stats${new URL(req.originalUrl, 'https://openvibe.report').search}`));
+
     r.get('/stats', async (req, res) => {
-        const page = await publicPages.stats(normaliseDays(req.query.days));
+        let page;
+        try { page = await publicPages.stats(req.query.days != null && req.query.period == null
+            ? normaliseDays(req.query.days) : req.query); }
+        catch (err) { if (err instanceof RangeError) return res.status(400).type('text').send(err.message); throw err; }
         if (!page) return notFound(req, res);
         return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
     });
+
+    r.get('/stats/sites/:id', async (req, res) => {
+        let page;
+        try { page = await publicPages.statsSite(String(req.params.id || ''), req.query); }
+        catch (err) { if (err instanceof RangeError) return res.status(400).type('text').send(err.message); throw err; }
+        if (!page) return notFound(req, res);
+        return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
+    });
+    r.get('/stats/live', (req, res) => send(req, res, publicPages.statsLive().html, 200, 'public, max-age=10'));
 
     r.get('/transparency', async (req, res) => {
         const page = await publicPages.transparency();
@@ -457,7 +539,7 @@ function createPageRoutes(ctx) {
         const id = streamIdOf(req.params.streamId);
         const recap = await live.recap(id);
         if (!recap) return notFound(req, res, onLive(`/recap/${id}`));
-        return send(req, res, views.recap({ recap }));
+        return send(req, res, views.recap({ recap, paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
     });
 
     // A person's stats (the owner, 2026-11-09): /me is private and signed in only, with a switch per section; /u/<name>
@@ -470,7 +552,7 @@ function createPageRoutes(ctx) {
         const days = normaliseDays(req.query.days);
         try {
             const doc = await ctx.meStats.compute({ user, token: req.token, days });
-            return send(req, res, views.me({ user, doc, days, chartNow: chartNow() }), 200, 'private, no-store');
+            return send(req, res, views.me({ user, doc, days, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
         } catch (err) {
             ctx.log.error('[OpenVibe.Report] the /me page failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return send(req, res, views.meError({ user }), 500, 'private, no-store');
@@ -590,7 +672,7 @@ function createPageRoutes(ctx) {
                 viewsHtml = '';
             }
         }
-        return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
     });
 
     r.get('/u/:username', async (req, res) => {
@@ -620,7 +702,7 @@ function createPageRoutes(ctx) {
                     viewsHtml = '';
                 }
             }
-            return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow() }), 200, 'private, no-store');
+            return send(req, res, views.publicStats({ doc, viewsHtml, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
         }
         // No me-stats snapshot: the same resolved subject decides consent and the creator's view numbers.
         if (resolved.current.toLowerCase() !== username.toLowerCase()) {
@@ -683,7 +765,7 @@ function createPageRoutes(ctx) {
             const on = await sessionReports.refreshOnSource(subject);
             refresh = on == null ? 'unknown' : on;
         }
-        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, refresh, chartNow: chartNow() }), 200, 'private, no-store');
+        return send(req, res, views.you({ user, days, stats, recaps, speaker, ai, aiModels, aiRead, aiAccounts, largest, reports: withAudience, defaultAudience, refresh, chartNow: chartNow(), paymentsOpen: await paymentsOpen() }), 200, 'private, no-store');
     });
 
     r.get('/c/:username', async (req, res) => {
