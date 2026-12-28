@@ -15,7 +15,8 @@
  * erased by server/identity/creator-streams.js as the deletion's last step; eraseCreator runs just before it, so it
  * still finds the streams it fences and whose copies it erases. A stream copy that names neither a creator nor a
  * stream is not kept at all: no deletion could find it. Network-wide numbers come from Network's own stats and do not move.
- * The channel/day counts keyed by the username stay for now (a released username may belong to someone else by then).
+ * The channel/day counts keyed by the username go too, on the names and days only the creator streamed on
+ * (./channel-days, which runs before this in the same deletion).
  *
  * The erasure stays. The deletion records each subject it erased (the account and its aliases) in
  * report_erased_subjects as the SHA-256 of the bare usr_ id, never the id itself (server/identity/erased.js markErased,
