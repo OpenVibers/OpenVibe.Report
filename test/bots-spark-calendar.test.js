@@ -84,6 +84,19 @@ for (const by_day of [[{ day: 'first', bot_views: 1 }, { day: 'second', bot_view
     assert.doesNotMatch(odd, /Blank:/);
 }
 
+// absent-day-fallback: a row Media sent with no day at all is undated too. It cannot be placed, so the dated rows keep
+// the answered order and even spacing, the axis names the answered days and no blank is claimed (Dec 15-23 window).
+for (const extra of [{ bot_views: 2 }, { day: '', bot_views: 2 }, { day: null, bot_views: 2 }]) {
+    const absent = render({
+        from: '2026-12-15', to: '2026-12-23',
+        by_day: [{ day: '2026-12-19', bot_views: 4 }, { day: '2026-12-20', bot_views: 0 }, extra],
+    }, Date.parse('2026-12-24T00:00:00Z'));
+    assert.ok(absent, 'the dated rows are still drawn');
+    assert.deepStrictEqual(lines(absent)[0].map(Math.round), [0, W], 'evenly spaced, not placed on the calendar');
+    assert.deepStrictEqual(axis(absent), ['2026-12-19', '2026-12-20'], 'the axis names the answered days, not the window');
+    assert.doesNotMatch(absent, /Blank:/, 'no gap is claimed when a row could not be placed');
+}
+
 // A day with no bot count still hides the whole sparkline: never a made-up zero.
 assert.strictEqual(render({ from: '2026-12-15', to: '2026-12-21', by_day: [{ day: '2026-12-15', bot_views: 1 }, { day: '2026-12-16' }] }, Date.parse('2026-12-22T00:00:00Z')), '');
 

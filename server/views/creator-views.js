@@ -371,8 +371,11 @@ function botsSpark(doc, chartNow) {
     const points = rows.map((r) => ({ day: r.day, n: Math.max(0, num(r.bot_views)) }));
     const total = points.reduce((a, p) => a + p.n, 0);
     const legend = chartPace.todayNote(points.map((p) => chartPace.bucket(p.day, { chartNow })));
-    // Undated or repeated days cannot be placed (null): the answered order stays, and no gap is claimed.
-    const cal = calendar(rows, doc);
+    // Undated or repeated days cannot be placed (null): the answered order stays, and no gap is claimed. A row Media sent
+    // without a day was dropped above, so it is judged on the original answer: one undated row keeps the whole line in
+    // the answered order, never a calendar that would call its day blank.
+    const undated = (doc.by_day || []).some((r) => r && !r.day);
+    const cal = undated ? null : calendar(rows, doc);
     // A day not yet begun (or today before its first quarter) is not a gap: Media could not have counted it yet.
     const blank = cal ? cal.filter((s) => !s.row && chartPace.visible(chartPace.bucket(s.day, { chartNow }))).length : 0;
     const gaps = blank ? `Blank: ${blank} ${blank === 1 ? 'day' : 'days'} with no count from Media.` : '';
