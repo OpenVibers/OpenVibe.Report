@@ -325,21 +325,32 @@ function bars(points, label, { h = 140, pace = null, single = false, notes = tru
     return `<figure class="rp-bars"><svg viewBox="0 0 100 ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(`${label}: ${pts.filter((p) => chartPace.visible(p.b)).map(labelFor).join(', ')}${legend ? `. ${legend}` : ''}`)}">${cols}</svg>`
         + `<figcaption><span>${esc(day(first.key))}</span><span>${esc(day(last.key))}</span></figcaption>${notes && legend ? `<p class="rp-pace-note">${esc(legend)}</p>` : ''}${notes && gapNote ? `<p class="rp-pace-note">${esc(gapNote)}</p>` : ''}</figure>`;
 }
-function spark(points, { pace = null, label = '', preserve = false, describe = null, separator = '; ' } = {}) {
+// slots (the window's UTC days in order, e.g. creator-views' calendar) places each point on its own day: a day missing
+// from the answer is a gap that ends the line, never closed up by spacing the surviving days evenly. A point whose day
+// is not in slots cannot be placed, so all keep the even spacing. note is read after the numbers (the caller shows it).
+function spark(points, { pace = null, label = '', preserve = false, describe = null, separator = '; ', slots = null, note = '' } = {}) {
     const W = 240, H = 56;
     const pts = (points || []).map((p) => ({
         value: n(typeof p === 'number' ? p : p?.n), day: p?.day,
         b: pace ? chartPace.bucket(p?.day, pace) : { state: 'complete', factor: 1 },
     }));
-    const data = preserve ? pts : pts.filter((p) => p.value != null);
+    let data = preserve ? pts : pts.filter((p) => p.value != null);
     if (data.length < 2) return '';
+    const at = new Map((Array.isArray(slots) ? slots : []).map((d, i) => [d, i]));
+    const placed = at.size > 1 && data.every((p) => at.has(p.day));
+    if (placed) data = data.map((p) => ({ ...p, slot: at.get(p.day) })).sort((a, b) => a.slot - b.slot);
+    const slotOf = (p, i) => (placed ? p.slot : i);
+    const last = placed ? at.size - 1 : data.length - 1;
     const max = Math.max(1, ...data.filter((p) => p.value != null && chartPace.visible(p.b)).map((p) => chartPace.plotted(p.value, p.b)));
-    const xy = (p, i) => [(i / (data.length - 1)) * W, H - 4 - (chartPace.plotted(p.value, p.b) / max) * (H - 10)];
+    const xy = (p, i) => [(slotOf(p, i) / last) * W, H - 4 - (chartPace.plotted(p.value, p.b) / max) * (H - 10)];
     const pos = (a) => `${a[0].toFixed(1)} ${a[1].toFixed(1)}`;
     const runs = [];
-    let run = [], projected = '';
+    let run = [], projected = '', prevSlot = null;
     data.forEach((p, i) => {
-        if (p.value == null || !chartPace.visible(p.b)) { if (run.length) runs.push(run); run = []; return; }
+        if (p.value == null || !chartPace.visible(p.b)) { if (run.length) runs.push(run); run = []; prevSlot = null; return; }
+        // A calendar day missing between two drawn days ends the line (and today's dashed link): the gap stays a gap.
+        if (prevSlot != null && slotOf(p, i) - prevSlot > 1 && run.length) { runs.push(run); run = []; }
+        prevSlot = slotOf(p, i);
         const q = xy(p, i);
         if (p.b.state === 'pace') {
             const prev = run.at(-1);
@@ -358,7 +369,8 @@ function spark(points, { pace = null, label = '', preserve = false, describe = n
     const legend = chartPace.todayNote(data.map((p) => p.b));
     const read = data.filter((p) => p.value != null && chartPace.visible(p.b)).map((p) =>
         `${describe ? describe(p) : `${day(p.day)} ${exact(p.value)}`}${p.b.state === 'pace' ? ` so far, on pace for ${exact(chartPace.estimate(p.value, p.b))}` : ''}`).join(separator);
-    const a11y = label ? `role="img" aria-label="${esc(`${label}: ${read}${legend ? `. ${legend}` : ''}`)}"` : 'aria-hidden="true"';
+    const words = `${label}: ${read}${note ? `. ${note}` : ''}`;
+    const a11y = label ? `role="img" aria-label="${esc(`${words}${legend ? `${note && words.endsWith('.') ? ' ' : '. '}${legend}` : ''}`)}"` : 'aria-hidden="true"';
     return `<svg class="rp-spark" viewBox="0 0 ${W} ${H}" ${a11y}>${paths}${projected}</svg>`;
 }
 
