@@ -251,7 +251,9 @@ function failAll(m) {
             assert.match(r.text, /<link rel="stylesheet" href="[^"]*room\.css[^"]*">/, 'the page loads the card CSS');
             const css = fs.readFileSync(path.join(path.dirname(require.resolve('openvibe-shared/kit')), 'room.css'), 'utf8');
             assert.match(css, /\.ovk-card-media \{[^}]*aspect-ratio: var\(--ovk-ar, 16\/9\)/, 'the media box has a size');
-            assert.match(css, /\.ovk-card-media > img, \.ovk-card-video \{ position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; \}/, 'the picture covers it');
+            // Any rule that names the picture and lays it over the whole box: which other parts share that rule is Shared's business.
+            const cover = (css.match(/[^{}]*\.ovk-card-media > img[^{}]*\{[^}]*\}/g) || []).find((r) => /object-fit: cover/.test(r)) || '';
+            assert.match(cover, /position: absolute;[^}]*inset: 0;[^}]*width: 100%;[^}]*height: 100%/, 'the picture covers it');
             assert.match(css, /\.ovk-card-noimg \{ position: absolute; inset: 0; display: grid;/, 'the fallback covers it');
         });
 
