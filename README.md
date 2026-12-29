@@ -63,7 +63,7 @@ never invents a zero and never throws a source error at the reader.
   calls or money). The person's own reads then say the totals may be short by up to that many calls. The prune
   deletes only accounted records, so a call written for an expired day during the prune waits for the next pass.
   The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
-  before migration 0030 and restart those jobs only on the new version; the old jobs do not know this accounting state.
+  before migration 0033 and restart those jobs only on the new version; the old jobs do not know this accounting state.
 - **The AI Exchange aggregates** in `migrations/0005_ai_exchange.sql`: `report_ai_exchange_days` (day, model,
   provider access, requests, sandbox requests, the four token counts, exact nano-USD retail/shortfall/supply/margin),
   `report_ai_exchange_seen` (settlement ids already counted) and `report_ai_exchange_rejected` (invalid payloads).
