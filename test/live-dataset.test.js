@@ -113,7 +113,7 @@ function streamEvent(id, date, duration, peak, { envelope = {}, payload = {}, st
             for (const withheld of ['2026-12-14', '2026-12-12']) assert.ok(!c.text.includes(withheld), `${withheld} is absent from CSV`);
             const page = await t.get('/datasets?days=7');
             assert.strictEqual(page.status, 200);
-            assert.ok(page.text.includes('OpenVibe.Live public streams and creators (7 days)'));
+            assert.ok(page.text.includes('OpenVibe.Live daily public streams and creators (7 days)'));
             assert.ok(page.text.includes('/datasets/live-daily.json?days=7') && page.text.includes('/datasets/live-daily.csv?days=7'));
             assert.ok(page.text.includes('2026-12-17') && page.text.includes('4*') && page.text.includes('12*'), 'partial hours and partial peak carry markers');
             assert.ok(page.text.includes('withheld') && page.text.includes('distinct public creators') && page.text.includes('underlying Live data'), 'sparse disclosure and licence scope explained');

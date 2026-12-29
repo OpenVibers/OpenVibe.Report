@@ -26,9 +26,11 @@ const NAME = 'OpenVibe.Report';
 
 // The tables are an open dataset, not only a page: Dataset JSON-LD names the numbers and the JSON that serves them, so
 // dataset search and AI retrieval can cite Report's tables instead of re-deriving them from prose.
+// The page that carries a Dataset says its name too (the browser check's jsonld rule): one constant for both.
+const NETWORK_DATASET_NAME = 'Every number on OpenVibe';
 function networkDataset() {
     return seo.jsonLd.dataset({
-        name: 'Every number on OpenVibe',
+        name: NETWORK_DATASET_NAME,
         url: 'https://openvibe.report/stats',
         description: 'Page views, visitors, live streams, chat, OpenCoins and service speed across every OpenVibe site, counted by the sites themselves and published as open JSON.',
         creator: 'OpenVibe',
@@ -49,7 +51,7 @@ function datasets({ dataset, live = null, days = 30 } = {}) {
     const tableRows = rows.map((r) => `<div class="rp-tr" role="row"><span role="cell">${esc(r.date)}</span><span role="cell" data-l="Page views">${r.page_views == null ? '—' : exact(r.page_views)}</span><span role="cell" data-l="New accounts">${r.new_accounts == null ? '—' : exact(r.new_accounts)}</span></div>`).join('');
     const liveRows = live && Array.isArray(live.rows) ? live.rows : [];
     const liveTable = liveRows.map((r) => `<div class="rp-tr" role="row"><span role="cell">${esc(r.date)}</span><span role="cell" data-l="Streams">${r.streams == null ? '—' : exact(r.streams)}</span><span role="cell" data-l="Creators">${r.creators == null ? '—' : exact(r.creators)}</span><span role="cell" data-l="Stream hours">${r.stream_hours == null ? '—' : `${exact(r.stream_hours)}${r.stream_hours_complete === false ? '*' : ''}`}</span><span role="cell" data-l="Peak viewers">${r.peak_viewers == null ? '—' : `${exact(r.peak_viewers)}${r.peak_viewers_complete === false ? '*' : ''}`}</span></div>`).join('');
-    const liveSection = live ? `<section aria-labelledby="rp-ds-live-h"><h2 id="rp-ds-live-h">OpenVibe.Live public streams and creators (${esc(String(days))} days)</h2>
+    const liveSection = live ? `<section aria-labelledby="rp-ds-live-h"><h2 id="rp-ds-live-h">${esc(live.name || datasetsLib.LIVE_NAME)} (${esc(String(days))} days)</h2>
 <p class="rp-fine">Ended public streams on OpenVibe.Live, aggregated by day from the approved public projection: stream count, distinct public creators, stream hours (from stream duration) and peak viewers. Only producer-verified public-eligible streams and public-approved fields are included; creator-only analytics are left out. Days with fewer than ${esc(String(live.min_creators_per_day || 5))} distinct public creators are withheld completely, so no one creator's exact metrics are disclosed. Missing duration or peak stays unknown, never zero; * marks partial stream hours or an incomplete peak. Counts only, never about a person. The Live dataset files are <a href="${esc(live.license)}">${esc(live.license_name || 'CC BY 4.0')}</a>; the licence covers these dataset outputs only, not the underlying Live data.</p>
 <p><a class="rp-btn" href="/datasets/live-daily.json?days=${esc(String(days))}" download>Download JSON</a> <a class="rp-btn is-quiet" href="/datasets/live-daily.csv?days=${esc(String(days))}" download>Download CSV</a></p>
 ${liveRows.length ? `<div class="rp-table is-5" role="table" aria-label="OpenVibe.Live daily public streams and creators"><div class="rp-tr rp-th" role="row"><span role="columnheader">Date</span><span role="columnheader">Streams</span><span role="columnheader">Creators</span><span role="columnheader">Hours</span><span role="columnheader">Peak viewers</span></div>${liveTable}</div>` : `<p class="rp-fine">No public days with at least ${esc(String(live.min_creators_per_day || 5))} distinct public creators in this window yet.</p>`}
@@ -60,7 +62,7 @@ ${liveRows.length ? `<div class="rp-table is-5" role="table" aria-label="OpenVib
 <section aria-labelledby="rp-ds-dl-h"><h2 id="rp-ds-dl-h">Download the dataset</h2>
 <p class="rp-fine">${esc(String(days))} days${d.updated ? ` · read ${esc(dayTime(d.updated))}` : ''} · ${rows.length} ${rows.length === 1 ? 'day' : 'days'}. Free to reuse with credit to OpenVibe; the license is <a href="${esc(d.license)}">${esc(d.license_name || 'CC BY 4.0')}</a>.</p>
 <p><a class="rp-btn" href="/datasets/network-daily.json?days=${esc(String(days))}" download>Download JSON</a> <a class="rp-btn is-quiet" href="/datasets/network-daily.csv?days=${esc(String(days))}" download>Download CSV</a> ${shareButton(`OpenVibe daily numbers, ${days} days`, "OpenVibe daily numbers: page views across every OpenVibe site and new accounts per day, as open JSON or CSV under CC BY 4.0.")}</p></section>
-<section aria-labelledby="rp-ds-t-h"><h2 id="rp-ds-t-h">Daily numbers (${esc(String(days))} days)</h2>
+<section aria-labelledby="rp-ds-t-h"><h2 id="rp-ds-t-h">${esc(d.name || datasetsLib.NAME)} (${esc(String(days))} days)</h2>
 ${rows.length ? `<div class="rp-table is-3" role="table" aria-label="OpenVibe daily numbers"><div class="rp-tr rp-th" role="row"><span role="columnheader">Date</span><span role="columnheader">Page views</span><span role="columnheader">New accounts</span></div>${tableRows}</div>` : '<p class="rp-fine">No daily series yet for this window.</p>'}
 <p class="rp-fine">The same numbers are on <a href="/stats?days=${esc(String(days))}">Every OpenVibe site's numbers</a> and at <a href="/api/v1/stats?days=${esc(String(days))}"><code>/api/v1/stats</code></a>. Blank rows mean the source gave no number for that day, never zero.</p></section>
 ${liveSection}
@@ -98,7 +100,9 @@ function state({ stats, rundown } = {}) {
     const lead = rundown && rundown.lead ? rundown.lead : null;
     const leadHTML = lead && lead.title ? `<section aria-labelledby="rp-st-lead-h"><h2 id="rp-st-lead-h">The lead story</h2><p class="rp-summary"><strong><a href="${lead.stream_id ? `/rundown/e/${encodeURIComponent(lead.stream_id)}` : '/rundown'}">${esc(lead.title)}</a></strong>${lead.what ? ` — ${esc(lead.what)}` : ''}</p></section>` : '';
     const topicsHTML = topTopics.length ? `<section aria-labelledby="rp-st-topics-h"><div class="rp-head-row"><h2 id="rp-st-topics-h">What streamers talked about</h2><a class="rp-more" href="/rundown">The Rundown${kit.icon('chevron')}</a></div><ul class="rp-topics">${topTopics.map((t, i) => topicCard(t, i)).join('')}</ul></section>` : '';
-    const body = `<header class="rp-page-h"><p class="rp-kicker">Weekly state${weekEnd ? ` · week ending ${esc(weekEnd)}` : ''}</p><h1>State of OpenVibe</h1>
+    // The Article's headline is the page's heading, so the page says what its structured data says.
+    const headline = `State of OpenVibe${weekEnd ? `, week ending ${weekEnd}` : ''}`;
+    const body = `<header class="rp-page-h"><p class="rp-kicker">Weekly state</p><h1>${esc(headline)}</h1>
 <p class="rp-lede">The week across OpenVibe in numbers from each site's own counts and the topics streamers talked about. Counts only, never about a person.${read ? ` Numbers read ${readTime}.` : ''}</p></header>
 <section aria-labelledby="rp-st-num-h"><h2 id="rp-st-num-h">This week in numbers</h2>
 ${facts.length ? `<div class="rp-minis">${facts.map((f) => `<div><b>${esc(f.value)}</b><span>${esc(f.label)}${f.sub ? ` · ${esc(f.sub)}` : ''}</span></div>`).join('')}</div>` : '<p class="rp-fine">No numbers answered for this week.</p>'}
@@ -107,11 +111,11 @@ ${leadHTML}
 ${topicsHTML}
 <section aria-labelledby="rp-st-src-h"><h2 id="rp-st-src-h">Where these come from</h2><p class="rp-fine">Page views come from the shared navbar's anonymous counter; accounts and service status from OpenVibe.Network; streams, chat and topics from OpenVibe.Live. The daily table is downloadable as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=7">Datasets</a>. This page is also available as <a href="/state.md">Markdown</a>.</p></section>`;
     return layout({
-        title: `State of OpenVibe${weekEnd ? `, week ending ${weekEnd}` : ''}`,
+        title: headline,
         description: 'The week across OpenVibe in dated numbers and topics: page views, accounts, sites, services, streams and what streamers talked about.',
         body, active: '/stats', path: '/state', agent: true,
         jsonLd: [seo.jsonLd.article({
-            headline: `State of OpenVibe${weekEnd ? `, week ending ${weekEnd}` : ''}`,
+            headline,
             url: canon('/state'),
             description: "The week across OpenVibe in dated numbers and topics, from each site's own counts.",
             author: 'OpenVibe',
@@ -773,7 +777,7 @@ ${statsSiteTable(net?.sites, v?.sites?.rows, range.days, d.generated_at, range, 
 <section class="rp-analytics-live-row"><h2>Live requests</h2><a class="rp-btn" href="/stats/live">Requests arriving now →</a></section>
 ${analyticsFold('Chat, media and visitor speed',extras)}
 ${analyticsDownloads('/api/v1/analytics/overview',query,['sites','visitor_days','page_views','accounts','people_requests','bot_requests','sources','pages','health','errors','speed','media','media_items'])}
-${analyticsHow(range,d.note,d.generated_at,'<p>Media counts a preview from one second, once per item/person per 30 minutes; engagement is after 30 seconds or one third of a video (60 seconds live). Chat room opens are visits, distinct people per period, and writers/readers split; direct messages are never counted, daily coverage starts Dec 15. Live visitor speed is real page experience (p75, at least 20 visits). <a href="/datasets">Open datasets</a> · <a href="/agents">Agents and bots</a></p>')}${analyticsScript()}</div>`;
+${analyticsHow(range,d.note,d.generated_at,`<p>Media counts a preview from one second, once per item/person per 30 minutes; engagement is after 30 seconds or one third of a video (60 seconds live). Chat room opens are visits, distinct people per period, and writers/readers split; direct messages are never counted, daily coverage starts Dec 15. Live visitor speed is real page experience (p75, at least 20 visits).</p><p>This page is the open dataset <strong>${esc(NETWORK_DATASET_NAME)}</strong>. <a href="/datasets">Open datasets</a> · <a href="/agents">Agents and bots</a></p>`)}${analyticsScript()}</div>`;
     return layout({title:'OpenVibe analytics',description:'Visitor, traffic, action and health counts across OpenVibe.',body,active:'/stats',path:'/stats',agent:true,numbers:true,jsonLd:[networkDataset()]});
 }
 function analyticsDownloads(path, query, tables) {
@@ -858,7 +862,7 @@ ${promptBlock([
     askPrompt(`Which OpenVibe sites got the most page views in the last ${days} days? Include the dates, the totals and how much each changed.`, `/stats?days=${days}`),
     askPrompt(`How did OpenVibe's traffic change over the last ${days} days, and which numbers are missing? Use the dates and totals on this page.`, `/stats?days=${days}`),
 ])}
-<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out anons and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>Every number on OpenVibe</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>, and the daily table as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=${esc(days)}">Datasets</a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
+<section aria-labelledby="rp-how-h"><h2 id="rp-how-h">How these are counted</h2><p class="rp-fine">${esc(d.note || '')} Accounts leave out anons and banned accounts. Nothing here names or follows anyone. This page is the open dataset <strong>${esc(NETWORK_DATASET_NAME)}</strong>. The same numbers: <a href="/api/v1/stats?days=${esc(days)}"><code>/api/v1/stats</code></a>, and the daily table as JSON or CSV under CC BY 4.0 at <a href="/datasets?days=${esc(days)}">Datasets</a>. How closely each site follows the design kit, read from its code: <a href="/design">Design health</a>.</p></section>`;
     return layout({ title: `Every site's numbers, ${days} days`, description: 'Page views, people, streams and how fast each OpenVibe service answers, open to everyone.', body, active: '/stats', path: `/stats${Number(days) === 30 ? '' : `?days=${Number(days)}`}`, agent: true, jsonLd: [networkDataset()], numbers: true });
 }
 
