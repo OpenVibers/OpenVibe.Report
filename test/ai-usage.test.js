@@ -246,6 +246,109 @@ function delivery(event) {
             await assert.rejects(() => aiUsage.personUsage(t.ctx.store, { subject: S10_SUBJECT, group: 'bogus', now: NOW }), RangeError);
         });
 
+        // The review's case: a rung whose calls came without a price has charged_usd 0, so charged_usd / calls is $0 a
+        // call, a price the meter never learned. Both closed contracts need a number there; the answers say it is a
+        // floor (some calls unpriced) or not known (all of them), the operator's in a header, the person's in a line.
+        await check('S10 unpriced rungs: cost per call is at least, or not known, never an unqualified $0', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const U = 'usr_01J0000000000000000000S10P';
+            const DAY = '2026-10-29';
+            const at = DAY + 'T10:00:00.000Z';
+            const unpriced = { price_source: '', list_cost_usd: 0, charged_usd: 0, cache_saved_usd: 0, paid_by: 'openvibe_key' };
+            let n = 0;
+            const post = async (over) => {
+                n += 1;
+                const d = delivery({ ...usageEvent({ subject: U, at, run_id: `run_S10UNPRICED${String(n).padStart(12, '0')}`, ...over }), event_id: `evt_S10UNPRICED${n}`, occurred_at: at });
+                const r = await t.get('/internal/events', { method: 'POST', headers: d.headers, body: d.raw });
+                assert.strictEqual(r.json().outcome, 'usage:recorded', r.text);
+            };
+            await post({ effort: 'low', charged_usd: 0 });                       // a typed $0 is a price
+            await post({ effort: 'medium', charged_usd: 0.003, list_cost_usd: 0.004 });
+            await post({ effort: 'medium', ...unpriced });
+            await post({ effort: 'max', ...unpriced });
+            const jobs = createAiUsageJobs({ config: t.config, store: t.ctx.store, now: () => NOW });
+            await jobs.runOnce();
+            const operator = async (q) => {
+                const r = await t.get('/api/v1/ai/usage?' + q, { headers: { authorization: 'Bearer ' + token(['report.ai_usage.read']) } });
+                assert.strictEqual(r.status, 200, r.text);
+                return r;
+            };
+            const r = await operator(`group=effort&from=${DAY}&to=${DAY}`);
+            const body = r.json();
+            const byKey = Object.fromEntries(body.usage.map((x) => [x.key, x]));
+            assert.deepStrictEqual(Object.keys(byKey).sort(), ['low', 'max', 'medium']);
+            assert.deepStrictEqual(JSON.parse(r.headers.get('openvibe-unpriced-calls')), { max: 1, medium: 1 },
+                'the rungs whose $0 charge is not a known one are named beside the body');
+            assert.strictEqual(byKey.low.cost_per_call, 0, 'a typed $0 is a verified $0 a call');
+            assert.ok(!('low' in JSON.parse(r.headers.get('openvibe-unpriced-calls'))), 'the priced rung is not named');
+            assert.strictEqual(byKey.medium.cost_per_call, 0.0015, 'charged_usd / calls, the contract figure, a floor here');
+            assert.ok(contracts.validate('report.ai-usage-result@2', body).valid, 'the body stays report.ai-usage-result@2');
+            const priced = await operator('group=effort&from=2026-10-31&to=2026-10-31');
+            assert.strictEqual(priced.headers.get('openvibe-unpriced-calls'), '{}', 'every call priced: said, not left out');
+            assert.strictEqual((await operator('group=model')).headers.get('openvibe-unpriced-calls'), null, 'only the effort group carries a cost per call');
+
+            const mine = await aiUsage.personUsage(t.ctx.store, { subject: U, group: 'effort', from: DAY, to: DAY, now: NOW });
+            const line = mine.insights.find((l) => /^The cost per call is /.test(l));
+            assert.strictEqual(line, 'The cost per call is not known on the max rung and at least $0.0015 on the medium rung: 2 calls there had no price, so their $0 is not a known charge.', mine.insights.join(' | '));
+            const ev = contracts.validate('report.ai-usage-me-result@3', aiUsage.contractBody(mine));
+            assert.ok(ev.valid, 'the line travels in the published body: ' + JSON.stringify(ev.errors));
+            const legacyGroup = await aiUsage.personUsage(t.ctx.store, { subject: U, group: 'model', from: DAY, to: DAY, now: NOW });
+            assert.ok(legacyGroup.insights.every((l) => !/cost per call/.test(l)), 'no cost per call, no line about it');
+
+            // LATE: an unpriced call arrives after the priced rung was rolled up; the next pass names that rung too.
+            await post({ effort: 'low', ...unpriced, paid_by: 'own_key' });
+            await jobs.runOnce();
+            const late = await operator(`group=effort&from=${DAY}&to=${DAY}`);
+            assert.deepStrictEqual(JSON.parse(late.headers.get('openvibe-unpriced-calls')), { low: 1, max: 1, medium: 1 });
+            const lateMine = await aiUsage.personUsage(t.ctx.store, { subject: U, group: 'effort', from: DAY, to: DAY, now: NOW });
+            assert.ok(lateMine.insights.some((l) => /at least \$0\.00 on the low rung/.test(l)), lateMine.insights.join(' | '));
+
+            // BORN BEFORE: a roll-up written before the roll-ups kept their evidence (unpriced_calls NULL) is not priced.
+            await db.prepare("INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls, charged_usd, list_cost_usd) VALUES ('2026-10-28', ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', 'high', 'openvibe_key', 2, 0.004, 0.008)").run(U);
+            const old = await operator('group=effort&from=2026-10-28&to=2026-10-28');
+            assert.deepStrictEqual(JSON.parse(old.headers.get('openvibe-unpriced-calls')), { high: 2 }, 'no evidence kept: every call counts as unpriced');
+        });
+
+        // Unresolved legacy calls (never added to calls or money) live in two places: the roll-up's unresolved_* columns once
+        // the cutoff folded them, and raw records at rollup_state 3 before it. The meter across everyone says both.
+        await check('the operator and open meters say what their totals may leave out, and an evidence-only bucket is no row', async () => {
+            const aiUsage = require('../server/analytics/ai-usage');
+            const U = 'usr_01J0000000000000000000S10V';
+            const DAY = '2026-10-27';
+            // What foldUnresolved writes when no saved bucket is left for the key: a row with no confirmed call.
+            await db.prepare(`INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, effort, paid_by, calls,
+                unresolved_calls, unresolved_unpriced_calls, unresolved_list_cost_usd, unresolved_charged_usd, unresolved_fee_usd)
+                VALUES (?::date, ?, 'site:design', 'ai', 'ai.generate', 'anthropic', 'claude-sonnet-4-5', 'low', 'openvibe_key', 0, 1, 0, 0.032, 0.016, 0.004)`).run(DAY, U);
+            // A raw record the reconciliation left unresolved, still inside the retention.
+            await t.ctx.store.tx((tx) => aiUsage.recordUsage(tx, { system: 'ai', run_id: 'run_S10_STATE3', subject: U, attribution: 'site:design', surface: 'ai.generate', provider: 'anthropic', model: 'claude-sonnet-4-5', effort: 'low', paid_by: 'openvibe_key', input: 1, output: 1, list_cost_usd: 0.01, charged_usd: 0.008, fee_usd: 0.002, price_source: 'models', at: DAY + 'T09:00:00.000Z' }));
+            await db.prepare("UPDATE report_ai_usage SET rollup_state = 3 WHERE run_id = 'run_S10_STATE3'").run();
+            const auth = { headers: { authorization: 'Bearer ' + token(['report.ai_usage.read']) } };
+            const op = await t.get(`/api/v1/ai/usage?group=day&from=${DAY}&to=${DAY}`, auth);
+            assert.strictEqual(op.status, 200, op.text);
+            assert.deepStrictEqual(op.json().usage, [], 'a bucket of unresolved evidence only is not a day of 0 calls');
+            assert.strictEqual(op.headers.get('openvibe-unresolved'), 'calls=2; unpriced_calls=0; list_cost_usd=0.042; charged_usd=0.024; fee_usd=0.006');
+            assert.ok(contracts.validate('report.ai-usage-result@1', op.json()).valid, 'the body keeps its contract');
+            const other = await t.get('/api/v1/ai/usage?group=day&from=2026-10-31&to=2026-10-31', auth);
+            assert.strictEqual(other.headers.get('openvibe-unresolved'), 'calls=0; unpriced_calls=0; list_cost_usd=0; charged_usd=0; fee_usd=0', 'nothing left out is said, not omitted');
+            const open = await t.get('/api/v1/ai/usage/open');
+            assert.strictEqual(open.status, 200, open.text);
+            assert.strictEqual(open.headers.get('openvibe-unresolved'), 'calls=2; unpriced_calls=0; list_cost_usd=0.042; charged_usd=0.024; fee_usd=0.006', 'the open totals cover every day, so does their disclosure');
+            assert.ok(/openvibe-unresolved/i.test(open.headers.get('access-control-expose-headers') || ''), 'a browser may read it');
+            assert.ok(contracts.validate('report.ai-usage-open-result@1', open.json()).valid);
+            // The same reads in the ledger: one statement over both places, so a fold between two reads cannot drop it.
+            assert.deepStrictEqual(await aiUsage.unresolvedUsage(t.ctx.store, { from: DAY, to: DAY, subject: U }),
+                { calls: 2, unpriced_calls: 0, list_cost_usd: 0.042, charged_usd: 0.024, fee_usd: 0.006 });
+            // A failed read of what the totals leave out is a 500, never the totals sent as complete.
+            const real = t.ctx.aiUsage.unresolved;
+            t.ctx.aiUsage.unresolved = async () => { throw new Error('the unresolved read failed'); };
+            try {
+                assert.strictEqual((await t.get(`/api/v1/ai/usage?group=day&from=${DAY}&to=${DAY}`, auth)).status, 500, 'operator');
+                assert.strictEqual((await t.get('/api/v1/ai/usage/open')).status, 500, 'open');
+            } finally { t.ctx.aiUsage.unresolved = real; }
+            await db.prepare("DELETE FROM report_ai_usage WHERE run_id = 'run_S10_STATE3'").run();
+            await db.prepare('DELETE FROM report_ai_usage_days WHERE subject = ?').run(U);
+        });
+
         await check('S10: matching surviving calls do not reattribute pre-effort history', async () => {
             const aiUsage = require('../server/analytics/ai-usage');
             const store = t.ctx.store;

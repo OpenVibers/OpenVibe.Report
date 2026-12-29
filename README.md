@@ -60,7 +60,13 @@ never invents a zero and never throws a source error at the reader.
   proven outside the snapshot are added once; uncertain receipts are never added, and the original aggregate is kept
   unchanged when they age out with the rest. Their raw records still go at the cutoff, but first their count, list
   cost, charge and fee go into the `unresolved_*` columns of the saved bucket they may belong to (never into its
-  calls or money). The person's own reads then say the totals may be short by up to that many calls. The prune
+  calls or money). The person's own reads then say the totals may be short by up to that many calls and the money
+  as recorded; `/api/v1/ai/usage` and `/api/v1/ai/usage/open` say the same, with those still at `rollup_state = 3`,
+  in an `OpenVibe-Unresolved` header beside their closed bodies (`calls=…; unpriced_calls=…; list_cost_usd=…;
+  charged_usd=…; fee_usd=…`, always sent). The effort group's `cost_per_call` is `charged_usd / calls`, as both
+  contracts define it; on a rung holding calls without a price it is only a floor, or not known when all of them
+  are: the operator's answer names those rungs in an `OpenVibe-Unpriced-Calls` header (`{"max":1}`, `{}` when all
+  were priced), the person's in an insight line. The prune
   deletes only accounted records, so a call written for an expired day during the prune waits for the next pass.
   The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
   before migration 0033 and restart those jobs only on the new version; the old jobs do not know this accounting state.

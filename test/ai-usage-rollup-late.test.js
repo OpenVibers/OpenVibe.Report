@@ -10,6 +10,7 @@ const { createTestDb } = require('openvibe-sdk/testing');
 const { createStore, MIGRATIONS } = require('../server/db');
 const ledger = require('../server/analytics/ai-usage');
 const { createAiUsageJobs } = require('../server/jobs/ai-usage');
+const { create: createAccountData, AI_USAGE_FILE } = require('../server/identity/account-data');
 
 const NOW = Date.parse('2026-07-01T10:00:00Z');
 // The reconciliation checks keep the raw records a year, so the state of each receipt stays readable; the last check
@@ -304,7 +305,17 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.ok((await rawStates(UNCERTAIN)).some((r) => r.rollup_state === 3), 'an unresolved receipt waits before the cutoff');
             const kept = [GONE, PARTIAL, COMPLETE, REFUSED, MISMATCH, OVERLAP, UNCERTAIN, BOUNDED, MIXED, EQUAL];
             const before = await Promise.all(kept.map(read));
+            // What the meter across everyone may leave out: before the cutoff the unresolved receipts are raw records at
+            // state 3, after it they sit in the roll-ups' unresolved_* columns. The same answer either side of the move.
+            const everywhere = { from: GONE, to: EQUAL };
+            const leftOutBefore = await ledger.unresolvedUsage(store, everywhere);
+            assert.equal(leftOutBefore.calls, Number((await db.prepare('SELECT COUNT(*)::int AS n FROM report_ai_usage WHERE rollup_state = 3').get()).n));
+            assert.ok(leftOutBefore.calls > 0, 'unresolved receipts wait in the raw records before the cutoff');
             const out = await ledger.prune(store, { now: NOW });
+            assert.deepEqual(await ledger.unresolvedUsage(store, everywhere), leftOutBefore, 'the cutoff moves them, never drops or doubles them');
+            const byDay = ledger.totalsOf(await ledger.usage(store, { ...everywhere, group: 'day' }));
+            const byEffort = ledger.totalsOf(await ledger.usage(store, { ...everywhere, group: 'effort' }));
+            assert.deepEqual([byEffort.calls, byEffort.charged_usd], [byDay.calls, byDay.charged_usd], 'every group sums to the same confirmed total');
             assert.equal(out.floor, floor);
             assert.equal(out.rolled, 1, 'the pending call is added in the prune itself');
             assert.deepEqual(await read(TYPED), [[A, 'own_key', 'high', 5, 0.088]], 'added once');
@@ -333,8 +344,11 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.equal(mine.source, 'rollups');
             assert.deepEqual(mine.rows.map((r) => [r.key, r.calls, r.charged_usd]), [['low', 1, 0.008], ['unknown', 1, 0.016]]);
             assert.deepEqual([mine.totals.calls, mine.totals.charged_usd], [2, 0.024]);
-            assert.deepEqual(mine.evidence.unresolved, { calls: 1, unpriced_calls: 0, charged_usd: 0.016 });
-            assert.ok(mine.insights.some((l) => /may be short by up to 1 call \(charged \$0\.02\)/.test(l)), mine.insights.join(' | '));
+            assert.deepEqual(mine.evidence.unresolved, { calls: 1, unpriced_calls: 0, list_cost_usd: 0.032, charged_usd: 0.016, fee_usd: 0.004 },
+                'every unresolved_* column is read: the list cost and the fee too');
+            assert.ok(mine.insights.some((l) => /may be short by up to 1 call \(charged \$0\.016\)/.test(l)), 'the missing money as recorded, never rounded up: ' + mine.insights.join(' | '));
+            assert.deepEqual(await ledger.unresolvedUsage(store, { from: EQUAL, to: EQUAL, subject: A }),
+                { calls: 1, unpriced_calls: 0, list_cost_usd: 0.032, charged_usd: 0.016, fee_usd: 0.004 }, 'the operator meter reads the same evidence');
             assert.ok(ledger.contractBody(mine).insights.length === mine.insights.length, 'the disclosure travels in the published body');
             const later = await ledger.prune(store, { now: NOW });
             assert.deepEqual([later.raw, later.unresolved], [0, 0], 'a second prune folds nothing twice');
@@ -371,10 +385,23 @@ const amount = (charged, n = 1) => [n, 10*n, 2*n, 3*n, 4*n, 5*n, n, 0.25*n, 0.5*
             assert.equal(Number((await db.prepare('SELECT COUNT(*)::int AS n FROM report_ai_usage WHERE day = ?::date').get(day)).n), 0);
         });
 
+        // The account export a person gets (ADR-033, server/identity/account-data.js), not only the ledger's own exportFor:
+        // the raw records' file carries what each call said without the roll-up's state; the day totals carry the
+        // unresolved_* evidence, which is about the person's own calls and theirs to read.
         await check('account export does not expose roll-up bookkeeping', async () => {
             const exported = await ledger.exportFor(store, A, { now: NOW });
             assert.ok(exported.records.some((r) => r.run_id === 'newest'));
             assert.ok(exported.records.every((r) => !Object.hasOwn(r, 'rollup_state')));
+            const part = await createAccountData({ db, now: () => NOW, retentionDays: KEEP, log: { info() {}, warn() {}, error() {} } }).exportPart(A);
+            const file = (name) => part.files.find((f) => f.name === name);
+            const records = file(AI_USAGE_FILE).content;
+            assert.ok(records.some((r) => r.run_id === 'newest'), 'the account copy carries the records');
+            assert.ok(records.every((r) => !Object.hasOwn(r, 'rollup_state')), 'and not the roll-up state of any of them');
+            const days = file('ai_usage_days.json').content;
+            const dayOf = (r) => (r.day instanceof Date ? r.day.toISOString() : String(r.day)).slice(0, 10);
+            assert.ok(days.some((r) => dayOf(r) === EQUAL && Number(r.unresolved_calls) === 1),
+                'the calls a day total may leave out are in the person\'s copy');
+            assert.ok(days.every((r) => r.subject === A), 'only their own day totals');
         });
     } finally {
         if (t) await t.close();

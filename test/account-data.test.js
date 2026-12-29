@@ -136,6 +136,7 @@ async function startNetworkStub() {
             const aiFile = part.body.files.find((f) => f.name === 'ai_usage.json');
             assert.deepStrictEqual(aiFile.content.map((r) => r.run_id).sort(), ['run_alice_call', 'run_alice_prefixed'],
                 'only the raw AI records inside the retention are exported: the expired one is out before the prune runs');
+            assert.ok(aiFile.content.every((r) => !Object.hasOwn(r, 'rollup_state')), 'the raw records carry what each call said, not the roll-up\'s own state');
             assert.ok(!text.includes('run_alice_expired'), 'the expired raw record is nowhere in the export');
         });
 

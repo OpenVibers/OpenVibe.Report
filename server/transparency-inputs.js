@@ -15,6 +15,8 @@
  * Owner approval to publish is never given here: `ready` is false until a later step records that approval.
  */
 
+const { usdExact } = require('./analytics/ai-usage');
+
 const MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 /** 'YYYY-MM' of the month before the one `at` is in (UTC). */
@@ -79,7 +81,16 @@ async function inferenceInput(aiUsage, month) {
     const covered = new Set(rows.map((r) => String(r.key).slice(0, 10)).filter((d) => d >= from && d <= to)).size;
     if (!covered) return { ...base, state: 'no_row', detail: `No meter rows on any of the ${days} days.` };
     const totals = typeof aiUsage.totalsOf === 'function' ? aiUsage.totalsOf(rows) : null;
-    const cost = totals ? ` List cost $${totals.list_cost_usd.toFixed(2)} over ${totals.calls} calls.` : '';
+    // The calls the meter could not tell were already counted (ai-usage unresolvedUsage): the cost may be short by them.
+    // A failed read is no answer, never a cost read as complete.
+    let unresolved = null;
+    if (typeof aiUsage.unresolved === 'function') {
+        try { unresolved = await aiUsage.unresolved({ from, to }); } catch { return { ...base, state: 'no_answer', detail: 'The meter could not be read.' }; }
+    }
+    const short = unresolved && unresolved.calls > 0
+        ? ` It may be short by up to ${unresolved.calls} ${unresolved.calls === 1 ? 'call' : 'calls'} the meter could not tell were already counted (list cost ${usdExact(unresolved.list_cost_usd)}${unresolved.unpriced_calls ? `, ${unresolved.unpriced_calls} with no price` : ''}).`
+        : '';
+    const cost = totals ? ` List cost $${totals.list_cost_usd.toFixed(2)} over ${totals.calls} calls.${short}` : '';
     return { ...base, state: covered === days ? 'counted' : 'partial', detail: `Meter rows on ${covered} of ${days} days.${cost}` };
 }
 

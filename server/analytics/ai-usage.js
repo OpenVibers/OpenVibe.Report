@@ -305,6 +305,18 @@ async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}
     });
 }
 
+/**
+ * The charged cost of one call in a bucket (charged_usd / calls, null with no calls), as report.ai-usage-result@2 and
+ * report.ai-usage-me-result@3 define it: both require a number whenever there are calls. A call without a price
+ * (plan 107) came with a $0 charge the meter never learned, so on a bucket holding one this is only a floor, and on a
+ * bucket of nothing but such calls it is not known: the answers say so beside it (unpricedHeader for the operator,
+ * effortCostLine for the person), never by leaving the figure unqualified.
+ */
+const costPerCall = (calls, charged) => (calls > 0 ? money(num(charged) / calls) : null);
+
+/** The same figure rounded down, for a sentence that calls it a floor: "at least" is never more than the records say. */
+const costFloor = (calls, charged) => Math.floor(Math.round((num(charged) / calls) * 1e9) / 1e3) / 1e6;
+
 /** One row of a group, ready to be answered with. Only the effort group carries cost_per_call (the S10
  * effort-versus-cost reading): every legacy group keeps its published report.ai-usage-result@1 shape. */
 function rowOf(group, key, r) {
@@ -313,7 +325,7 @@ function rowOf(group, key, r) {
     return {
         group, key,
         calls,
-        ...(group === 'effort' ? { cost_per_call: calls > 0 ? money((Number(r.charged_usd) || 0) / calls) : null } : {}),
+        ...(group === 'effort' ? { cost_per_call: costPerCall(calls, r.charged_usd) } : {}),
         people: people >= PEOPLE_FLOOR ? people : 'fewer than 10',
         input: Number(r.tokens_input) || 0,
         output: Number(r.tokens_output) || 0,
@@ -342,10 +354,23 @@ const MEASURES = 'COUNT(DISTINCT NULLIF(subject, ' + SQL_EMPTY + '))::bigint AS 
     + ' SUM(tokens_reasoning)::bigint AS tokens_reasoning, SUM(tokens_cache_read)::bigint AS tokens_cache_read,'
     + ' SUM(tokens_cache_write)::bigint AS tokens_cache_write, SUM(images)::bigint AS images,'
     + ' SUM(audio_seconds) AS audio_seconds, SUM(video_seconds) AS video_seconds,'
-    + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd';
+    + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd,'
+    + ' ' + EVIDENCE_DAYS;
 
-/** The usage rows of one group: 'day', 'site', 'model', 'effort', 'system' or 'paid_by'. */
-async function usage(store, { from = null, to = null, group = 'day', subject = null } = {}) {
+/**
+ * The usage rows of one group: 'day', 'site', 'model', 'effort', 'system' or 'paid_by'. A bucket that holds only
+ * unresolved evidence (foldUnresolved: no confirmed call) is not a row of its own, the same as for a person: its calls
+ * may be missing, not zero, and unresolvedUsage() answers for them.
+ */
+async function usage(store, opts = {}) {
+    return (await usageWithEvidence(store, opts)).rows;
+}
+
+/**
+ * usage() with what each row's money rests on: `unpriced` names every key holding calls without a price and how many
+ * (plan 107). Their $0 charge is not a verified $0, so the row's charged_usd and cost_per_call are only a floor.
+ */
+async function usageWithEvidence(store, { from = null, to = null, group = 'day', subject = null } = {}) {
     const column = GROUPS[group];
     if (!column) throw new Error('group must be one of ' + Object.keys(GROUPS).join(', '));
     const { from: fromDay, to: toDay } = bounds({ from, to });
@@ -355,10 +380,66 @@ async function usage(store, { from = null, to = null, group = 'day', subject = n
     if (toDay) { where.push('day <= ?::date'); args.push(toDay); }
     if (subject) { where.push('subject = ?'); args.push(subject); }
     const sql = 'SELECT ' + column + ' AS bucket, ' + MEASURES + ' FROM report_ai_usage_days'
-        + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' GROUP BY ' + column + ' ORDER BY ' + column;
-    const rows = await store.db.prepare(sql).all(...args);
-    return rows.map((r) => rowOf(group, r.bucket == null ? EMPTY : r.bucket, r));
+        + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' GROUP BY ' + column
+        + ' HAVING SUM(calls) > 0 OR SUM(unresolved_calls) = 0 ORDER BY ' + column;
+    const found = await store.db.prepare(sql).all(...args);
+    const rows = [];
+    const unpriced = {};
+    for (const r of found) {
+        const key = r.bucket == null ? EMPTY : String(r.bucket);
+        rows.push(rowOf(group, key, r));
+        if (int(r.unpriced) > 0) unpriced[key] = int(r.unpriced);
+    }
+    return { rows, unpriced };
 }
+
+/**
+ * The operator's effort answer says which rungs hold calls without a price, beside the closed body: a JSON object of
+ * rung and unpriced calls, `{"":3,"max":1}`, `{}` when every call was priced (always sent, so its absence never reads
+ * as "all priced"). On a rung named there, cost_per_call and charged_usd are at least what is shown; on a rung whose
+ * calls are all named there, they are not known. Non-ASCII is escaped, so a header always carries it.
+ */
+const UNPRICED_HEADER = 'OpenVibe-Unpriced-Calls';
+const unpricedHeader = (unpriced) => JSON.stringify(unpriced || {})
+    .replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+
+/**
+ * What the meter's totals may leave out (plan S10): the calls it could not tell were already in a day total saved
+ * before its upgrade. They are never added to calls or money, so a total over the same rows is confirmed but may be
+ * short by up to these. Two places hold them, read in one statement so a prune that moves one into the other between
+ * two reads cannot count it twice or not at all: the unresolved_* columns the cutoff folded them into (foldUnresolved),
+ * and the raw records still inside the retention at rollup_state 3, which the roll-ups do not count either.
+ * The same window and person as usage(); every day when from and to are null, as openTotals() sums.
+ */
+async function unresolvedUsage(store, { from = null, to = null, subject = null } = {}) {
+    const { from: fromDay, to: toDay } = bounds({ from, to });
+    const where = [];
+    const args = [];
+    if (fromDay) { where.push('day >= ?::date'); args.push(fromDay); }
+    if (toDay) { where.push('day <= ?::date'); args.push(toDay); }
+    if (subject) { where.push('subject = ?'); args.push(subject); }
+    const and = where.length ? ' AND ' + where.join(' AND ') : '';
+    const sql = 'SELECT SUM(calls)::bigint AS calls, SUM(unpriced)::bigint AS unpriced, SUM(list_cost_usd) AS list_cost_usd,'
+        + ' SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd FROM ('
+        + 'SELECT unresolved_calls AS calls, unresolved_unpriced_calls AS unpriced, unresolved_list_cost_usd AS list_cost_usd,'
+        + ' unresolved_charged_usd AS charged_usd, unresolved_fee_usd AS fee_usd FROM report_ai_usage_days WHERE unresolved_calls > 0' + and
+        + ' UNION ALL SELECT 1, CASE WHEN ' + UNPRICED_SQL + ' THEN 1 ELSE 0 END, list_cost_usd, charged_usd, fee_usd'
+        + ' FROM report_ai_usage WHERE rollup_state = 3' + and + ') u';
+    const r = (await store.db.prepare(sql).all(...args, ...args))[0] || {};
+    return {
+        calls: int(r.calls), unpriced_calls: int(r.unpriced),
+        list_cost_usd: money(r.list_cost_usd), charged_usd: money(r.charged_usd), fee_usd: money(r.fee_usd),
+    };
+}
+
+/**
+ * The same as one response header (the operator's and the open meter's bodies are closed contracts,
+ * report.ai-usage-result and report.ai-usage-open-result, so the disclosure travels beside them):
+ * `calls=1; unpriced_calls=0; list_cost_usd=0.032; charged_usd=0.016; fee_usd=0.004`. Always sent, calls=0 included,
+ * so its absence never reads as "nothing left out".
+ */
+const UNRESOLVED_HEADER = 'OpenVibe-Unresolved';
+const unresolvedHeader = (u) => ['calls', 'unpriced_calls', 'list_cost_usd', 'charged_usd', 'fee_usd'].map((k) => `${k}=${u[k]}`).join('; ');
 
 /** The totals of the rows: the calls, the tokens and the money. */
 function totalsOf(rows) {
@@ -444,7 +525,7 @@ async function exportFor(store, subject, { now = Date.now(), retentionDays = RAW
     return {
         subject,
         exported_at: new Date().toISOString(),
-        records: records.map(({ rollup_state, ...record }) => record),
+        records: records.map(exportRecord),
         days,
     };
 }
@@ -516,12 +597,13 @@ const PERSON_BUCKETS = {
 const PERSON_MEASURES_RAW = 'COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
     + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_RAW
-    + ', 0 AS unresolved, 0 AS unresolved_unpriced, 0 AS unresolved_charged';
+    + ', 0 AS unresolved, 0 AS unresolved_unpriced, 0 AS unresolved_list_cost, 0 AS unresolved_charged, 0 AS unresolved_fee';
 const PERSON_MEASURES_DAYS = 'SUM(calls)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
     + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_DAYS
     + ', SUM(unresolved_calls)::bigint AS unresolved, SUM(unresolved_unpriced_calls)::bigint AS unresolved_unpriced,'
-    + ' SUM(unresolved_charged_usd) AS unresolved_charged';
+    + ' SUM(unresolved_list_cost_usd) AS unresolved_list_cost, SUM(unresolved_charged_usd) AS unresolved_charged,'
+    + ' SUM(unresolved_fee_usd) AS unresolved_fee';
 
 /** One person's rows of one bucket from one table (the caller passes an internal table and measure). */
 async function personBuckets(store, { table, measure, bucket, subject, from, to }) {
@@ -581,13 +663,16 @@ function addEvidence(total, r) {
 
 /**
  * The calls the meter could not match to a saved day total before their raw records expired (foldUnresolved): they
- * may be missing from the calls and the money. charged_usd is what the priced ones among them were charged.
+ * may be missing from the calls and the money. The money is what their records said: the list cost, the charge and
+ * the fee, the priced ones among them only having a price.
  */
-const emptyUnresolved = () => ({ calls: 0, unpriced_calls: 0, charged_usd: 0 });
+const emptyUnresolved = () => ({ calls: 0, unpriced_calls: 0, list_cost_usd: 0, charged_usd: 0, fee_usd: 0 });
 function addUnresolved(total, r) {
     total.calls += int(r.unresolved);
     total.unpriced_calls += int(r.unresolved_unpriced);
+    total.list_cost_usd = money(total.list_cost_usd + num(r.unresolved_list_cost));
     total.charged_usd = money(total.charged_usd + num(r.unresolved_charged));
+    total.fee_usd = money(total.fee_usd + num(r.unresolved_fee));
     return total;
 }
 
@@ -628,6 +713,18 @@ function usdText(v) {
     return n < 0.01 ? 'less than $0.01' : `$${n.toFixed(2)}`;
 }
 
+/**
+ * Money as it was recorded, to the six decimals it is kept in and never rounded up: $0.016, $0.41, $1.00. For an
+ * amount a total may leave out, where $0.02 for $0.016 would claim more is missing than the records say.
+ */
+function usdExact(v) {
+    const n = money(v);
+    if (n <= 0) return '$0.00';
+    const [whole, frac] = n.toFixed(6).split('.');
+    const digits = frac.replace(/0+$/, '');
+    return `$${whole}.${digits.length >= 2 ? digits : digits.padEnd(2, '0')}`;
+}
+
 /** The words a range's length deserves in a sentence. */
 function periodText(days) {
     if (days <= 1) return 'today';
@@ -649,7 +746,7 @@ function personInsights({ totals, by_paid_by, days, evidence = null }) {
     const unresolvedLine = () => {
         const unpricedOnes = int(evidence.unresolved.unpriced_calls);
         const worth = unpricedOnes >= unresolved ? 'with no price'
-            : `charged ${usdText(evidence.unresolved.charged_usd)}${unpricedOnes ? ` plus ${callsText(unpricedOnes)} with no price` : ''}`;
+            : `charged ${usdExact(evidence.unresolved.charged_usd)}${unpricedOnes ? ` plus ${callsText(unpricedOnes)} with no price` : ''}`;
         return `These totals may be short by up to ${callsText(unresolved)} (${worth}): the meter could not tell whether ${unresolved === 1 ? 'it was' : 'they were'} already in a day total saved before its upgrade.`;
     };
     if (!totals.calls) return unresolved ? ['No confirmed AI calls in this window.', unresolvedLine()] : ['No AI calls in this window.'];
@@ -676,6 +773,30 @@ function personInsights({ totals, by_paid_by, days, evidence = null }) {
     if (unresolved) lines.push(unresolvedLine());
     if (untokened) lines.push(`${callsText(untokened)} came without a token count; the tokens shown leave ${untokened === 1 ? 'it' : 'them'} out.`);
     return lines;
+}
+
+/** How a person's rung reads in a sentence: the empty rung is the one the calls did not record. */
+const rungText = (key) => (key === 'unknown' ? 'the rung not recorded' : `the ${key} rung`);
+
+/**
+ * The line an effort answer owes its cost per call when a rung holds calls without a price (plan 107): there the figure
+ * is at least what is shown (rounded down), and on a rung of nothing but such calls it is not known. The published
+ * body is closed and needs a number for every rung with calls (report.ai-usage-me-result@3), so the line says it.
+ * Null when every call was priced.
+ */
+function effortCostLine(rows, evidenceRows) {
+    const parts = [];
+    let unpriced = 0;
+    for (const row of rows) {
+        const n = evidenceRows[row.key] ? int(evidenceRows[row.key].unpriced_calls) : 0;
+        if (!n || !row.calls) continue;
+        unpriced += n;
+        parts.push(n >= row.calls ? `not known on ${rungText(row.key)}`
+            : `at least ${usdExact(costFloor(row.calls, row.charged_usd))} on ${rungText(row.key)}`);
+    }
+    if (!parts.length) return null;
+    const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+    return `The cost per call is ${list}: ${callsText(unpriced)} there had no price, so ${unpriced === 1 ? 'its' : 'their'} $0 is not a known charge.`;
 }
 
 /**
@@ -716,7 +837,7 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
     // published report.ai-usage-me-result@2 measure shape.
     const rows = [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, m]) => {
         const row = { key, ...roundedPersonMeasure(m) };
-        if (group === 'effort') row.cost_per_call = row.calls > 0 ? money(row.charged_usd / row.calls) : null;
+        if (group === 'effort') row.cost_per_call = costPerCall(row.calls, row.charged_usd);
         return row;
     });
     const totals = roundedPersonMeasure(rows.reduce((t, r) => addPersonMeasure(t, r), emptyPersonMeasure()));
@@ -737,8 +858,13 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
             .all(subject, rolled.from, rolled.to))[0];
         rollupsAt = r && r.at ? new Date(r.at).toISOString() : null;
     }
+    const insights = personInsights({ totals, by_paid_by, days: range.days, evidence });
+    if (group === 'effort') {
+        const line = effortCostLine(rows, evidence.rows);
+        if (line) insights.push(line);
+    }
     return {
-        group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days, evidence }), source,
+        group, rows, totals, by_paid_by, insights, source,
         range: { from: range.from, to: range.to, days: range.days }, evidence, rollups_at: rollupsAt,
     };
 }
@@ -844,6 +970,9 @@ async function personLargest(store, { subject, from = null, to = null, limit = 5
     };
 }
 
+/** A raw record as a person's export carries it: what the call said, without the roll-up's own state (rollup_state). */
+const exportRecord = ({ rollup_state: rollupState, ...record }) => record;
+
 /** The ledger as one object: the routes, the job and the account tools share it. */
 function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETENTION_DAYS, log = console } = {}) {
     if (!store) return null;
@@ -862,8 +991,10 @@ function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETE
             return { ...out, read_at: new Date(now()).toISOString() };
         },
         usage: (opts = {}) => usage(store, opts),
+        usageWithEvidence: (opts = {}) => usageWithEvidence(store, opts),
         performance: (opts = {}) => performance(store, { now: now(), ...opts }),
         openTotals: (opts = {}) => openTotals(store, opts),
+        unresolved: (opts = {}) => unresolvedUsage(store, opts),
         totalsOf,
         rollup: (opts = {}) => rollup(store, opts),
         prune: (opts = {}) => prune(store, { now: now(), days, ...opts }),
@@ -874,6 +1005,6 @@ function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETE
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
-    performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, periodText, personInsights,
+    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, usage, usageWithEvidence, unpricedHeader, UNPRICED_HEADER, unresolvedUsage, unresolvedHeader, UNRESOLVED_HEADER, exportRecord, costPerCall, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
+    performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, usdExact, periodText, personInsights,
 };
