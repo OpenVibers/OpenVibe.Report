@@ -157,7 +157,7 @@ async function backfill({ file, store, verify, from = FROM, to = TO, apply = fal
         if (apply) flush();
 
         for (const hour of [...hours].sort((a, b) => a - b)) {
-            const result = await store.tx(async () => {
+            const result = await store.tx(() => incident.awake(async () => {
                 await incident.lock(file);
                 const ledger = await incident.hourLedger(hour);
                 const existing = await store.db.prepare(
@@ -190,7 +190,7 @@ async function backfill({ file, store, verify, from = FROM, to = TO, apply = fal
                 if (selected.length) await writeBatch();
                 await ledger.save();
                 return { inserted, alreadyCounted };
-            });
+            }));
             written += result.inserted;
             skipped += result.alreadyCounted;
         }

@@ -17,6 +17,7 @@ const { gracefulStop } = require('openvibe-sdk/service');
 function createLifecycle({ server, exit, signals, ctx } = {}) {
     const jobs = ctx && ctx.jobs;
     const store = ctx && ctx.store;
+    let jobsStopped = Promise.resolve();
     return gracefulStop({
         name: 'OpenVibe.Report',
         server,
@@ -24,9 +25,41 @@ function createLifecycle({ server, exit, signals, ctx } = {}) {
         exit,
         signals,
         deadlineMs: 10_000,
-        stop: [() => (jobs ? jobs.stop() : undefined), () => (ctx && ctx.searchIndex ? ctx.searchIndex.stop() : undefined)],
-        close: [() => (store ? store.close() : undefined)],
+        // Stop admitting background work at once, and let it settle while the
+        // independent four-second HTTP drain runs. Close the database only
+        // after both the drain and the background rollbacks have finished.
+        stop: [() => {
+            jobsStopped = Promise.resolve(jobs ? jobs.stop() : undefined);
+            jobsStopped.catch(() => {}); // close phase observes any rejection
+        }, () => (ctx && ctx.searchIndex ? ctx.searchIndex.stop() : undefined)],
+        close: [() => jobsStopped, () => (store ? store.close() : undefined)],
     });
+}
+
+/** The same group the process lifecycle stops; do not release the pool while one is still settling. */
+function combineJobs(jobs, ...others) {
+    return { ...jobs, stop: async () => {
+        const settled = await Promise.allSettled([jobs, ...others].map((job) => Promise.resolve().then(() => job.stop())));
+        const failed = settled.find((r) => r.status === 'rejected');
+        if (failed) throw failed.reason;
+    } };
+}
+
+/**
+ * What Report asks OpenVibe.Events for, by the address that takes it: the two account topics, and each finished stream
+ * (channel analytics and the daily open dataset). Nobody had asked for the streams before 2026-12-26, so both stayed
+ * empty while the code that counts them waited for its first event.
+ */
+function subscriptionsOf(config) {
+    const common = {
+        eventsUrl: config.events.url, secret: config.events.secrets[0] || '', networkInternalUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+    };
+    const at = (path) => `http://127.0.0.1:${config.port}${path}`;
+    return [
+        { ...common, endpoint: at('/internal/account-events') },
+        { ...common, endpoint: at('/internal/events'), topics: ['live.stream.ended'] },
+    ];
 }
 
 async function start() {
@@ -38,7 +71,7 @@ async function start() {
     const aiUsageJobs = createAiUsageJobs({ config, store: ctx.store, now: ctx.now, log: ctx.log });
     // Traffic (plan AD.40): every site's requests from the host's nginx log, people and bots apart.
     const trafficJobs = createTrafficJobs({ config, store: ctx.store, log: ctx.log });
-    const allJobs = { ...jobs, stop: async () => { jobs.stop(); aiUsageJobs.stop(); trafficJobs.stop(); } };
+    const allJobs = combineJobs(jobs, aiUsageJobs, trafficJobs);
     ctx.jobs = allJobs;
     jobs.start();
     aiUsageJobs.start();
@@ -49,16 +82,8 @@ async function start() {
     // /internal/account-events (server/app.js). Idempotent; off under drill, without a database, or without the
     // Events URL, the delivery secret and the client secret (the SDK says which is missing).
     const { startSubscriptions } = require('openvibe-sdk/account-data');
-    const subs = config.drill || !ctx.store ? null : startSubscriptions({
-        eventsUrl: config.events.url,
-        endpoint: `http://127.0.0.1:${config.port}/internal/account-events`,
-        secret: config.events.secrets[0] || '',
-        networkInternalUrl: config.networkInternalUrl,
-        clientId: config.oauth.clientId,
-        clientSecret: config.oauth.clientSecret,
-        log: ctx.log || console,
-    });
-    if (subs) { const stopJobs = ctx.jobs.stop; ctx.jobs.stop = async () => { subs.stop(); await stopJobs(); }; }
+    const subs = config.drill || !ctx.store ? [] : subscriptionsOf(config).map((s) => startSubscriptions({ ...s, log: ctx.log || console })).filter(Boolean);
+    if (subs.length) { const stopJobs = ctx.jobs.stop; ctx.jobs.stop = async () => { for (const s of subs) s.stop(); await stopJobs(); }; }
 
     // Socket activation (2026-10-31): systemd's .socket unit holds the listener across restarts, so a deploy
     // queues requests in the kernel instead of answering 502. Without the socket unit, the usual listen.
@@ -78,4 +103,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { start, createLifecycle };
+module.exports = { start, createLifecycle, combineJobs, subscriptionsOf };

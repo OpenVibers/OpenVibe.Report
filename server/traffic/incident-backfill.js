@@ -19,8 +19,9 @@ function rotationName(file, rotation) {
 }
 
 /** The newline-terminated lines of an open rotation up to `end`, the lines the pre-backfill collector counted. */
-async function* committedLines(handle, { gzip, end }) {
-    const input = handle.createReadStream({ start: 0, end, autoClose: false });
+async function* committedLines(handle, { gzip, end, signal }) {
+    signal?.throwIfAborted();
+    const input = handle.createReadStream({ start: 0, end, autoClose: false, signal });
     const unzip = gzip ? createGunzip() : null;
     const unpack = unzip ? pipeline(input, unzip) : null;
     unpack?.catch(() => {}); // The iterator below also observes errors from the gzip stream.
@@ -29,6 +30,7 @@ async function* committedLines(handle, { gzip, end }) {
     let pending = '';
     try {
         for await (const chunk of stream) {
+            signal?.throwIfAborted();
             const parts = (pending + chunk).split('\n');
             pending = parts.pop();
             yield* parts;
@@ -42,7 +44,7 @@ function recordId(line) {
     return createHash('sha256').update(line.endsWith('\r') ? line.slice(0, -1) : line).digest('base64url');
 }
 
-function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
+function createIncidentLedger(store, trafficEntry, { afterRead, keepAliveMs = 5000 } = {}) {
     function incidentHour(line) {
         const time = trafficEntry(line)?.t;
         return time >= FROM && time < TO ? hourOf(time) : null;
@@ -79,13 +81,29 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
         };
     }
 
-    async function seedLegacy(file, cursor) {
+    const inGap = (line) => incidentHour(line) !== null;
+
+    /**
+     * Keeps the transaction's connection in use while logs are read or crawlers are looked up: the database ends a
+     * transaction that asks nothing for half a minute, and one day's rotation takes longer than that to read.
+     */
+    async function awake(work) {
+        let asking = null;
+        const timer = setInterval(() => {
+            asking ||= Promise.resolve().then(() => store.db.prepare('SELECT 1 AS awake').get()).catch(() => {}).finally(() => { asking = null; });
+        }, keepAliveMs);
+        try { return await work(); } finally { clearInterval(timer); await asking; }
+    }
+
+    async function seedLegacy(file, cursor, signal) {
+        signal?.throwIfAborted();
         // The pre-backfill collector stored only its current inode and committed byte offset. It counted the cursor's
         // file up to that offset. When it resumed after the incident, neither the active file nor `.1` held its old
         // inode, so it read the then-active file from byte 0 and followed every later rotation from its start: each
         // older rotation that holds a record from after the incident was counted in full.
         const opened = [];
         const open = async (rotation) => {
+            signal?.throwIfAborted();
             const name = rotationName(file, rotation);
             let handle;
             try { handle = await fs.promises.open(name, 'r'); }
@@ -106,7 +124,7 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
             if (!current) return;
             const receipts = [];
             if (Number(cursor.position) > 0) {
-                for await (const line of committedLines(current.handle, { gzip: false, end: Number(cursor.position) - 1 })) {
+                for await (const line of committedLines(current.handle, { gzip: false, end: Number(cursor.position) - 1, signal })) {
                     const hour = incidentHour(line);
                     if (hour !== null) receipts.push([hour, recordId(line)]);
                 }
@@ -116,14 +134,15 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
                 if (!entry || !entry.stat.size) break;
                 const found = [];
                 let resumed = false;
-                for await (const line of committedLines(entry.handle, { gzip: rotation >= 2, end: entry.stat.size - 1 })) {
+                for await (const line of committedLines(entry.handle, { gzip: rotation >= 2, end: entry.stat.size - 1, signal })) {
                     const time = trafficEntry(line)?.t;
                     if (time >= TO) resumed = true;
                     else if (time >= FROM) found.push([hourOf(time), recordId(line)]);
                 }
                 if (!resumed) break;
-                receipts.push(...found);
+                for (const receipt of found) receipts.push(receipt);   // hundreds of thousands: a spread overflows the stack
             }
+            signal?.throwIfAborted();
             afterRead?.();
             for (const { name, stat } of opened) {
                 const now = await fs.promises.stat(name).catch(() => null);
@@ -133,40 +152,45 @@ function createIncidentLedger(store, trafficEntry, { afterRead } = {}) {
             }
             const ledgers = new Map();
             for (const [hour, id] of receipts) {
+                signal?.throwIfAborted();
                 if (!ledgers.has(hour)) ledgers.set(hour, await hourLedger(hour));
                 ledgers.get(hour).count(id);
             }
-            for (const ledger of ledgers.values()) await ledger.save();
+            for (const ledger of ledgers.values()) { signal?.throwIfAborted(); await ledger.save(); }
         } finally {
             for (const { handle } of opened) await handle.close();
         }
     }
 
-    async function lock(file) {
+    async function lock(file, signal) {
+        signal?.throwIfAborted();
         // Callers hold this row lock until their totals and cursor or receipts commit.
         await store.db.prepare(`INSERT INTO report_traffic_cursor (source, inode, position, lines)
             VALUES (?, 'pending', 0, 0) ON CONFLICT (source) DO NOTHING`).run(MUTEX);
         const mutex = await store.db.prepare('SELECT inode FROM report_traffic_cursor WHERE source = ? FOR UPDATE').get(MUTEX);
+        signal?.throwIfAborted();
         if (mutex.inode !== 'pending') return;
         const cursor = await store.db.prepare("SELECT inode, position FROM report_traffic_cursor WHERE source = 'nginx'").get();
-        if (cursor) await seedLegacy(file, cursor);
+        if (cursor) await awake(() => seedLegacy(file, cursor, signal));
+        signal?.throwIfAborted();
         await store.db.prepare("UPDATE report_traffic_cursor SET inode = 'ready' WHERE source = ?").run(MUTEX);
     }
 
-    async function filterLive(lines) {
+    async function filterLive(lines, signal) {
         const ledgers = new Map();
         const selected = [];
         for (const line of lines) {
+            signal?.throwIfAborted();
             const hour = incidentHour(line);
             if (hour === null) { selected.push(line); continue; }
             if (!ledgers.has(hour)) ledgers.set(hour, await hourLedger(hour));
             if (ledgers.get(hour).count(recordId(line))) selected.push(line);
         }
-        for (const ledger of ledgers.values()) await ledger.save();
+        for (const ledger of ledgers.values()) { signal?.throwIfAborted(); await ledger.save(); }
         return selected;
     }
 
-    return { lock, hourLedger, filterLive };
+    return { lock, hourLedger, filterLive, inGap, awake };
 }
 
 module.exports = { createIncidentLedger, recordId, rotationName, hourOf, HOUR, FROM, TO, RETAINED_ROTATIONS };

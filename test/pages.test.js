@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * Every page route: 200 with stub data, its own canonical and the two-minute public cache; a bad path parameter is a
+ * Every page route: 200 with stub data and its own canonical; public pages have the two-minute cache, while an
+ * after-show with Billing-dependent payment content is private and uncached. A bad path parameter is a
  * 404 without a source call; a source that answers nothing is a 404 (the home leaves that part out); every dynamic value is escaped.
  */
 const assert = require('assert');
@@ -19,15 +20,15 @@ const { boot, check, done, defaults } = require('./helpers/boot');
             ['/rundown/t/seattle', ['Seattle', 'A headline', 'A take']],
             ['/rundown/e/7', ['A written-up stream', 'The logline.', 'A segment']],
             ['/rundown/s/goosely', ['goosely', 'A written-up stream', 'Seattle']],
-            ['/after-show/7', ['Seattle Today', 'After-show report', '>@goosely</a>']],
+            ['/after-show/7', ['Seattle Today', 'After-show report', '>@goosely</a>'], 'private, no-store'],
             ['/c/goosely', ['goosely', 'Seattle Today', 'A tiny but mighty vibe', 'Grade A']],
         ];
-        for (const [path, expected] of pages) {
-            await check(`GET ${path}: 200 text/html, public for two minutes, the model in the page`, async () => {
+        for (const [path, expected, cache = 'public, max-age=120'] of pages) {
+            await check(`GET ${path}: 200 text/html, ${cache}, the model in the page`, async () => {
                 const r = await t.get(path);
                 assert.strictEqual(r.status, 200);
                 assert.match(r.headers.get('content-type') || '', /^text\/html/);
-                assert.strictEqual(r.headers.get('cache-control'), 'public, max-age=120');
+                assert.strictEqual(r.headers.get('cache-control'), cache);
                 assert.ok(r.text.startsWith('<!doctype html>'), 'not a whole document');
                 assert.match(r.text, /<meta name="robots" content="index, follow">/);
                 for (const value of expected) assert.ok(r.text.includes(value), `missing ${value}`);
@@ -107,6 +108,11 @@ const { boot, check, done, defaults } = require('./helpers/boot');
             }
         });
 
+        await check('analytics CSS loads on Numbers pages and stays off the home page', async () => {
+            assert.ok(!(await t.get('/')).text.includes('css/analytics.css'));
+            assert.ok((await t.get('/stats')).text.includes('css/analytics.css'));
+        });
+
         await check('The Rundown pages name OpenVibe.Live as canonical and mount the Frame for service report', async () => {
             const r = await t.get('/rundown/t/seattle');
             assert.ok(r.text.includes('<link rel="canonical" href="https://openvibe.live/rundown/t/seattle">'), 'the topic is Live\'s page');
@@ -142,8 +148,8 @@ const { boot, check, done, defaults } = require('./helpers/boot');
             const r = await t.get('/stats?days=365');
             assert.strictEqual(r.status, 200);
             assert.ok(r.text.includes('aria-current="page">30 days'), 'the 30-day tab is the open one');
-            const request = t.fetchImpl.calls.filter((u) => u.includes('/api/v1/stats')).pop();
-            assert.ok(request.endsWith('?days=30'), request);
+            assert.ok(!t.fetchImpl.calls.some((u) => u.includes('/api/v1/stats?days=365')),
+                'the unsupported source window is never requested');
         });
     } finally {
         await t.close();

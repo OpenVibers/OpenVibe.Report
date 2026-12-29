@@ -93,6 +93,23 @@ const CHANGES = [
     ...[0, 1].map((i) => [`sites.${i}.growth_7d_pct`, `sites.${i}.opens_7d`, `sites.${i}.opens_prev_7d`]),
     ['tools.0.growth_7d_pct', 'tools.0.opens_7d', 'tools.0.opens_prev_7d'],
 ];
+// The "Every site" table on /stats: the page-views cell of one site's row, and the same row in the table's script data.
+function sitePageViews(html, name) {
+    const start = html.indexOf('id="rp-site-table"');
+    assert.ok(start >= 0, 'the site table is on the page');
+    const table = html.slice(start, html.indexOf('</table>', start));
+    const heads = [...table.matchAll(/<th scope="col">([^<]*)<\/th>/g)].map((m) => m[1]);
+    const column = heads.indexOf('Page views');
+    assert.ok(column > 0, 'the site table has a Page views column');
+    const row = [...table.matchAll(/<tr><td>(.*?)<\/tr>/g)].map((m) => m[0]).find((r) => r.includes(`alt="">${name}</a>`));
+    assert.ok(row, `${name} has a row in the site table`);
+    const cells = [...row.matchAll(/<td(?: [^>]*)?>(.*?)<\/td>/g)].map((m) => m[1].replace(/<[^>]*>/g,''));
+    const data = html.match(/<script id="rp-site-data" type="application\/json">(.*?)<\/script>/);
+    assert.ok(data, 'the site table data is on the page');
+    const item = JSON.parse(data[1]).find((r) => r.name === name);
+    assert.ok(item, `${name} is in the site table data`);
+    return { cell: cells[column], data: item.views, trend: item.trend };
+}
 const at = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
 
 /** What a reader can work out from a published answer: every sum and change solved until nothing new comes out. */
@@ -133,7 +150,9 @@ const dayBack = (k) => new Date(Date.parse(`${TODAY}T00:00:00Z`) - k * DAY_MS).t
 // 30-day one (45), one in the window before a 90-day one (120); every other day is ten or fifty.
 const COUNTS = { small: (k) => ({ 10: 3, 45: 2, 120: 4 })[k] ?? 10, big: () => 50 };
 const range = (from, len) => Array.from({ length: len }, (_, i) => from + len - 1 - i);   // days back, oldest first
-const sumOf = (id, backs) => backs.reduce((a, k) => a + COUNTS[id](k), 0);
+// Network leaves a small day out of every window it adds up (sumDays), this one and the one before.
+const shownCount = (n) => (n >= 1 && n < MIN_PUBLISHED ? 0 : n);
+const sumOf = (id, backs) => backs.reduce((a, k) => a + shownCount(COUNTS[id](k)), 0);
 const pct = (now, before) => (before > 0 ? Math.round(((now - before) / before) * 100) : null);
 function answerAt(days, genBack = 0) {
     const win = range(genBack, days);
@@ -145,8 +164,8 @@ function answerAt(days, genBack = 0) {
         const p7 = sumOf(id, range(genBack + 7, 7));
         return {
             id, name: id, pageviews: pv, pageviews_prev: before, change_pct: pct(pv, before),
-            opens_24h: COUNTS[id](genBack), opens_7d: o7, opens_prev_7d: p7, growth_7d_pct: pct(o7, p7),
-            daily: win.map((k) => ({ day: dayBack(k), n: COUNTS[id](k) })),
+            opens_24h: publishCount(COUNTS[id](genBack)), opens_7d: o7, opens_prev_7d: p7, growth_7d_pct: pct(o7, p7),
+            daily: win.map((k) => ({ day: dayBack(k), n: publishCount(COUNTS[id](k)) })),
         };
     });
     const all = (backs) => Object.keys(COUNTS).reduce((a, id) => a + sumOf(id, backs), 0);
@@ -175,8 +194,9 @@ function solve(answers) {
         const vars = (id, backs) => backs.map((k) => `${id}|${dayBack(k)}`);
         const win = range(back, days); const prev = range(back + days, days);
         const w7 = range(back, 7); const p7 = range(back + 7, 7);
-        const withPct = (now, nowVars, pctV, prevVars) => {
-            if (now == null || pctV == null || Number(pctV) === -100) return;
+        // A published earlier side is exact; the change only rebuilds one that is not there (rounded, so never both).
+        const withPct = (now, sent, pctV, prevVars) => {
+            if (sent != null || now == null || pctV == null || Number(pctV) === -100) return;
             add(prevVars, Math.round(Number(now) / (1 + Number(pctV) / 100)));
         };
         for (const s of a.sites || []) {
@@ -186,15 +206,15 @@ function solve(answers) {
             add(vars(s.id, [back]), s.opens_24h);
             add(vars(s.id, w7), s.opens_7d);
             add(vars(s.id, p7), s.opens_prev_7d);
-            withPct(s.pageviews, vars(s.id, win), s.change_pct, vars(s.id, prev));
-            withPct(s.opens_7d, vars(s.id, w7), s.growth_7d_pct, vars(s.id, p7));
+            withPct(s.pageviews, s.pageviews_prev, s.change_pct, vars(s.id, prev));
+            withPct(s.opens_7d, s.opens_prev_7d, s.growth_7d_pct, vars(s.id, p7));
         }
         for (const p of a.pageviews_daily || []) add(ids.map((id) => `${id}|${p.day}`), p.n);
         const allVars = (backs) => ids.flatMap((id) => vars(id, backs));
         if (a.totals) {
             add(allVars(win), a.totals.pageviews);
             add(allVars(prev), a.totals.pageviews_prev);
-            withPct(a.totals.pageviews, allVars(win), a.totals.change_pct, allVars(prev));
+            withPct(a.totals.pageviews, a.totals.pageviews_prev, a.totals.change_pct, allVars(prev));
         }
     }
     const known = new Map();
@@ -212,6 +232,7 @@ function solve(answers) {
         for (const e of list) {
             if (e.vars.size === 1) { const [v] = e.vars; if (!known.has(v)) { known.set(v, e.value); changed = true; } }
         }
+        if (changed) continue;   // first everything the known days settle: the differences are the slow part
         // A sum whose days hold another sum's days gives the difference.
         const extra = [];
         for (const a of list) for (const b of list) {
@@ -233,7 +254,7 @@ function assertNoSmallRebuilt(answers) {
         const [id, day] = v.split('|');
         const k = Math.round((Date.parse(`${TODAY}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / DAY_MS);
         const truth = COUNTS[id](k);
-        assert.ok(!(truth >= 1 && truth < MIN_PUBLISHED), `${v} is rebuilt as ${n}: a withheld ${truth}`);
+        assert.ok(!(truth >= 1 && truth < MIN_PUBLISHED && n === truth), `${v} is rebuilt as ${n}: a withheld ${truth}`);
     }
 }
 
@@ -247,7 +268,7 @@ function assertNoSmallRebuilt(answers) {
         assert.strictEqual(publishCount(40), 40);
         assert.strictEqual(publishCount(null), null);
         const hidden = hideSmallCounts(STATS);
-        assert.strictEqual(hidden.totals.pageviews, null);
+        assert.strictEqual(hidden.totals.pageviews, null, 'three views in all are withheld like any small count');
         assert.strictEqual(hidden.totals.pageviews_prev, null);
         assert.strictEqual(hidden.totals.change_pct, null);
         assert.strictEqual(hidden.sites[0].pageviews, null);
@@ -257,7 +278,7 @@ function assertNoSmallRebuilt(answers) {
         assert.strictEqual(hidden.tools[0].daily[1].n, 40);
     });
 
-    await check('a total that holds a withheld count is withheld too: the hidden count cannot be rebuilt', () => {
+    await check('a total leaves out what is withheld: it is shown, and the hidden count cannot be rebuilt', () => {
         // The attack works: with only the small cells blanked, 43 - 40 gives the 3 back, and the tool's 39 - 30 - 7 the 2.
         const cellsOnly = JSON.parse(JSON.stringify(CONSISTENT));
         cellsOnly.sites[1].daily[0].n = null;
@@ -267,127 +288,71 @@ function assertNoSmallRebuilt(answers) {
 
         const hidden = hideSmallCounts(CONSISTENT);
         const known = rebuild(hidden);
-        for (const path of ['sites.1.daily.0.n', 'tools.0.daily.0.n']) {
+        for (const [path, truth] of [['sites.1.daily.0.n', 3], ['tools.0.daily.0.n', 2]]) {
             assert.strictEqual(at(hidden, path), null, `${path} is withheld`);
-            assert.ok(!known.has(path), `${path} cannot be rebuilt from the published numbers (got ${known.get(path)})`);
+            assert.notStrictEqual(known.get(path), truth, `${path} cannot be rebuilt from the published numbers`);
         }
         // Everything a reader can work out is a published count or a sum of them: no one-to-four number appears.
         for (const [path, v] of known) {
             if (!/pct$/.test(path)) assert.ok(v === 0 || v >= 5, `${path} rebuilds to ${v}`);
         }
-        // What holds the small cells is withheld: the site's window, its seven days, the network's day and total.
-        assert.strictEqual(hidden.sites[1].pageviews, null);
-        assert.strictEqual(hidden.sites[1].opens_7d, null);
-        assert.strictEqual(hidden.sites[1].change_pct, null);
-        assert.strictEqual(hidden.sites[1].growth_7d_pct, null);
-        assert.deepStrictEqual(hidden.pageviews_daily.map((p) => p.n), [null, 90, 60]);
-        assert.strictEqual(hidden.totals.pageviews, null);
-        assert.strictEqual(hidden.totals.change_pct, null);
-        assert.strictEqual(hidden.tools[0].opens_7d, null);
-        assert.strictEqual(hidden.tools[0].growth_7d_pct, null);
-        // What does not hold one stays: today's zero, the other sites' windows and days, the network's other days.
+        // Every sum is there, without the three views and the two opens it held.
+        assert.strictEqual(hidden.sites[1].pageviews, 40);
+        assert.strictEqual(hidden.sites[1].opens_7d, 40);
+        assert.deepStrictEqual(hidden.pageviews_daily.map((p) => p.n), [10, 90, 60]);
+        assert.strictEqual(hidden.totals.pageviews, 360);
+        assert.strictEqual(hidden.totals.pageviews_prev, 270);
+        assert.strictEqual(hidden.tools[0].opens_7d, 37);
+        // A change is the one between the two sides as published.
+        assert.strictEqual(hidden.totals.change_pct, 33);
+        assert.strictEqual(hidden.sites[1].change_pct, 100);
+        assert.strictEqual(hidden.sites[1].growth_7d_pct, 100);
+        assert.strictEqual(hidden.tools[0].growth_7d_pct, 270);
+        // What does not hold one stays as it came.
         assert.strictEqual(hidden.sites[1].opens_24h, 0);
-        for (const k of ['pageviews', 'opens_24h', 'opens_7d', 'daily']) assert.deepStrictEqual(hidden.sites[0][k], CONSISTENT.sites[0][k], k);
-        assert.strictEqual(hidden.sites[2].pageviews, 200);
+        assert.deepStrictEqual(hidden.sites[0], CONSISTENT.sites[0]);
+        assert.deepStrictEqual(hidden.sites[2], CONSISTENT.sites[2]);
         assert.strictEqual(hidden.tools[0].opens_24h, 7);
-        // The windows before this one are withheld (present and null) with their changes: their days are another
-        // answer's cells (the thirty-day daily, or the seven-day answer of a week ago), not checked here.
-        for (const item of [...hidden.sites, ...hidden.tools]) {
-            for (const k of ['pageviews_prev', 'change_pct', 'opens_prev_7d', 'growth_7d_pct']) {
-                if (k in CONSISTENT[item.id === 'tiny' ? 'tools' : 'sites'].find((x) => x.id === item.id)) {
-                    assert.ok(k in item && item[k] === null, `${item.id}.${k} is withheld, not dropped`);
-                }
-            }
-        }
-        assert.ok('pageviews_prev' in hidden.totals && hidden.totals.pageviews_prev === null);
         // Running the rule again changes nothing.
         assert.deepStrictEqual(hideSmallCounts(hidden), hidden);
     });
 
-    await check('a change beside one missing side is withheld: it would give the other side back', () => {
-        const hidden = hideSmallCounts({ totals: { pageviews: 40, change_pct: 900 }, sites: [{ id: 's', pageviews: 40, change_pct: 900 }] });
+    await check('one quiet site never empties the network: sixty sites with a small day each keep their totals', () => {
+        // 2026-12-26: "Page views, 30 days: 0" on the feed. Some site has a day of one to four views in every window.
+        const daily = (n) => DAYS.map((day, i) => ({ day, n: i === 0 ? null : n }));   // as Network sends a small day
+        const sites = Array.from({ length: 60 }, (_, i) => ({ id: `s${i}`, pageviews: 40, pageviews_prev: 20, change_pct: 100, opens_7d: 40, daily: daily(20) }));
+        const answer = {
+            generated_at: '2026-10-28T12:00:00.000Z', window_days: 30,
+            totals: { pageviews: 2400, pageviews_prev: 1200, change_pct: 100 }, pageviews_daily: series([null, 1200, 1200]), sites,
+        };
+        assert.deepStrictEqual(hideSmallCounts(answer), answer, "Network's own answer keeps every number it has");
+    });
+
+    await check('a change beside one missing side is withheld when it would give a small side back', () => {
+        const hidden = hideSmallCounts({ totals: { pageviews: 40, change_pct: 900 }, sites: [{ id: 's', pageviews: 40, change_pct: 900 }, { id: 'big', pageviews: 32000, change_pct: 4 }, { id: 'gone', pageviews: 0, change_pct: -100 }] });
         assert.strictEqual(hidden.totals.change_pct, null, '40 / (1 + 9) would be the 4 views before');
-        assert.strictEqual(hidden.sites[0].change_pct, null);
+        assert.deepStrictEqual(hidden.sites.map((s) => s.change_pct), [null, 4, -100]);
+        const tool = (t) => hideSmallCounts({ generated_at: '2026-10-28T12:00:00.000Z', window_days: 30, tools: [t] }).tools[0];
+        assert.strictEqual(tool({ id: 'big', opens_7d: 32000, growth_7d_pct: 4 }).growth_7d_pct, 4);
+        assert.strictEqual(tool({ id: 'three', opens_7d: 7, growth_7d_pct: 133 }).growth_7d_pct, null, '7 / 2.33 is the 3 before');
+        assert.strictEqual(tool({ id: 'five', opens_7d: 10, growth_7d_pct: 100 }).growth_7d_pct, 100);
+        assert.strictEqual(tool({ id: 'withheld', opens_7d: 40, opens_prev_7d: null, growth_7d_pct: 33 }).growth_7d_pct, null);
+        assert.strictEqual(tool({ id: 'yt', opens_7d: 900, opens_prev_7d: 300, change_pct: 200 }).change_pct, 200, 'a tool\'s change is its seven days\' one');
     });
 
-    await check('a change against the window before is withheld even when that side is left out: it rebuilds it', () => {
-        // 40 / (1 - 0.07) is the 43 of the window before, the same total a sent pageviews_prev would be.
-        const hidden = hideSmallCounts({
-            generated_at: '2026-10-28T12:00:00.000Z',
-            window_days: 7,
-            totals: { pageviews: 77408, change_pct: -25 },
-            sites: [
-                { id: 'big', pageviews: 32000, change_pct: 4 },
-                { id: 'probe', pageviews: 40, change_pct: -7 },
-                { id: 'gone', pageviews: 0, change_pct: -100 },
-            ],
-            tools: [{ id: 't', opens_7d: 40, growth_7d_pct: -7 }],
-        });
-        assert.strictEqual(hidden.totals.change_pct, null);
-        assert.deepStrictEqual(hidden.sites.map((s) => s.change_pct), [null, null, null]);
-        assert.strictEqual(hidden.tools[0].growth_7d_pct, null, 'the week before a seven-day answer is outside it');
-        assert.deepStrictEqual(hideSmallCounts(hidden), hidden);
-    });
-
-    await check('a seven-day change inside a longer window stays unless it gives a small count back', () => {
-        const at30 = (tool) => hideSmallCounts({ generated_at: '2026-10-28T12:00:00.000Z', window_days: 30, tools: [tool] }).tools[0];
-        assert.strictEqual(at30({ id: 'big', opens_7d: 32000, growth_7d_pct: 4 }).growth_7d_pct, 4);
-        assert.strictEqual(at30({ id: 'three', opens_7d: 7, growth_7d_pct: 133 }).growth_7d_pct, null, '7 / 2.33 is the 3 before');
-        assert.strictEqual(at30({ id: 'five', opens_7d: 10, growth_7d_pct: 100 }).growth_7d_pct, 100);
-        assert.strictEqual(at30({ id: 'withheld', opens_7d: 40, opens_prev_7d: null, growth_7d_pct: 33 }).growth_7d_pct, null);
-        assert.strictEqual(hideSmallCounts({ window_days: 30, tools: [{ id: 'undated', opens_7d: 40, opens_prev_7d: 40, growth_7d_pct: 0 }] }).tools[0].opens_prev_7d, null,
-            'without a today the week before cannot be placed inside the window');
-    });
-
-    await check('cross-window: the 7-day week before is not given back by the 30-day daily', () => {
-        const week = hideSmallCounts(answerAt(7));
-        const month = hideSmallCounts(answerAt(30));
-        // The attack the old rule allowed: the seven-day answer's week before (63) minus the thirty-day answer's
-        // published days of that week (60) is the withheld 3.
-        const leaky = JSON.parse(JSON.stringify(week));
+    await check('every window, today and one window ago, read together gives no withheld count back and keeps its totals', () => {
+        // The attack is real for a source that leaves a small day in a sum: 63 minus the published 60 is the 3.
+        const leaky = hideSmallCounts(answerAt(7));
         leaky.sites[0].pageviews_prev = 63;
-        assert.strictEqual(solve([leaky, month]).get(`small|${dayBack(10)}`), 3);
-        assert.strictEqual(at(month, 'sites.0.daily.19.n'), null, 'the 3 is withheld in the thirty-day daily');
-        for (const k of ['pageviews_prev', 'change_pct', 'opens_prev_7d', 'growth_7d_pct']) {
-            assert.strictEqual(week.sites[0][k], null, `7d ${k}`);
-        }
-        assert.strictEqual(week.totals.pageviews_prev, null);
-        assert.strictEqual(week.totals.change_pct, null);
-        assertNoSmallRebuilt([week, month]);
-        // Inside the thirty days the week before is checked: withheld for the small site, published for the other.
-        assert.strictEqual(month.sites[0].opens_prev_7d, null);
-        assert.strictEqual(month.sites[1].opens_prev_7d, 350);
-        assert.strictEqual(month.sites[1].growth_7d_pct, 0);
-    });
-
-    await check('cross-window: the 30-day window before is not given back by the 90-day daily', () => {
-        const month = hideSmallCounts(answerAt(30));
-        const quarter = hideSmallCounts(answerAt(90));
-        const leaky = JSON.parse(JSON.stringify(month));
-        leaky.sites[0].pageviews_prev = answerAt(30).sites[0].pageviews_prev;
-        assert.strictEqual(solve([leaky, quarter]).get(`small|${dayBack(45)}`), 2);
-        assert.strictEqual(month.sites[0].pageviews_prev, null);
-        assert.strictEqual(month.totals.pageviews_prev, null);
-        assert.strictEqual(month.totals.change_pct, null);
-        assertNoSmallRebuilt([month, quarter]);
-    });
-
-    await check('cross-time: the 90-day window before is the 90-day daily of ninety days ago', () => {
-        const today = hideSmallCounts(answerAt(90));
-        const earlier = hideSmallCounts(answerAt(90, 90));
-        const leaky = JSON.parse(JSON.stringify(today));
-        leaky.sites[0].pageviews_prev = answerAt(90).sites[0].pageviews_prev;
-        assert.strictEqual(solve([leaky, earlier]).get(`small|${dayBack(120)}`), 4);
-        assert.strictEqual(today.sites[0].pageviews_prev, null);
-        assert.strictEqual(today.totals.pageviews_prev, null);
-        assertNoSmallRebuilt([today, earlier]);
-    });
-
-    await check('every window, today and one window ago, read together gives no withheld count back', () => {
+        assert.strictEqual(solve([leaky, hideSmallCounts(answerAt(30))]).get(`small|${dayBack(10)}`), 3);
         const answers = [];
         for (const days of [7, 30, 90]) for (const back of [0, days]) answers.push(hideSmallCounts(answerAt(days, back)));
         assertNoSmallRebuilt(answers);
-        for (const a of answers) assert.deepStrictEqual(hideSmallCounts(a), a, 'running the rule again changes nothing');
+        for (const a of answers) {
+            assert.deepStrictEqual(hideSmallCounts(a), a, 'running the rule again changes nothing');
+            for (const k of ['pageviews', 'pageviews_prev', 'change_pct']) assert.ok(a.totals[k] != null, `${a.window_days}d totals.${k} is shown`);
+            for (const site of a.sites) for (const k of ['pageviews', 'pageviews_prev', 'opens_7d', 'opens_prev_7d']) assert.ok(site[k] != null, `${a.window_days}d ${site.id}.${k} is shown`);
+        }
     });
 
     const c = await boot({ data: { stats: CONSISTENT } });
@@ -397,23 +362,27 @@ function assertNoSmallRebuilt(answers) {
             assert.strictEqual(r.status, 200, r.text);
             const body = r.json();
             const known = rebuild(body);
-            assert.ok(!known.has('sites.1.daily.0.n'), 'the small site day cannot be rebuilt from the JSON');
-            assert.ok(!known.has('tools.0.daily.0.n'), 'the small tool day cannot be rebuilt from the JSON');
-            assert.strictEqual(body.totals.pageviews, null);
-            assert.strictEqual(body.sites.find((s) => s.id === 'small').pageviews, null);
+            assert.notStrictEqual(known.get('sites.1.daily.0.n'), 3, 'the small site day cannot be rebuilt from the JSON');
+            assert.notStrictEqual(known.get('tools.0.daily.0.n'), 2, 'the small tool day cannot be rebuilt from the JSON');
+            assert.strictEqual(body.totals.pageviews, 360);
+            assert.strictEqual(body.sites.find((s) => s.id === 'small').pageviews, 40);
             assert.ok(!r.text.includes('363') && !r.text.includes('"pageviews":43'), 'neither total that holds the 3 is published');
 
             const j = await c.get('/datasets/network-daily.json?days=7');
             assert.strictEqual(j.status, 200, j.text);
-            assert.deepStrictEqual(JSON.parse(j.text).rows.map((x) => [x.date, x.page_views]), [['2026-10-27', 90], ['2026-10-28', 60]]);
+            assert.deepStrictEqual(JSON.parse(j.text).rows.map((x) => [x.date, x.page_views]), [['2026-10-26', 10], ['2026-10-27', 90], ['2026-10-28', 60]]);
             const csv = await c.get('/datasets/network-daily.csv?days=7');
-            assert.ok(!csv.text.includes('2026-10-26') && !csv.text.includes(',13,'), 'the network day holding the 3 is not exported');
+            assert.ok(!csv.text.includes(',13,'), 'the network day is exported without the 3 it held');
 
             const page = await c.get('/stats?days=7');
             assert.strictEqual(page.status, 200, page.text);
-            assert.ok(!page.text.includes('363'), 'the network total is not on the page');
-            assert.ok(!page.text.includes('data-l="Page views">43'), 'the small site total is not on the page');
-            assert.ok(page.text.includes('data-l="Page views">120'), 'a site without a hidden day keeps its total');
+            assert.ok(!page.text.includes('363'), 'the total that holds the 3 is not on the page');
+            assert.ok(page.text.includes('360'), 'the network total is on the page');
+            const small = sitePageViews(page.text, 'Small Site');
+            assert.deepStrictEqual([small.cell, small.data], ['40', 40], 'nor the small site total that holds it');
+            assert.ok(!small.trend.includes(3), 'nor the small site day in its curve');
+            const big = sitePageViews(page.text, 'Big Site');
+            assert.deepStrictEqual([big.cell, big.data], ['120', 120], 'a site without a hidden day keeps its total');
         });
     } finally {
         await c.close();
@@ -462,8 +431,11 @@ function assertNoSmallRebuilt(answers) {
         await check('the public HTML does not show a hidden small site count', async () => {
             const r = await t.get('/stats?days=7');
             assert.strictEqual(r.status, 200, r.text);
-            assert.ok(!r.text.includes('data-l="Page views">3'), 'small site page views stay hidden');
-            assert.ok(r.text.includes('data-l="Page views">40'), 'the big site count is shown');
+            const small = sitePageViews(r.text, 'Small Site');
+            assert.deepStrictEqual([small.cell, small.data], ['—', null], 'small site page views stay hidden');
+            assert.ok(!small.trend.includes(3), 'the small day stays out of the site curve');
+            const big = sitePageViews(r.text, 'Big Site');
+            assert.deepStrictEqual([big.cell, big.data], ['40', 40], 'the big site count is shown');
             assert.ok(!r.text.includes('4 page views') && !r.text.includes('3 page views'), 'no small total wording');
         });
     } finally {

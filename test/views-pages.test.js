@@ -291,7 +291,7 @@ function fakeViews({ down = false, hiddenPeople = false, totals: fixtureTotals =
             assert.ok(viewsData.asked.some((q) => q.scope === 'item' && q.id === '12' && q.by_hour === 1 && q.people === 1), 'by_hour and people were asked for the item');
             assert.ok(r.text.includes('class="rp-vw-botrow"') && r.text.includes('class="rp-vw-botspark"'), 'the item page has a Bots sparkline by day beside the crawler names');
             assert.ok(r.text.includes('<b>Bots</b>') && r.text.includes('18 looks by day'), 'and says how many crawler looks in the window');
-            assert.ok(r.text.includes('aria-label="Bots by day: 2026-12-14: 4 looks, 2026-12-15: 6 looks, 2026-12-16: 8 looks"'), 'each day’s bot looks are labelled for readers');
+            assert.ok(r.text.includes('aria-label="Bots by day: 2026-12-14: 4 looks, 2026-12-15: 6 looks, 2026-12-16: 8 looks. Blank: 4 days with no count from Media."'), 'each day’s bot looks are labelled for readers, and the window’s unanswered days are named');
             viewsData.state.noBotDays = true;
             const noDays = await t.get('/views/i?service=live&kind=clip&id=12&days=30', as(creator));
             assert.ok(!noDays.text.includes('rp-vw-botspark') && !noDays.text.includes('Bots by day'), 'no sparkline, no invented bot days, when Media does not answer bot_views by day');

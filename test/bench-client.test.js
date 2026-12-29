@@ -81,5 +81,97 @@ const { check, done, jsonResponse } = require('./helpers/boot');
         down = false;
     });
 
+    // A fake RFC 9457 answer goes through the same SDK error mapping as Bench.
+    function ratingFixture() {
+        let at = 0, status = 404, code = 'bench.kind_not_found';
+        const logs = [], requests = [];
+        const body = { board: { minimum_samples: 20, rows: [{ subject: 'rated', games: 20, elo: 1100 }] } };
+        const client = createBenchClient({ config: { benchUrl: 'http://bench.test' }, now: () => at,
+            log: { warn: (line) => logs.push(line) }, fetchImpl: async (url) => {
+                requests.push(String(url));
+                if (status === 200) return jsonResponse(body);
+                return new Response(JSON.stringify({ type: 'about:blank', title: code, status, code, detail: 'Synthetic Bench response' }),
+                    { status, headers: { 'content-type': 'application/problem+json' } });
+            } });
+        return { client, logs, requests, body, advance: (ms) => { at += ms; }, answer: (s, c = 'bench.kind_not_found') => { status = s; code = c; } };
+    }
+    const sixHours = 6 * 60 * 60_000;
+
+    await check('unpublished Elo board is asked once per six hours and appears when published', async () => {
+        const f = ratingFixture();
+        assert.strictEqual(await f.client.board('chat.willing'), null);
+        f.advance(60_000);
+        assert.strictEqual(await f.client.board('chat.willing'), null);
+        assert.strictEqual(f.requests.length, 1, 'no retry at the usual minute');
+        f.answer(200);
+        f.advance(sixHours - 60_001);
+        assert.strictEqual(await f.client.board('chat.willing'), null);
+        assert.strictEqual(f.requests.length, 1);
+        assert.strictEqual(f.logs.length, 1);
+        assert.match(f.logs[0], /not published/);
+        assert.doesNotMatch(f.logs[0], /unavailable/);
+        f.advance(1);
+        const appeared = await f.client.board('chat.willing');
+        assert.deepStrictEqual(appeared.data, f.body);
+        assert.strictEqual(appeared.stale, false);
+        assert.strictEqual(f.requests.length, 2);
+        assert.strictEqual(f.logs.length, 1);
+    });
+
+    await check('concurrent visitors share one unpublished rating read and one log', async () => {
+        const f = ratingFixture();
+        assert.deepStrictEqual(await Promise.all([f.client.board('chat.willing'), f.client.board('chat.willing'), f.client.board('chat.willing')]), [null, null, null]);
+        assert.strictEqual(f.requests.length, 1);
+        assert.strictEqual(f.logs.length, 1);
+        f.answer(200);
+        // Absence is keyed by kind and board type, not applied to other boards.
+        assert.deepStrictEqual((await f.client.board('design.page')).data, f.body);
+        assert.deepStrictEqual((await f.client.board('chat.willing', 'cost')).data, f.body);
+        assert.strictEqual(f.requests.length, 3);
+        assert.strictEqual(await f.client.board('chat.willing'), null);
+        assert.strictEqual(f.requests.length, 3);
+    });
+
+    await check('503 and other 404 rating failures keep last good board and retry in one minute', async () => {
+        const f = ratingFixture();
+        f.answer(200);
+        const good = await f.client.board('chat.willing');
+        f.advance(60_000);
+        // Code alone must not classify a transient response as an unpublished board.
+        f.answer(503);
+        const stale = await f.client.board('chat.willing');
+        assert.deepStrictEqual(stale, { ...good, stale: true });
+        assert.strictEqual(f.logs.length, 1);
+        assert.match(f.logs[0], /unavailable/);
+        f.advance(59_999);
+        assert.deepStrictEqual(await f.client.board('chat.willing'), stale);
+        assert.strictEqual(f.requests.length, 2);
+        f.advance(1);
+        f.answer(404, 'bench.other_not_found');
+        assert.deepStrictEqual(await f.client.board('chat.willing'), stale);
+        assert.strictEqual(f.requests.length, 3);
+        assert.strictEqual(f.logs.length, 2);
+        f.advance(60_000);
+        f.answer(200);
+        assert.strictEqual((await f.client.board('chat.willing')).stale, false);
+        assert.strictEqual(f.requests.length, 4);
+    });
+
+    await check('explicit removal of a previously published rating hides old rows until next check', async () => {
+        const f = ratingFixture();
+        f.answer(200);
+        assert.ok(await f.client.board('chat.willing'));
+        f.advance(60_000);
+        f.answer(404);
+        assert.strictEqual(await f.client.board('chat.willing'), null);
+        f.advance(sixHours - 1);
+        assert.strictEqual(await f.client.board('chat.willing'), null);
+        assert.strictEqual(f.requests.length, 2);
+        f.advance(1);
+        f.answer(200);
+        assert.ok(await f.client.board('chat.willing'));
+        assert.strictEqual(f.requests.length, 3);
+    });
+
     done();
 })().catch((e) => { console.error(e); process.exit(1); });

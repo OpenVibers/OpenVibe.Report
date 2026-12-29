@@ -53,6 +53,7 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         const timer = setTimeout(() => ctrl.abort(), budgetMs);
         try {
             const token = real ? await serviceToken() : null;
+            if (real && !token) return null;
             // The pinned SDK (0.216.0) does not forward by_hour/people/by_kind yet; pass those Media filters through `extra`
             // by appending them to the aggregate URL the SDK requests, until the pin reaches the release that does.
             const extras = new URLSearchParams();
@@ -132,6 +133,22 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
         return await p;
     }
 
+    // Media's public answer has views and peak only. These are the engagement and preview counts of whole sites, never item
+    // rows or creator fields, and small nonzero counts are left out like in the stats API. Only what may be published is
+    // kept, for as long as a public answer is.
+    const publish = (value) => Number.isSafeInteger(value) && value >= 0 && (value === 0 || value >= 5) ? value : null;
+    const engaged = new Map();   // days → { at, bySite }
+    async function engagedBySite(days) {
+        const kept = engaged.get(days);
+        if (kept && now() - kept.at < TTL_MS) return kept.bySite;
+        const real = await load({ scope: 'site', days, limit: 24 }, { real: true });
+        if (!real || real.real !== true || !Array.isArray(real.rows)) return new Map();
+        const bySite = new Map(real.rows.map((row) => [row.site || row.id, { engaged: publish(row.engaged), previews: publish(row.previews) }]));
+        if (engaged.size >= 20) engaged.clear();
+        engaged.set(days, { at: now(), bySite });
+        return bySite;
+    }
+
     return {
         /** One item's numbers (service and kind name the owner and type). */
         item({ service, kind, id, days = 30, real = false, by_day = false } = {}) {
@@ -175,15 +192,22 @@ function createViewsClient({ config = {}, fetchImpl = globalThis.fetch, log = co
             if (!/^[a-z][a-z0-9-]{1,39}$/.test(String(service || '')) || !/^[a-z][a-z0-9_]{1,39}$/.test(String(kind || '')) || id == null || String(id).length > 200) return null;
             return fetchRetention({ service, kind, id });
         },
-        /** The three dimensions at once: items, creators and sites for the room's tables. */
+        /** The public dimensions: items and sites. A creator list requires a service or admin read. */
         async top(days = 30) {
-            const [items, creators, sites] = await Promise.all([
+            const [items, sites, realBySite] = await Promise.all([
                 load({ scope: 'item', days, limit: 12 }),
-                load({ scope: 'creator', days, limit: 12 }),
                 load({ scope: 'site', days, limit: 24 }),
+                engagedBySite(days),
             ]);
-            if (!items && !creators && !sites) return null;
-            return { days, items, creators, sites };
+            if (!items && !sites) return null;
+            const publicSites = sites && Array.isArray(sites.rows) ? {
+                ...sites,
+                rows: sites.rows.map((row) => {
+                    const real = realBySite.get(row.site || row.id);
+                    return { ...row, engaged: real ? real.engaged : null, previews: real ? real.previews : null };
+                }),
+            } : sites;
+            return { days, items, sites: publicSites };
         },
     };
 }
