@@ -194,8 +194,8 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
 - `live.stream.ended` (Report subscribes to it at boot, `subscriptionsOf` in [server/index.js](server/index.js)) → one `report_streams` row (same fields as Network's `creator_streams`) and the channel/day
   counts. A redelivered event id is a no-op; a corrected copy with a new event id replaces the stream and does not
   count it twice.
-- `ai.call.recorded` (asked for in the same list) → one `report_ai_usage` row, kept 90 days and rolled up by day: the AI
-  meter. Its public totals (`GET /api/v1/ai/usage/open`) name no person, site or key.
+- `ai.call.recorded` (asked for in the same list) → one `report_ai_usage` row, kept 90 days and rolled up by day (a minute after a start, then every ten
+  minutes): the AI meter. Its public totals (`GET /api/v1/ai/usage/open`) name no person, site or key.
 - An account deletion erases the creator's `report_streams` rows, the raw `live.stream.*` copies in `report_events`
   that name them or their streams, and their public dataset rows (`report_public_live_streams`, keyed by a hash of the
   id). The creator's streams are found through any of the three, so a stream known only from a `live.stream.started`
@@ -247,8 +247,9 @@ Every value comes from the environment (production: `/etc/openvibe/report.env`).
 | `REPORT_EVENTS_SECRET` | unset | the HMAC secret for `POST /internal/events` (32+ chars, comma list for rotation) |
 | `REPORT_AI_EXCHANGE` | `0` | `1` consumes Billing's `billing.credit.settled` events into the AI Exchange aggregates and opens `/ai/exchange` and `GET /api/v1/ai/exchange`; off consumes nothing |
 | `REPORT_TRANSPARENCY_INPUTS` | `0` | `1` opens the staff-only `/staff/transparency` check of the monthly transparency report's inputs; it reads Network and the AI meter and writes nothing |
-| `REPORT_JOBS` | `1` | `0` turns the ingest and shadow jobs off |
-| `REPORT_JOBS_ON_BOOT` | `1` | run both jobs once shortly after boot |
+| `REPORT_JOBS` | `1` | `0` turns the ingest, shadow and AI meter jobs off |
+| `REPORT_JOBS_ON_BOOT` | `1` | run the ingest and shadow jobs once shortly after boot, and the AI meter's roll-up a minute after |
+| `REPORT_AI_USAGE_INTERVAL_MS` | `600000` | how often the AI meter's roll-up and prune run (at least a minute) |
 | `REPORT_INGEST_INTERVAL_MS` | `300000` | how often the ingest job runs |
 | `REPORT_SHADOW_INTERVAL_MS` | `900000` | how often the shadow job runs |
 | `REPORT_SHADOW_WINDOW_DAYS` | `7` | the shadow window (7, 30 or 90) |
