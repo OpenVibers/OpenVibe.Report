@@ -1,6 +1,7 @@
 'use strict';
 // A response must already contain the finished shared bar and its icons before any script runs.
-// Needs the Shared release that adds shell.page({ firstPaint }) (OpenVibe.Shared#1242); on an older pin it fails.
+// shell.page({ firstPaint: true }) draws it (openvibe-shared 4.586.0); without the flag Shared prints its plain text bar
+// (data-ov-server-nav, no icons, no mark) and this test fails.
 // Shared stamps data-ov-hydrate with the bar's key (barKey()), not "true", so the client keeps only a matching bar.
 const assert = require('node:assert/strict');
 const { boot, check, done } = require('./helpers/boot');
