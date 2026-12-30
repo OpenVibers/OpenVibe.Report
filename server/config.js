@@ -132,8 +132,9 @@ function load(env = process.env) {
             ingestWindows: [7, 30, 90],
             shadowIntervalMs: Math.max(30_000, int(env.REPORT_SHADOW_INTERVAL_MS, 15 * 60_000)),
             shadowWindowDays: [7, 30, 90].includes(Number(env.REPORT_SHADOW_WINDOW_DAYS)) ? Number(env.REPORT_SHADOW_WINDOW_DAYS) : 7,
-            // The AI meter (plan L40/L41): the daily roll-up of the usage records, and the pruning of the raw records.
-            aiUsageIntervalMs: Math.max(60_000, int(env.REPORT_AI_USAGE_INTERVAL_MS, 60 * 60_000)),
+            // The AI meter (plan L40/L41): the daily roll-up of the usage records, and the pruning of the raw records,
+            // a minute after a start and then every ten minutes (server/jobs/ai-usage.js).
+            aiUsageIntervalMs: Math.max(60_000, int(env.REPORT_AI_USAGE_INTERVAL_MS, 10 * 60_000)),
             aiUsageRollupDays: Math.max(1, int(env.REPORT_AI_USAGE_ROLLUP_DAYS, 14)),
             aiUsageRetentionDays: Math.max(1, int(env.REPORT_AI_USAGE_RETENTION_DAYS, 90)),
             // The raw event log (report_events, every topic): copies older than this many days are pruned (at least 7).

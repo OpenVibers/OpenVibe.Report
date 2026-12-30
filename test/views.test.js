@@ -45,7 +45,7 @@ const views = require('../server/views');
         },
     });
     assert.ok(html.includes('Views and engaged viewers'), 'the room has a views section');
-    assert.ok(html.includes('Top items') && html.includes('By site'));
+    assert.ok(html.includes('Top items') && html.includes('Site engagement is in the site table below.'));
     assert.ok(!html.includes('Top creators') && !html.includes('rp-v-creator'));
     const legacyOnly = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
@@ -53,21 +53,21 @@ const views = require('../server/views');
         views: { creators: source },
     });
     assert.ok(!legacyOnly.includes('id="rp-views-h"'), 'creator rows alone do not leave an empty summary heading');
-    assert.ok(html.includes('From previews') && html.includes('50%'), 'the Feed share is the number Media gave');
+    assert.ok(html.includes('From previews') && html.includes('60'), 'the Feed preview count is the number Media gave');
     assert.ok(html.includes('Peak live'));
 
     // Chat (12-16): the window split and the days, counts only; no answer, no section (never a zero).
     const chatHtml = views.stats({
         stats: { totals: { pageviews: 10 }, window_days: 7, sites: [] },
-        days: 7,
+        days: 7, chartNow:Date.parse('2026-12-17T12:00:00Z'),
         chatViews: {
             totals: { opens: 40 },
             people: { total: 9, new: 4, returning: 5, chat: { chatters: 3, lurkers: 6 } },
             daily: [{ day: '2026-12-16', opens: 10, people: 2, chats: 1 }, { day: '2026-12-15', opens: 30, people: 7, chats: 2 }],
         },
     });
-    assert.ok(chatHtml.includes('id="rp-chat-h"') && chatHtml.includes('Lurkers'), 'the Chat section with the split');
-    assert.ok(chatHtml.includes('class="rp-tile-l">Lurkers</span><b class="rp-tile-v">6</b>') && chatHtml.includes('datetime="2026-12-16">Wed, Dec 16</time>'), 'window lurkers and the daily rows');
+    assert.ok(chatHtml.includes('id="rp-chat-h"') && chatHtml.includes('Only read'), 'the Chat section with the split');
+    assert.ok(chatHtml.includes('class="rp-tile-l">Only read</span><b class="rp-tile-v">6</b>') && chatHtml.includes('datetime="2026-12-16">Wed, Dec 16</time>'), 'window lurkers and the daily rows');
     assert.ok(!html.includes('id="rp-chat-h"'), 'no Chat answer: no section, never a zero');
 
     // Email (plan §AB.38): Network's open numbers' email part, by kind in words and by day; nothing when nothing was sent.

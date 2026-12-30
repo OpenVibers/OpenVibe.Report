@@ -7,8 +7,8 @@
  * records up by day. The raw records are kept for 90 days; the roll-ups are kept for good.
  *
  * The questions:
- *   usage()      the rows of one group (day, site, model, system, paid_by), for one person or for everyone
- *   personUsage() one person's own rows (day, week, month, provider, model, surface, paid_by), their totals, what
+ *   usage()      the rows of one group (day, site, model, effort, system, paid_by), for one person or for everyone
+ *   personUsage() one person's own rows (day, week, month, provider, model, effort, surface, paid_by), their totals, what
  *               each way of paying cost, and two or three plain lines about them. The person is the one their
  *               session names, never a query parameter.
  *   openTotals() the public totals: the tokens, the cache's share, the own-key share and the spend by week.
@@ -20,9 +20,9 @@
 const { recordPerformance, recordTask, performance } = require('./ai-performance');
 const { ERASE_LOCK, subjectForms, isErased, markErased } = require('../identity/erased');
 
-const GROUPS = { day: 'day', site: 'attribution', model: 'model', system: 'system', paid_by: 'paid_by' };
+const GROUPS = { day: 'day', site: 'attribution', model: 'model', effort: 'effort', system: 'system', paid_by: 'paid_by' };
 /** The groups a person may ask for their own rows. */
-const PERSON_GROUPS = Object.freeze(['day', 'week', 'month', 'provider', 'model', 'surface', 'paid_by']);
+const PERSON_GROUPS = Object.freeze(['day', 'week', 'month', 'provider', 'model', 'effort', 'surface', 'paid_by']);
 const RAW_RETENTION_DAYS = 90;
 /** The price sources that name a typed price, so a $0 under them is a price (ai.call.recorded@1 price_source). */
 const TYPED_PRICE_SOURCES = Object.freeze(['models', 'pricing', 'flat']);
@@ -127,62 +127,233 @@ async function recordUsage(t, payload, { occurredAt = null, source = 'events' } 
     return 'usage:recorded';
 }
 
-/** The rows of one day, recomputed from the raw records (delete-then-insert, so a second pass counts nothing twice). */
-async function rollupDay(store, day) {
-    const sql = 'SELECT day, COALESCE(subject, ' + SQL_EMPTY + ') AS subject, attribution, system, surface, COALESCE(provider, ' + SQL_EMPTY + ') AS provider,'
-        + ' COALESCE(model, ' + SQL_EMPTY + ') AS model, paid_by, COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS tokens_input,'
-        + ' SUM(tokens_output)::bigint AS tokens_output, SUM(tokens_reasoning)::bigint AS tokens_reasoning,'
-        + ' SUM(tokens_cache_read)::bigint AS tokens_cache_read, SUM(tokens_cache_write)::bigint AS tokens_cache_write,'
-        + ' SUM(images)::bigint AS images, SUM(audio_seconds) AS audio_seconds, SUM(video_seconds) AS video_seconds,'
-        + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd,'
-        + ' SUM(COALESCE(latency_ms, 0))::bigint AS latency_ms, SUM(attempts)::bigint AS attempts, ' + EVIDENCE_RAW
-        + ' FROM report_ai_usage WHERE day = ?::date GROUP BY day, subject, attribution, system, surface, provider, model, paid_by';
-    const rows = await store.db.prepare(sql).all(day);
-    await store.db.prepare('DELETE FROM report_ai_usage_days WHERE day = ?::date').run(day);
-    const insert = 'INSERT INTO report_ai_usage_days (day, subject, attribution, system, surface, provider, model, paid_by, calls, tokens_input, tokens_output,'
-        + ' tokens_reasoning, tokens_cache_read, tokens_cache_write, images, audio_seconds, video_seconds, list_cost_usd, charged_usd, fee_usd, cache_saved_usd,'
-        + ' latency_ms, attempts, unpriced_calls, untokened_calls, updated_at)'
-        + ' VALUES (?::date, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())';
-    for (const r of rows) {
-        await store.db.prepare(insert)
-            .run(r.day, r.subject, r.attribution, r.system, r.surface, r.provider, r.model, r.paid_by, r.calls, r.tokens_input, r.tokens_output,
-                r.tokens_reasoning, r.tokens_cache_read, r.tokens_cache_write, r.images, r.audio_seconds, r.video_seconds,
-                money(r.list_cost_usd), money(r.charged_usd), money(r.fee_usd), money(r.cache_saved_usd), r.latency_ms, r.attempts,
-                int(r.unpriced), int(r.untokened));
-    }
-    return rows.length;
+// Use the exact storage key for reconciliation; an older slice for another model, payer, or person is independent.
+const DAY_KEY = ['day', 'subject', 'attribution', 'system', 'surface', 'provider', 'model', 'effort', 'paid_by'];
+const LEGACY_KEY = DAY_KEY.filter((k) => k !== 'effort');
+const COUNT_FIELDS = ['calls', 'tokens_input', 'tokens_output', 'tokens_reasoning', 'tokens_cache_read',
+    'tokens_cache_write', 'images', 'latency_ms', 'attempts'];
+const TIME_FIELDS = ['audio_seconds', 'video_seconds'];
+const COST_FIELDS = ['list_cost_usd', 'charged_usd', 'fee_usd', 'cache_saved_usd'];
+const DAY_FIELDS = [...COUNT_FIELDS, ...TIME_FIELDS, ...COST_FIELDS];
+const LEGACY_WHERE = LEGACY_KEY.map((k) => k === 'day' ? 'day = ?::date' : `${k} = ?`).join(' AND ');
+
+// Lock legacy candidates before reading the old buckets or claiming new input. Competing job passes
+// wait on these rows; a rollback returns both classifications and deltas to their prior state.
+const CLAIM_LEGACY = `UPDATE report_ai_usage SET rollup_state = 3 WHERE day = ?::date AND rollup_state = 1
+    RETURNING id::text AS id, (extract(epoch FROM received_at) * 1000000)::bigint::text AS received_us,
+    day::text AS day, coalesce(subject, '') AS subject, attribution, system, surface,
+    coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
+    1 AS calls, ${DAY_FIELDS.filter((f) => f !== 'calls' && f !== 'latency_ms').join(', ')}, coalesce(latency_ms, 0) AS latency_ms`;
+const markLegacy = (t, rows, state) => rows.length
+    ? t.prepare('UPDATE report_ai_usage SET rollup_state = ? WHERE id = ANY(?::bigint[])').run(state, rows.map((r) => r.id))
+    : null;
+
+const CLAIM_PENDING = `WITH claimed AS (
+    UPDATE report_ai_usage SET rollup_state = 2 WHERE day = ?::date AND rollup_state = 0 RETURNING *
+) SELECT day::text AS day, coalesce(subject, '') AS subject, attribution, system, surface,
+    coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
+    COUNT(*)::bigint AS calls,
+    ${COUNT_FIELDS.slice(1).map((f) => `SUM(coalesce(${f}, 0))::bigint AS ${f}`).join(', ')},
+    ${[...TIME_FIELDS, ...COST_FIELDS].map((f) => `SUM(${f}) AS ${f}`).join(', ')},
+    ${EVIDENCE_RAW}
+  FROM claimed GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9 ORDER BY 1, 2, 3, 4, 5, 6, 7, 8, 9`;
+
+// The evidence (plan 107) travels with every delta. A bucket rolled up before the roll-ups kept their evidence
+// (NULL) is not known: its old calls are written the way EVIDENCE_DAYS reads them (every call unpriced; no count
+// when every count in the row is zero) and the new calls add what their raw records say, so a late call into an
+// old bucket never turns its unknown price into a verified one.
+const EVIDENCE_FIELDS = ['unpriced_calls', 'untokened_calls'];
+const OLD = 'report_ai_usage_days.';
+const OLD_UNTOKENED = UNTOKENED_SQL.replace(/\b(tokens_\w+|images|audio_seconds|video_seconds)\b/g, OLD + '$1');
+const ADD_DAY = `INSERT INTO report_ai_usage_days (${DAY_KEY.concat(DAY_FIELDS, EVIDENCE_FIELDS).join(', ')})
+    VALUES (?::date, ${DAY_KEY.concat(DAY_FIELDS, EVIDENCE_FIELDS).slice(1).map(() => '?').join(', ')})
+    ON CONFLICT (${DAY_KEY.join(', ')}) DO UPDATE SET
+    ${DAY_FIELDS.map((f) => `${f} = ${OLD}${f} + excluded.${f}`).join(', ')},
+    unpriced_calls = COALESCE(${OLD}unpriced_calls, ${OLD}calls) + excluded.unpriced_calls,
+    untokened_calls = COALESCE(${OLD}untokened_calls, CASE WHEN ${OLD_UNTOKENED} THEN ${OLD}calls ELSE 0 END) + excluded.untokened_calls,
+    updated_at = now()`;
+const addDay = (t, r) => t.prepare(ADD_DAY).run(...DAY_KEY.map((k) => r[k]),
+    ...DAY_FIELDS.map((f) => COST_FIELDS.includes(f) ? money(r[f]) : r[f]), int(r.unpriced), int(r.untokened));
+
+const timeTolerance = (v) => Number.EPSILON * Math.max(1, Math.abs(v)) * 32;
+
+// The contract's measures are non-negative. A candidate that alone exceeds an entire saved bucket cannot
+// be a member. The write timestamp is never used as proof of membership or to infer a guessed subset.
+function couldBeInLegacy(saved, raw) {
+    return COUNT_FIELDS.every((f) => BigInt(raw[f]) <= BigInt(saved[f]))
+        && TIME_FIELDS.every((f) => Number(raw[f]) - Number(saved[f]) <= timeTolerance(Number(saved[f])))
+        && COST_FIELDS.every((f) => money(raw[f]) <= money(saved[f]));
 }
 
-/** The days that still have raw records, rolled up again (the job calls this every hour). */
-async function rollup(store, { days = 14 } = {}) {
-    const list = await store.db.prepare('SELECT DISTINCT day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days));
+async function reconcileLegacy(t, day) {
+    const groups = new Map();
+    for (const raw of await t.prepare(CLAIM_LEGACY).all(day)) {
+        const key = JSON.stringify(LEGACY_KEY.map((k) => raw[k]));
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(raw);
+    }
+    for (const inputs of groups.values()) {
+        const keys = LEGACY_KEY.map((k) => inputs[0][k]);
+        const saved = await t.prepare(`SELECT *, (extract(epoch FROM updated_at) * 1000000)::bigint::text AS written_us FROM report_ai_usage_days WHERE ${LEGACY_WHERE} ORDER BY effort FOR UPDATE`).all(...keys);
+        // Do not infer anything from corrupt/non-contract historical measurements.
+        if ([...inputs, ...saved].some((r) => DAY_FIELDS.some((f) => !Number.isFinite(Number(r[f])) || Number(r[f]) < 0))) continue;
+        const definitelyNew = [];
+        for (const raw of inputs) {
+            // A receipt cannot be in a snapshot written before it. An earlier receipt is
+            // only a candidate: the old job did not record which rows it read.
+            const possible = saved.filter((b) => (b.effort === '' || b.effort === raw.effort)
+                && BigInt(raw.received_us) <= BigInt(b.written_us));
+            if (!possible.length) continue; // without a snapshot, there is no evidence it was never counted
+            if (possible.every((b) => !couldBeInLegacy(b, raw))) definitelyNew.push(raw);
+            // Even a survivor matching every saved measure may be a different call. Leave
+            // ambiguous receipts at state 3 and keep all legacy aggregate keys untouched.
+        }
+        await markLegacy(t, definitelyNew, 0);
+    }
+}
+
+/** Reconcile legacy candidates, then claim and add the new calls of one day, inside the caller's transaction. */
+async function rollupDayIn(t, day) {
+    await reconcileLegacy(t, day);
     let n = 0;
-    for (const r of list) n += await rollupDay(store, r.day);
-    return { days: list.length, rows: n };
+    // Claim again for fresh deltas. A row arriving after this statement stays pending for the next pass.
+    const pending = await t.prepare(CLAIM_PENDING).all(day);
+    for (const r of pending) {
+        await addDay(t, r);
+        n += 1;
+    }
+    return n;
+}
+
+/**
+ * The lock every transaction that rewrites a day takes (rollupDay, prune), across every process on the database: two
+ * processes overlap at a deploy, and the row claims alone only keep them from counting a call twice. A transaction
+ * lock, so it never outlives its transaction behind PgBouncer. A direct call waits for it; the job's pass
+ * (wait: false) finds it held, stops and leaves the rest to the next pass.
+ */
+const ROLLUP_LOCK = 52033222;
+async function takeRollupLock(t, wait) {
+    if (wait) { await t.prepare('SELECT pg_advisory_xact_lock(?::bigint)').get(ROLLUP_LOCK); return true; }
+    const r = await t.prepare('SELECT pg_try_advisory_xact_lock(?::bigint) AS ok').get(ROLLUP_LOCK);
+    return Boolean(r && r.ok);
+}
+
+/**
+ * Claim, reconcile legacy candidates, and add new calls in one transaction, even on concurrent passes. With
+ * wait: false, null when another transaction holds ROLLUP_LOCK.
+ */
+async function rollupDay(store, day, { wait = true } = {}) {
+    return store.tx(async (t) => (await takeRollupLock(t, wait) ? rollupDayIn(t, day) : null));
+}
+
+/**
+ * Every pending day is due, regardless of age. Unresolved legacy rows wait for independent evidence. shouldStop() is
+ * asked before each day, so a stopping process leaves after the day in hand; busy: true says another pass held the
+ * lock (the pass never waits for it).
+ */
+async function rollup(store, { days = 14, shouldStop = () => false } = {}) {
+    const recent = new Set((await store.db.prepare(
+        'SELECT DISTINCT day::text AS day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days))).map((r) => r.day));
+    const due = await store.db.prepare(
+        'SELECT DISTINCT day::text AS day FROM report_ai_usage WHERE rollup_state < 2 ORDER BY day').all();
+    let n = 0;
+    let busy = false;
+    for (const { day } of due) {
+        if (shouldStop()) break;
+        const rows = await rollupDay(store, day, { wait: false });
+        if (rows === null) { busy = true; break; }
+        n += rows;
+    }
+    const out = { days: due.length, rows: n, backfilled_days: due.filter((r) => !recent.has(r.day)).length };
+    return busy ? { ...out, busy } : out;
+}
+
+// An unresolved legacy receipt (state 3) leaves at the cutoff like any record, but what it says stays on the saved
+// bucket it may be part of: the legacy baseline (empty effort) first, else the bucket of its own rung. It is never
+// added to calls or money, so the confirmed total stays the baseline and the reads can say what it may leave out.
+const UNRESOLVED_FIELDS = ['unresolved_calls', 'unresolved_unpriced_calls', 'unresolved_list_cost_usd', 'unresolved_charged_usd', 'unresolved_fee_usd'];
+const FOLD_UNRESOLVED = `WITH gone AS (
+    DELETE FROM report_ai_usage WHERE day < ?::date AND rollup_state = 3 RETURNING *
+) SELECT day::text AS day, coalesce(subject, '') AS subject, attribution, system, surface,
+    coalesce(provider, '') AS provider, coalesce(model, '') AS model, coalesce(effort, '') AS effort, paid_by,
+    COUNT(*)::bigint AS calls, SUM(CASE WHEN ${UNPRICED_SQL} THEN 1 ELSE 0 END)::bigint AS unpriced,
+    SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd
+  FROM gone GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9 ORDER BY 1, 2, 3, 4, 5, 6, 7, 8, 9`;
+const ADD_UNRESOLVED = `UPDATE report_ai_usage_days SET
+    ${UNRESOLVED_FIELDS.map((f) => `${f} = ${f} + ?`).join(', ')}
+    WHERE ${DAY_KEY.map((k) => k === 'day' ? 'day = ?::date' : `${k} = ?`).join(' AND ')}`;
+// Without any saved bucket left for its key, the evidence gets a row of its own with no confirmed call in it.
+const NEW_UNRESOLVED = `INSERT INTO report_ai_usage_days (${DAY_KEY.concat(UNRESOLVED_FIELDS).join(', ')})
+    VALUES (?::date, ${DAY_KEY.concat(UNRESOLVED_FIELDS).slice(1).map(() => '?').join(', ')})
+    ON CONFLICT (${DAY_KEY.join(', ')}) DO UPDATE SET
+    ${UNRESOLVED_FIELDS.map((f) => `${f} = ${OLD}${f} + excluded.${f}`).join(', ')}`;
+
+async function foldUnresolved(t, floor) {
+    let n = 0;
+    for (const g of await t.prepare(FOLD_UNRESOLVED).all(floor)) {
+        const values = [int(g.calls), int(g.unpriced), money(g.list_cost_usd), money(g.charged_usd), money(g.fee_usd)];
+        const saved = await t.prepare(`SELECT effort FROM report_ai_usage_days WHERE ${LEGACY_WHERE} AND effort IN (?, ?)
+            ORDER BY effort <> ?, effort LIMIT 1 FOR UPDATE`).all(...LEGACY_KEY.map((k) => g[k]), EMPTY, g.effort, EMPTY);
+        if (saved.length) {
+            const target = { ...g, effort: saved[0].effort };
+            await t.prepare(ADD_UNRESOLVED).run(...values, ...DAY_KEY.map((k) => target[k]));
+        } else {
+            await t.prepare(NEW_UNRESOLVED).run(...DAY_KEY.map((k) => g[k]), ...values);
+        }
+        n += int(g.calls);
+    }
+    return n;
 }
 
 /**
  * The raw records go after 90 days (rawFloor); the roll-ups stay. The raw event copies kept in report_events before
  * 12-22 (the same calls, naming the person) go with their records in the same transaction: a copy is matched to its
  * record by the record key, never by a date of its own, so a call and its copy can never expire on different days.
+ * One cutoff, and no call leaves uncounted: in the same transaction every expiring day that still has a pending call
+ * or a legacy candidate is rolled up first (rollupDayIn), then every record before the floor goes, an unresolved
+ * legacy receipt (state 3) included: its saved bucket stays the baseline, never guessed at, and keeps what the receipt
+ * said in its unresolved_* columns (foldUnresolved), so a read can say the total may be short. If that roll-up fails,
+ * nothing is deleted and the next pass retries.
  */
-async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}) {
+async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS, wait = true } = {}) {
     const floor = rawFloor(now, days);
     const run = typeof store.tx === 'function' ? (fn) => store.tx(fn) : (fn) => fn(store.db);
     return await run(async (t) => {
-        const r = await t.prepare('DELETE FROM report_ai_usage WHERE day < ?::date').run(floor);
+        if (!await takeRollupLock(t, wait)) return { raw: 0, events: 0, floor, rolled: 0, unresolved: 0, busy: true };
+        const due = await t.prepare(
+            'SELECT DISTINCT day::text AS day FROM report_ai_usage WHERE day < ?::date AND rollup_state < 2 ORDER BY day').all(floor);
+        let rolled = 0;
+        for (const { day } of due) rolled += await rollupDayIn(t, day);
+        const unresolved = await foldUnresolved(t, floor);
+        // Only accounted records go here: one written after this pass claimed its day waits for the next pass.
+        const r = await t.prepare('DELETE FROM report_ai_usage WHERE day < ?::date AND rollup_state = 2').run(floor);
         const e = await t.prepare("DELETE FROM report_events e WHERE e.topic = 'ai.call.recorded'"
             + ' AND NOT EXISTS (SELECT 1 FROM report_ai_usage u WHERE u.record_key = ' + COPY_KEY_SQL + ')').run();
-        return { raw: Number(r && r.changes) || 0, events: Number(e && e.changes) || 0, floor };
+        return { raw: (Number(r && r.changes) || 0) + unresolved, events: Number(e && e.changes) || 0, floor, rolled, unresolved };
     });
 }
 
-/** One row of a group, ready to be answered with. */
+/**
+ * The charged cost of one call in a bucket (charged_usd / calls, null with no calls), as report.ai-usage-result@2 and
+ * report.ai-usage-me-result@3 define it: both require a number whenever there are calls. A call without a price
+ * (plan 107) came with a $0 charge the meter never learned, so on a bucket holding one this is only a floor, and on a
+ * bucket of nothing but such calls it is not known: the answers say so beside it (unpricedHeader for the operator,
+ * effortCostLine for the person), never by leaving the figure unqualified.
+ */
+const costPerCall = (calls, charged) => (calls > 0 ? money(num(charged) / calls) : null);
+
+/** The same figure rounded down, for a sentence that calls it a floor: "at least" is never more than the records say. */
+const costFloor = (calls, charged) => Math.floor(Math.round((num(charged) / calls) * 1e9) / 1e3) / 1e6;
+
+/** One row of a group, ready to be answered with. Only the effort group carries cost_per_call (the S10
+ * effort-versus-cost reading): every legacy group keeps its published report.ai-usage-result@1 shape. */
 function rowOf(group, key, r) {
     const people = Number(r.people) || 0;
+    const calls = Number(r.calls) || 0;
     return {
         group, key,
-        calls: Number(r.calls) || 0,
+        calls,
+        ...(group === 'effort' ? { cost_per_call: costPerCall(calls, r.charged_usd) } : {}),
         people: people >= PEOPLE_FLOOR ? people : 'fewer than 10',
         input: Number(r.tokens_input) || 0,
         output: Number(r.tokens_output) || 0,
@@ -211,10 +382,23 @@ const MEASURES = 'COUNT(DISTINCT NULLIF(subject, ' + SQL_EMPTY + '))::bigint AS 
     + ' SUM(tokens_reasoning)::bigint AS tokens_reasoning, SUM(tokens_cache_read)::bigint AS tokens_cache_read,'
     + ' SUM(tokens_cache_write)::bigint AS tokens_cache_write, SUM(images)::bigint AS images,'
     + ' SUM(audio_seconds) AS audio_seconds, SUM(video_seconds) AS video_seconds,'
-    + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd';
+    + ' SUM(list_cost_usd) AS list_cost_usd, SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd, SUM(cache_saved_usd) AS cache_saved_usd,'
+    + ' ' + EVIDENCE_DAYS;
 
-/** The usage rows of one group: 'day', 'site', 'model', 'system' or 'paid_by'. */
-async function usage(store, { from = null, to = null, group = 'day', subject = null } = {}) {
+/**
+ * The usage rows of one group: 'day', 'site', 'model', 'effort', 'system' or 'paid_by'. A bucket that holds only
+ * unresolved evidence (foldUnresolved: no confirmed call) is not a row of its own, the same as for a person: its calls
+ * may be missing, not zero, and unresolvedUsage() answers for them.
+ */
+async function usage(store, opts = {}) {
+    return (await usageWithEvidence(store, opts)).rows;
+}
+
+/**
+ * usage() with what each row's money rests on: `unpriced` names every key holding calls without a price and how many
+ * (plan 107). Their $0 charge is not a verified $0, so the row's charged_usd and cost_per_call are only a floor.
+ */
+async function usageWithEvidence(store, { from = null, to = null, group = 'day', subject = null } = {}) {
     const column = GROUPS[group];
     if (!column) throw new Error('group must be one of ' + Object.keys(GROUPS).join(', '));
     const { from: fromDay, to: toDay } = bounds({ from, to });
@@ -224,10 +408,66 @@ async function usage(store, { from = null, to = null, group = 'day', subject = n
     if (toDay) { where.push('day <= ?::date'); args.push(toDay); }
     if (subject) { where.push('subject = ?'); args.push(subject); }
     const sql = 'SELECT ' + column + ' AS bucket, ' + MEASURES + ' FROM report_ai_usage_days'
-        + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' GROUP BY ' + column + ' ORDER BY ' + column;
-    const rows = await store.db.prepare(sql).all(...args);
-    return rows.map((r) => rowOf(group, r.bucket == null ? EMPTY : r.bucket, r));
+        + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' GROUP BY ' + column
+        + ' HAVING SUM(calls) > 0 OR SUM(unresolved_calls) = 0 ORDER BY ' + column;
+    const found = await store.db.prepare(sql).all(...args);
+    const rows = [];
+    const unpriced = {};
+    for (const r of found) {
+        const key = r.bucket == null ? EMPTY : String(r.bucket);
+        rows.push(rowOf(group, key, r));
+        if (int(r.unpriced) > 0) unpriced[key] = int(r.unpriced);
+    }
+    return { rows, unpriced };
 }
+
+/**
+ * The operator's effort answer says which rungs hold calls without a price, beside the closed body: a JSON object of
+ * rung and unpriced calls, `{"":3,"max":1}`, `{}` when every call was priced (always sent, so its absence never reads
+ * as "all priced"). On a rung named there, cost_per_call and charged_usd are at least what is shown; on a rung whose
+ * calls are all named there, they are not known. Non-ASCII is escaped, so a header always carries it.
+ */
+const UNPRICED_HEADER = 'OpenVibe-Unpriced-Calls';
+const unpricedHeader = (unpriced) => JSON.stringify(unpriced || {})
+    .replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+
+/**
+ * What the meter's totals may leave out (plan S10): the calls it could not tell were already in a day total saved
+ * before its upgrade. They are never added to calls or money, so a total over the same rows is confirmed but may be
+ * short by up to these. Two places hold them, read in one statement so a prune that moves one into the other between
+ * two reads cannot count it twice or not at all: the unresolved_* columns the cutoff folded them into (foldUnresolved),
+ * and the raw records still inside the retention at rollup_state 3, which the roll-ups do not count either.
+ * The same window and person as usage(); every day when from and to are null, as openTotals() sums.
+ */
+async function unresolvedUsage(store, { from = null, to = null, subject = null } = {}) {
+    const { from: fromDay, to: toDay } = bounds({ from, to });
+    const where = [];
+    const args = [];
+    if (fromDay) { where.push('day >= ?::date'); args.push(fromDay); }
+    if (toDay) { where.push('day <= ?::date'); args.push(toDay); }
+    if (subject) { where.push('subject = ?'); args.push(subject); }
+    const and = where.length ? ' AND ' + where.join(' AND ') : '';
+    const sql = 'SELECT SUM(calls)::bigint AS calls, SUM(unpriced)::bigint AS unpriced, SUM(list_cost_usd) AS list_cost_usd,'
+        + ' SUM(charged_usd) AS charged_usd, SUM(fee_usd) AS fee_usd FROM ('
+        + 'SELECT unresolved_calls AS calls, unresolved_unpriced_calls AS unpriced, unresolved_list_cost_usd AS list_cost_usd,'
+        + ' unresolved_charged_usd AS charged_usd, unresolved_fee_usd AS fee_usd FROM report_ai_usage_days WHERE unresolved_calls > 0' + and
+        + ' UNION ALL SELECT 1, CASE WHEN ' + UNPRICED_SQL + ' THEN 1 ELSE 0 END, list_cost_usd, charged_usd, fee_usd'
+        + ' FROM report_ai_usage WHERE rollup_state = 3' + and + ') u';
+    const r = (await store.db.prepare(sql).all(...args, ...args))[0] || {};
+    return {
+        calls: int(r.calls), unpriced_calls: int(r.unpriced),
+        list_cost_usd: money(r.list_cost_usd), charged_usd: money(r.charged_usd), fee_usd: money(r.fee_usd),
+    };
+}
+
+/**
+ * The same as one response header (the operator's and the open meter's bodies are closed contracts,
+ * report.ai-usage-result and report.ai-usage-open-result, so the disclosure travels beside them):
+ * `calls=1; unpriced_calls=0; list_cost_usd=0.032; charged_usd=0.016; fee_usd=0.004`. Always sent, calls=0 included,
+ * so its absence never reads as "nothing left out".
+ */
+const UNRESOLVED_HEADER = 'OpenVibe-Unresolved';
+const unresolvedHeader = (u) => ['calls', 'unpriced_calls', 'list_cost_usd', 'charged_usd', 'fee_usd'].map((k) => `${k}=${u[k]}`).join('; ');
 
 /** The totals of the rows: the calls, the tokens and the money. */
 function totalsOf(rows) {
@@ -313,7 +553,7 @@ async function exportFor(store, subject, { now = Date.now(), retentionDays = RAW
     return {
         subject,
         exported_at: new Date().toISOString(),
-        records,
+        records: records.map(exportRecord),
         days,
     };
 }
@@ -376,6 +616,7 @@ const PERSON_BUCKETS = {
     day: 'day::text', week: 'day::text', month: 'day::text',
     provider: 'COALESCE(provider, ' + SQL_EMPTY + ')',
     model: 'COALESCE(model, ' + SQL_EMPTY + ')',
+    effort: 'COALESCE(effort, ' + SQL_EMPTY + ')',
     surface: 'surface',
     paid_by: 'paid_by',
 };
@@ -383,10 +624,14 @@ const PERSON_BUCKETS = {
 /** The same measures from the raw records (one row per call) and from the roll-ups (one row per day and group). */
 const PERSON_MEASURES_RAW = 'COUNT(*)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_RAW;
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_RAW
+    + ', 0 AS unresolved, 0 AS unresolved_unpriced, 0 AS unresolved_list_cost, 0 AS unresolved_charged, 0 AS unresolved_fee';
 const PERSON_MEASURES_DAYS = 'SUM(calls)::bigint AS calls, SUM(tokens_input)::bigint AS input, SUM(tokens_output)::bigint AS output,'
     + ' SUM(tokens_cache_read)::bigint AS cached, SUM(tokens_cache_write)::bigint AS cache_write,'
-    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_DAYS;
+    + ' SUM(list_cost_usd) AS cost, SUM(fee_usd) AS fee, SUM(charged_usd) AS charged, SUM(cache_saved_usd) AS saved, ' + EVIDENCE_DAYS
+    + ', SUM(unresolved_calls)::bigint AS unresolved, SUM(unresolved_unpriced_calls)::bigint AS unresolved_unpriced,'
+    + ' SUM(unresolved_list_cost_usd) AS unresolved_list_cost, SUM(unresolved_charged_usd) AS unresolved_charged,'
+    + ' SUM(unresolved_fee_usd) AS unresolved_fee';
 
 /** One person's rows of one bucket from one table (the caller passes an internal table and measure). */
 async function personBuckets(store, { table, measure, bucket, subject, from, to }) {
@@ -444,6 +689,21 @@ function addEvidence(total, r) {
     return total;
 }
 
+/**
+ * The calls the meter could not match to a saved day total before their raw records expired (foldUnresolved): they
+ * may be missing from the calls and the money. The money is what their records said: the list cost, the charge and
+ * the fee, the priced ones among them only having a price.
+ */
+const emptyUnresolved = () => ({ calls: 0, unpriced_calls: 0, list_cost_usd: 0, charged_usd: 0, fee_usd: 0 });
+function addUnresolved(total, r) {
+    total.calls += int(r.unresolved);
+    total.unpriced_calls += int(r.unresolved_unpriced);
+    total.list_cost_usd = money(total.list_cost_usd + num(r.unresolved_list_cost));
+    total.charged_usd = money(total.charged_usd + num(r.unresolved_charged));
+    total.fee_usd = money(total.fee_usd + num(r.unresolved_fee));
+    return total;
+}
+
 /** The key of a bucket: the Monday for a week, the month for a month, 'unknown' for an empty provider or surface. */
 function personKey(group, bucket) {
     const value = bucket == null ? EMPTY : String(bucket);
@@ -481,6 +741,18 @@ function usdText(v) {
     return n < 0.01 ? 'less than $0.01' : `$${n.toFixed(2)}`;
 }
 
+/**
+ * Money as it was recorded, to the six decimals it is kept in and never rounded up: $0.016, $0.41, $1.00. For an
+ * amount a total may leave out, where $0.02 for $0.016 would claim more is missing than the records say.
+ */
+function usdExact(v) {
+    const n = money(v);
+    if (n <= 0) return '$0.00';
+    const [whole, frac] = n.toFixed(6).split('.');
+    const digits = frac.replace(/0+$/, '');
+    return `$${whole}.${digits.length >= 2 ? digits : digits.padEnd(2, '0')}`;
+}
+
 /** The words a range's length deserves in a sentence. */
 function periodText(days) {
     if (days <= 1) return 'today';
@@ -497,7 +769,15 @@ const callsText = (n) => `${n} ${n === 1 ? 'call' : 'calls'}`;
  * over unpriced calls is 'at least' or 'not known', and calls without any count get a line of their own.
  */
 function personInsights({ totals, by_paid_by, days, evidence = null }) {
-    if (!totals.calls) return ['No AI calls in this window.'];
+    const unresolved = evidence && evidence.unresolved ? int(evidence.unresolved.calls) : 0;
+    // Calls from before the meter's upgrade it could not match to a saved day total: the totals may leave them out.
+    const unresolvedLine = () => {
+        const unpricedOnes = int(evidence.unresolved.unpriced_calls);
+        const worth = unpricedOnes >= unresolved ? 'with no price'
+            : `charged ${usdExact(evidence.unresolved.charged_usd)}${unpricedOnes ? ` plus ${callsText(unpricedOnes)} with no price` : ''}`;
+        return `These totals may be short by up to ${callsText(unresolved)} (${worth}): the meter could not tell whether ${unresolved === 1 ? 'it was' : 'they were'} already in a day total saved before its upgrade.`;
+    };
+    if (!totals.calls) return unresolved ? ['No confirmed AI calls in this window.', unresolvedLine()] : ['No AI calls in this window.'];
     const own = by_paid_by.own_key || { calls: 0 };
     const share = Math.round((own.calls / totals.calls) * 100);
     const unpriced = evidence && evidence.totals ? int(evidence.totals.unpriced_calls) : 0;
@@ -518,8 +798,33 @@ function personInsights({ totals, by_paid_by, days, evidence = null }) {
     } else if (totals.fee_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, including ${usdText(totals.fee_usd)} in fees.`);
     else if (totals.charged_usd > 0) lines.push(`Your calls cost ${usdText(totals.charged_usd)}, with no fee.`);
     else lines.push('OpenVibe charged you nothing for these calls.');
+    if (unresolved) lines.push(unresolvedLine());
     if (untokened) lines.push(`${callsText(untokened)} came without a token count; the tokens shown leave ${untokened === 1 ? 'it' : 'them'} out.`);
     return lines;
+}
+
+/** How a person's rung reads in a sentence: the empty rung is the one the calls did not record. */
+const rungText = (key) => (key === 'unknown' ? 'the rung not recorded' : `the ${key} rung`);
+
+/**
+ * The line an effort answer owes its cost per call when a rung holds calls without a price (plan 107): there the figure
+ * is at least what is shown (rounded down), and on a rung of nothing but such calls it is not known. The published
+ * body is closed and needs a number for every rung with calls (report.ai-usage-me-result@3), so the line says it.
+ * Null when every call was priced.
+ */
+function effortCostLine(rows, evidenceRows) {
+    const parts = [];
+    let unpriced = 0;
+    for (const row of rows) {
+        const n = evidenceRows[row.key] ? int(evidenceRows[row.key].unpriced_calls) : 0;
+        if (!n || !row.calls) continue;
+        unpriced += n;
+        parts.push(n >= row.calls ? `not known on ${rungText(row.key)}`
+            : `at least ${usdExact(costFloor(row.calls, row.charged_usd))} on ${rungText(row.key)}`);
+    }
+    if (!parts.length) return null;
+    const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+    return `The cost per call is ${list}: ${callsText(unpriced)} there had no price, so ${unpriced === 1 ? 'its' : 'their'} $0 is not a known charge.`;
 }
 
 /**
@@ -543,8 +848,12 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
     const source = splits.length === 2 ? 'raw+rollups' : splits[0].kind;
     const map = new Map();
     const ev = new Map();
+    const unresolved = emptyUnresolved();
     for (const split of splits) {
         for (const r of await personBuckets(store, { ...split, bucket: PERSON_BUCKETS[group], subject })) {
+            addUnresolved(unresolved, r);
+            // A row holding only unresolved evidence has no confirmed call: it is not a bucket of its own.
+            if (!int(r.calls) && int(r.unresolved)) continue;
             const key = personKey(group, r.bucket);
             let m = map.get(key);
             if (!m) { m = emptyPersonMeasure(); map.set(key, m); ev.set(key, emptyEvidence()); }
@@ -552,13 +861,20 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
             addEvidence(ev.get(key), r);
         }
     }
-    const rows = [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, m]) => ({ key, ...roundedPersonMeasure(m) }));
+    // Only the effort group's rows carry cost_per_call; legacy groups, totals and by_paid_by keep the
+    // published report.ai-usage-me-result@2 measure shape.
+    const rows = [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, m]) => {
+        const row = { key, ...roundedPersonMeasure(m) };
+        if (group === 'effort') row.cost_per_call = costPerCall(row.calls, row.charged_usd);
+        return row;
+    });
     const totals = roundedPersonMeasure(rows.reduce((t, r) => addPersonMeasure(t, r), emptyPersonMeasure()));
     const paid = await paidByTotals(store, splits, subject);
     const by_paid_by = paid.out;
     // The evidence beside the measures (plan 107): which calls had no price or no count, per row, per payer and in all.
     const evidence = {
         totals: [...ev.values()].reduce((t, e) => ({ unpriced_calls: t.unpriced_calls + e.unpriced_calls, untokened_calls: t.untokened_calls + e.untokened_calls }), emptyEvidence()),
+        unresolved,
         rows: Object.fromEntries(ev),
         by_paid_by: paid.evidence,
     };
@@ -570,8 +886,13 @@ async function personUsage(store, { subject, from = null, to = null, group = 'da
             .all(subject, rolled.from, rolled.to))[0];
         rollupsAt = r && r.at ? new Date(r.at).toISOString() : null;
     }
+    const insights = personInsights({ totals, by_paid_by, days: range.days, evidence });
+    if (group === 'effort') {
+        const line = effortCostLine(rows, evidence.rows);
+        if (line) insights.push(line);
+    }
     return {
-        group, rows, totals, by_paid_by, insights: personInsights({ totals, by_paid_by, days: range.days, evidence }), source,
+        group, rows, totals, by_paid_by, insights, source,
         range: { from: range.from, to: range.to, days: range.days }, evidence, rollups_at: rollupsAt,
     };
 }
@@ -677,6 +998,9 @@ async function personLargest(store, { subject, from = null, to = null, limit = 5
     };
 }
 
+/** A raw record as a person's export carries it: what the call said, without the roll-up's own state (rollup_state). */
+const exportRecord = ({ rollup_state: rollupState, ...record }) => record;
+
 /** The ledger as one object: the routes, the job and the account tools share it. */
 function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETENTION_DAYS, log = console } = {}) {
     if (!store) return null;
@@ -695,8 +1019,10 @@ function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETE
             return { ...out, read_at: new Date(now()).toISOString() };
         },
         usage: (opts = {}) => usage(store, opts),
+        usageWithEvidence: (opts = {}) => usageWithEvidence(store, opts),
         performance: (opts = {}) => performance(store, { now: now(), ...opts }),
         openTotals: (opts = {}) => openTotals(store, opts),
+        unresolved: (opts = {}) => unresolvedUsage(store, opts),
         totalsOf,
         rollup: (opts = {}) => rollup(store, opts),
         prune: (opts = {}) => prune(store, { now: now(), days, ...opts }),
@@ -707,6 +1033,6 @@ function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETE
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, usage, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
-    performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, periodText, personInsights,
+    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, ROLLUP_LOCK, usage, usageWithEvidence, unpricedHeader, UNPRICED_HEADER, unresolvedUsage, unresolvedHeader, UNRESOLVED_HEADER, exportRecord, costPerCall, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
+    performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, usdExact, periodText, personInsights,
 };

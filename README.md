@@ -52,8 +52,24 @@ never invents a zero and never throws a source error at the reader.
 - **The analytics tables** in `migrations/0001_initial.sql`: `report_inbox` (event ids already handled),
   `report_events`, `report_streams`, `report_frame_days`, `report_metric_days`, `report_metric_windows`,
   `report_metric_json`, `report_dimensions`, `report_shadow_runs` and `report_shadow_diffs`.
-- **The AI meter** in `migrations/0002_ai_usage.sql` and `0003_ai_usage_surface.sql`: `report_ai_usage` (raw calls,
-  kept 90 days) and `report_ai_usage_days`; the consumer is `server/analytics/ai-usage.js`.
+- **The AI meter** in `migrations/0002_ai_usage.sql` and `0003_ai_usage_surface.sql`: `report_ai_usage` (raw calls)
+  and `report_ai_usage_days`; the consumer is `server/analytics/ai-usage.js`. Raw calls go after 90 days, one
+  cutoff (`rawFloor`); the prune first adds any call on an expiring day the roll-up has not counted yet, in the same
+  transaction. On upgrade, the old roll-up is the confirmed baseline: a receipt timestamp alone does not
+  show what it read. Even an exact match across all saved measures does not identify the original calls. Calls
+  proven outside the snapshot are added once; uncertain receipts are never added, and the original aggregate is kept
+  unchanged when they age out with the rest. Their raw records still go at the cutoff, but first their count, list
+  cost, charge and fee go into the `unresolved_*` columns of the saved bucket they may belong to (never into its
+  calls or money). The person's own reads then say the totals may be short by up to that many calls and the money
+  as recorded; `/api/v1/ai/usage` and `/api/v1/ai/usage/open` say the same, with those still at `rollup_state = 3`,
+  in an `OpenVibe-Unresolved` header beside their closed bodies (`calls=…; unpriced_calls=…; list_cost_usd=…;
+  charged_usd=…; fee_usd=…`, always sent). The effort group's `cost_per_call` is `charged_usd / calls`, as both
+  contracts define it; on a rung holding calls without a price it is only a floor, or not known when all of them
+  are: the operator's answer names those rungs in an `OpenVibe-Unpriced-Calls` header (`{"max":1}`, `{}` when all
+  were priced), the person's in an insight line. The prune
+  deletes only accounted records, so a call written for an expired day during the prune waits for the next pass.
+  The existing account erasure still removes both stores. Drain the previous version's usage roll-up and prune
+  before migration 0033 and restart those jobs only on the new version; the old jobs do not know this accounting state.
 - **The AI Exchange aggregates** in `migrations/0005_ai_exchange.sql`: `report_ai_exchange_days` (day, model,
   provider access, requests, sandbox requests, the four token counts, exact nano-USD retail/shortfall/supply/margin),
   `report_ai_exchange_seen` (settlement ids already counted) and `report_ai_exchange_rejected` (invalid payloads).
@@ -178,6 +194,8 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
 - `live.stream.ended` (Report subscribes to it at boot, `subscriptionsOf` in [server/index.js](server/index.js)) → one `report_streams` row (same fields as Network's `creator_streams`) and the channel/day
   counts. A redelivered event id is a no-op; a corrected copy with a new event id replaces the stream and does not
   count it twice.
+- `ai.call.recorded` (asked for in the same list) → one `report_ai_usage` row, kept 90 days and rolled up by day (a minute after a start, then every ten
+  minutes): the AI meter. Its public totals (`GET /api/v1/ai/usage/open`) name no person, site or key.
 - An account deletion erases the creator's `report_streams` rows, the raw `live.stream.*` copies in `report_events`
   that name them or their streams, and their public dataset rows (`report_public_live_streams`, keyed by a hash of the
   id). The creator's streams are found through any of the three, so a stream known only from a `live.stream.started`
@@ -229,8 +247,9 @@ Every value comes from the environment (production: `/etc/openvibe/report.env`).
 | `REPORT_EVENTS_SECRET` | unset | the HMAC secret for `POST /internal/events` (32+ chars, comma list for rotation) |
 | `REPORT_AI_EXCHANGE` | `0` | `1` consumes Billing's `billing.credit.settled` events into the AI Exchange aggregates and opens `/ai/exchange` and `GET /api/v1/ai/exchange`; off consumes nothing |
 | `REPORT_TRANSPARENCY_INPUTS` | `0` | `1` opens the staff-only `/staff/transparency` check of the monthly transparency report's inputs; it reads Network and the AI meter and writes nothing |
-| `REPORT_JOBS` | `1` | `0` turns the ingest and shadow jobs off |
-| `REPORT_JOBS_ON_BOOT` | `1` | run both jobs once shortly after boot |
+| `REPORT_JOBS` | `1` | `0` turns the ingest, shadow and AI meter jobs off |
+| `REPORT_JOBS_ON_BOOT` | `1` | run the ingest and shadow jobs once shortly after boot, and the AI meter's roll-up a minute after |
+| `REPORT_AI_USAGE_INTERVAL_MS` | `600000` | how often the AI meter's roll-up and prune run (at least a minute) |
 | `REPORT_INGEST_INTERVAL_MS` | `300000` | how often the ingest job runs |
 | `REPORT_SHADOW_INTERVAL_MS` | `900000` | how often the shadow job runs |
 | `REPORT_SHADOW_WINDOW_DAYS` | `7` | the shadow window (7, 30 or 90) |
@@ -292,9 +311,9 @@ project, money) is never stored. `/internal/` is loopback-only, and `POST /inter
 HMAC. See [SECURITY.md](SECURITY.md).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.512.0
-- openvibe-sdk: v0.258.0
-- openvibe-shared: v4.542.0
+- openvibe-contracts: v0.521.0
+- openvibe-sdk: v0.263.0
+- openvibe-shared: v4.586.0
 - openvibe-publishing: v1.18.0
 <!-- versions:end -->
 
@@ -334,3 +353,22 @@ Deploy Network's authoritative alias/identity projection before this release. Cu
 Public older snapshots keep site/activity/AI figures, but stream and revenue sections require a fresh identity-bound snapshot. An owner opening /me refreshes that snapshot; successful publish settings remain subject-owned. No private data is transferred or exposed by resolving an old handle. Channel rows without a proven subject are not joined to signed-in creator analytics, and are not silently repaired via the current holder of their old name. Stable share links are /people/<subject>.
 
 Deploy Live’s immutable recap and speaker routes first, then set REPORT_NETWORK_USERNAMES=1 before enabling Network rename. The flag switches person-specific rundown/recap and creator view reads to verified subjects without serving name-keyed caches; public handle aliases use no-store redirects. The network-wide aggregate and agent digest paths still need an end-to-end reindex/cached attribution acceptance test before general availability.
+
+### Agents and API usage
+
+The Agents and APIs pages group requests by recognized program family and show short
+counts, data, server time and a daily curve. API counts include unverified programs and
+undocumented endpoints; only local contract words and fixed route roots are published.
+Unrecognized path components are opaque values; query strings, caller-supplied identity
+strings, source addresses and raw log lines are not stored in the new API split. Staff-only
+routes require the existing staff role, including their exports. Counts below five are
+withheld. Program families are classifications rather than authenticated calling services.
+The CSV and JSON links use the same selected window, group and filters as each page.
+
+A separate route-only closed-day importer (scripts/agent-api-backfill.js) accepts explicitly
+supplied authorized local copies of nginx log data for one complete UTC day in the last 14
+days, including compressed copies. It defaults to validation and a summary without writes.
+An explicit apply to an authorized local database atomically replaces that day's route-only
+history; repeated imports do not add requests or touch the collector cursor, browser counts,
+page counts or existing agent totals. The page shows which days were restored and when the
+expanded collection started. No import starts automatically.

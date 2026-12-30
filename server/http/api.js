@@ -32,7 +32,7 @@ const contracts = require('openvibe-contracts');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
 const { hideSmallCounts } = require('../analytics/small-counts');
 const { createServiceAuth, CAPS } = require('../auth');
-const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS, contractBody } = require('../analytics/ai-usage');
+const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS, contractBody, UNRESOLVED_HEADER, unresolvedHeader, UNPRICED_HEADER, unpricedHeader } = require('../analytics/ai-usage');
 const { contractDocument } = require('../me-stats');
 const { PERFORMANCE_GROUPS, PUBLIC_GROUPS, FILTERS: PERFORMANCE_FILTERS, PUBLIC_FILTERS, PUBLIC_CALL_FLOOR } = require('../analytics/ai-performance');
 const GROUPS = Object.keys(AI_USAGE_GROUPS);
@@ -41,6 +41,7 @@ const sharing = require('../sharing');
 const viewsNumbers = require('../views-numbers');
 const viewsDocs = require('../views-docs');
 const { createViewsTop, siteIdOf, clampLimit } = require('../data/views-top');
+const { createAnalyticsExport, COLUMNS, csv } = require('../analytics/export');
 
 const CACHE = 'public, max-age=120';
 
@@ -267,12 +268,25 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         res.set('Cache-Control', 'public, max-age=60').set('Access-Control-Allow-Origin', '*').json(out);
     };
     // ?sort=bytes ranks the bot list by bandwidth before its limit (requests otherwise); bots_sort and bots_count say how.
+    require('./agent-report').mount(r,{store:trafficStore,json:true});
     r.get('/traffic', trafficAnswer((req, days) => trafficQuery.summary(trafficStore, { days, sort: req.query.sort })));
     // The last ten minutes of bots, busiest first (server/traffic/now.js): what /traffic's "Right now" shows.
     r.get('/traffic/now', (req, res) => {
         const recent = require('../traffic/now').shared;
         res.set('Cache-Control', 'public, max-age=30').set('Access-Control-Allow-Origin', '*')
             .json({ window_minutes: Math.round(recent.windowMs / 60000), heavy_rpm: recent.heavyRpm, bots: recent.top({ limit: 50 }) });
+    });
+    r.get('/analytics/live', (req, res) => {
+        const recent = require('../traffic/now').shared;
+        const body = { ...recent.activity(), bots: recent.top({ limit: 8 }).map(({ host, who, requests }) => ({ host, who, requests })) };
+        const table = req.query.table == null ? null : String(req.query.table);
+        if (table && table !== 'pages' && table !== 'bots') return problem(req, res, 400, 'report.invalid_table', 'Choose pages or bots.');
+        res.set('Cache-Control', 'public, max-age=10');
+        const name = table || 'pages';
+        if (req.query.format === 'csv') return res.type('text/csv; charset=utf-8')
+            .set('Content-Disposition', `attachment; filename="report-live-${name}.csv"`)
+            .send(csv(body[name], name === 'bots' ? ['host', 'who', 'requests'] : ['host', 'path', 'requests']));
+        return res.json(table ? { read_at: body.read_at, window_minutes: body.window_minutes, table, rows: body[table] } : body);
     });
     // The last hour a minute at a time (12-13): /traffic's Live chart refreshes from this every 15 s.
     r.get('/traffic/live', (req, res) => {
@@ -297,6 +311,27 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         if (!stats) return notFound(req, res, 'report.stats_not_found', 'The open numbers did not answer for this window.');
         return res.json(stats);
     });
+
+    const exports = createAnalyticsExport({ network, analytics, viewsData, store: trafficStore, now });
+    const analyticsAnswer = (id = null) => async (req, res) => {
+        let body;
+        try { body = await exports.material(req.query, id == null ? null : String(req.params.id || '')); }
+        catch (err) {
+            if (err instanceof RangeError) return problem(req, res, 400, 'report.invalid_period', err.message);
+            throw err;
+        }
+        if (!body) return notFound(req, res, 'report.analytics_not_found', 'The analytics source did not answer for this period or site.');
+        const table = req.query.table == null ? null : String(req.query.table);
+        if (table && !Object.hasOwn(body.tables, table)) return problem(req, res, 400, 'report.invalid_table', 'Choose a table shown in this answer.');
+        if (req.query.format === 'csv') {
+            if (!table) return problem(req, res, 400, 'report.table_required', 'Choose a table for CSV.');
+            return res.type('text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="report-${table}.csv"`)
+                .send(csv(body.tables[table], COLUMNS[table]));
+        }
+        return res.json(table ? { period: body.period, source_at: body.source_at, table, rows: body.tables[table] } : body);
+    };
+    r.get('/analytics/overview', analyticsAnswer());
+    r.get('/analytics/sites/:id', analyticsAnswer('site'));
 
     // The front door's five things people do now (plan L43): ranked from Report's own tables. Public and aggregate
     // only; a tool is a destination beside a site. Five-minute memo, so this answer is cheap for every reader.
@@ -618,12 +653,15 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     // ── The AI meter (plan L40 and L41) ─────────────────────────────────────────────
     //
     // The public totals: the tokens, the cache's share, the own-key share and the spend by week. No person, no
-    // site and no key is in it.
+    // site and no key is in it. The OpenVibe-Unresolved header says what the totals may leave out (every day, as the
+    // totals are summed): the body is the closed report.ai-usage-open-result@1. A failed read of it is a 500, never
+    // a total sent as complete.
     r.get('/ai/usage/open', async (req, res) => {
         if (!aiUsage) return problem(req, res, 503, 'report.no_database', 'Report has no database in this process.');
         try {
             const body = await aiUsage.openTotals({ from: req.query.from || null, to: req.query.to || null });
-            return res.json(body);
+            const unresolved = await aiUsage.unresolved({});
+            return res.set(UNRESOLVED_HEADER, unresolvedHeader(unresolved)).set('Access-Control-Expose-Headers', UNRESOLVED_HEADER).json(body);
         } catch (err) {
             log.error('[OpenVibe.Report] the open AI totals failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.ai_usage_failed', 'The AI totals could not be read.');
@@ -641,8 +679,14 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         const group = String(req.query.group || 'day');
         if (!GROUPS.includes(group)) return problem(req, res, 422, 'ai.invalid', 'group must be one of ' + GROUPS.join(', '));
         try {
-            const rows = await aiUsage.usage({ from: req.query.from || null, to: req.query.to || null, group, subject: req.query.subject || null });
-            return res.set('Cache-Control', 'no-store').json({ group, usage: rows, totals: aiUsage.totalsOf(rows) });
+            const window = { from: req.query.from || null, to: req.query.to || null, subject: req.query.subject || null };
+            const { rows, unpriced } = await aiUsage.usageWithEvidence({ ...window, group });
+            // Beside the closed report.ai-usage-result body, never in it: what the totals may leave out, for the same
+            // window and person, and on the effort group the rungs whose cost per call is only a floor or not known.
+            const unresolved = await aiUsage.unresolved(window);
+            res.set('Cache-Control', 'no-store').set(UNRESOLVED_HEADER, unresolvedHeader(unresolved));
+            if (group === 'effort') res.set(UNPRICED_HEADER, unpricedHeader(unpriced));
+            return res.json({ group, usage: rows, totals: aiUsage.totalsOf(rows) });
         } catch (err) {
             log.error('[OpenVibe.Report] the AI usage rows failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.ai_usage_failed', 'The AI usage rows could not be read.');

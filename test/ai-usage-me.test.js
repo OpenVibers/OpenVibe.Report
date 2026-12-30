@@ -129,6 +129,20 @@ function assertContract(body, label) {
             }
         });
 
+        await check('S10: effort is an eighth personal group, rows carry cost_per_call, totals stay legacy', async () => {
+            const r = await t.get('/api/v1/me/ai/usage?group=effort&from=2026-09-01&to=2026-10-31', { headers: { cookie: `ov_token=${alice}` } });
+            assert.strictEqual(r.status, 200, r.text);
+            const body = r.json();
+            assert.strictEqual(body.group, 'effort');
+            assert.ok(body.rows.length >= 1 && body.rows.every((x) => typeof x.cost_per_call === 'number' || x.cost_per_call === null), 'effort rows carry cost_per_call (the updated shape)');
+            for (const k of MEASURES) assert.strictEqual(typeof body.totals[k], 'number');
+            assert.ok(!('cost_per_call' in body.totals), 'totals keep the report.ai-usage-me-result@2 measure shape');
+            const ev = contracts.validate('report.ai-usage-me-result@3', body);
+            assert.ok(ev.valid, 'the real effort personal response matches report.ai-usage-me-result@3: ' + JSON.stringify(ev.errors));
+            const legacy = await t.get('/api/v1/me/ai/usage?group=model&from=2026-09-01&to=2026-10-31', { headers: { cookie: `ov_token=${alice}` } });
+            assertContract(legacy.json(), 'legacy model group after effort');
+        });
+
         await check('a real answer matches report.ai-usage-me-result@2', async () => {
             const headers = { cookie: `ov_token=${alice}` };
             for (const [label, query] of [

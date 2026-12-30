@@ -32,6 +32,7 @@
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 const aiUsage = require('../analytics/ai-usage');
+const { eraseChannelDays } = require('../analytics/channel-days');
 const { ERASE_LOCK, subjectForms, markErased } = require('./erased');
 const creatorStreams = require('./creator-streams');
 const { eraseCreator } = require('../analytics/raw-events');
@@ -96,20 +97,29 @@ async function exportAiUsage(db, subject, { now, retentionDays, rowLimit = ROW_L
         [subjectForms(subject), floor]);
     if (!rows.length) return [];
     const cut = rows.length > limit;
-    const files = [{ name: AI_USAGE_FILE, content: rows.slice(0, limit), truncated: cut }];
+    // What each call said, without the roll-up's own state (aiUsage.exportRecord), the same as the ledger's export.
+    const files = [{ name: AI_USAGE_FILE, content: rows.slice(0, limit).map(aiUsage.exportRecord), truncated: cut }];
     if (cut) files.push({ name: 'ai_usage_truncated.json', content: { file: AI_USAGE_FILE, rows: limit, note: `Only the newest ${limit} AI call records are in ${AI_USAGE_FILE}; the day totals in ai_usage_days.json cover every call.` } });
     return files;
 }
 
 /**
- * Inside the deletion's transaction, after the table map: the tombstones, the raw AI call copies, the share rows, the
- * other copies of the creator's stream facts and, last, the creator's streams.
+ * Inside the deletion's transaction, after the table map: the tombstones, a creator's channel day counts, the raw AI
+ * call copies, the share rows, the other copies of the creator's stream facts and, last, the creator's streams.
  * A share row names its owner and members by canonical subject: the person's own reports' shares go, and so does every
  * place they are named on someone else's. Children first: members, transfers and requests.
  */
 async function eraseExtra(t, subjects, counts) {
     // The tombstones first: every later write naming the account or an alias is refused from here on.
     await markErased(t, subjects);
+    // The creator's per-channel day counts are stored under their usernames, not their id: they go here, while the
+    // stream rows and raw copies that say which names and days were theirs are still here (eraseCreator and
+    // eraseStreams, below, remove those).
+    const days = await eraseChannelDays(t, subjects);
+    if (counts && typeof counts.add === 'function') {
+        counts.add(counts.erased, 'channel_days', days.erased);
+        counts.add(counts.retained, 'channel_days_shared', days.retained);
+    }
     for (const subject of subjects) {
         // A share names its person as { type, id }; the id is whatever the writing service sent, so both forms.
         const forms = subjectForms(subject);
