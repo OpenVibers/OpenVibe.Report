@@ -70,6 +70,26 @@ const stateOf = (html, key) => {
         assert.strictEqual(r.approved, false);
     });
 
+    // The meter's totals leave out the calls it could not tell were already counted (ai-usage unresolvedUsage): the cost
+    // says so, and a failed read of them is no answer, never a cost read as complete.
+    await check('the AI cost says what the meter may leave out, and a failed read of that is no answer', async () => {
+        const { totalsOf } = require('../server/analytics/ai-usage');
+        const { from, days } = monthDays('2026-11');
+        const rows = Array.from({ length: days }, (_, i) => ({ key: new Date(Date.parse(`${from}T00:00:00Z`) + i * 86400000).toISOString().slice(0, 10),
+            calls: 1, input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0, images: 0, audio_seconds: 0, video_seconds: 0,
+            list_cost_usd: 0.01, charged_usd: 0.01, fee_usd: 0, cache_saved_usd: 0 }));
+        const asked = [];
+        const meter = (unresolved) => ({ usage: async () => rows, totalsOf, unresolved: async (w) => { asked.push(w); return unresolved(); } });
+        const short = (await checkInputs({ month: '2026-11', aiUsage: meter(() => ({ calls: 2, unpriced_calls: 1, list_cost_usd: 0.016, charged_usd: 0.008, fee_usd: 0 })), now: () => NOW })).inputs[1];
+        assert.strictEqual(short.state, 'counted');
+        assert.ok(short.detail.endsWith('List cost $0.30 over 30 calls. It may be short by up to 2 calls the meter could not tell were already counted (list cost $0.016, 1 with no price).'), short.detail);
+        assert.deepStrictEqual(asked[0], { from: '2026-11-01', to: '2026-11-30' }, 'the same month as the rows');
+        const none = (await checkInputs({ month: '2026-11', aiUsage: meter(() => ({ calls: 0, unpriced_calls: 0, list_cost_usd: 0, charged_usd: 0, fee_usd: 0 })), now: () => NOW })).inputs[1];
+        assert.ok(none.detail.endsWith('List cost $0.30 over 30 calls.'), none.detail);
+        const failed = (await checkInputs({ month: '2026-11', aiUsage: meter(() => { throw new Error('db down'); }), now: () => NOW })).inputs[1];
+        assert.strictEqual(failed.state, 'no_answer', 'a cost that may be short is not read as complete when that cannot be told');
+    });
+
     await check('a Network count that is not a JSON number is no answer: an empty string, false or [] is never a known zero', async () => {
         for (const received of ['', ' ', false, [], true, {}]) {
             const network = { transparency: async () => ({ min_count: 5, months: [{ month: '2026-11', received }] }) };

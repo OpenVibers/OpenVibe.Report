@@ -97,7 +97,8 @@ async function exportAiUsage(db, subject, { now, retentionDays, rowLimit = ROW_L
         [subjectForms(subject), floor]);
     if (!rows.length) return [];
     const cut = rows.length > limit;
-    const files = [{ name: AI_USAGE_FILE, content: rows.slice(0, limit), truncated: cut }];
+    // What each call said, without the roll-up's own state (aiUsage.exportRecord), the same as the ledger's export.
+    const files = [{ name: AI_USAGE_FILE, content: rows.slice(0, limit).map(aiUsage.exportRecord), truncated: cut }];
     if (cut) files.push({ name: 'ai_usage_truncated.json', content: { file: AI_USAGE_FILE, rows: limit, note: `Only the newest ${limit} AI call records are in ${AI_USAGE_FILE}; the day totals in ai_usage_days.json cover every call.` } });
     return files;
 }

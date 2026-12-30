@@ -32,7 +32,7 @@ const contracts = require('openvibe-contracts');
 const { normaliseDays, isSlug, isStreamId, isUsername, streamIdOf } = require('../data/source');
 const { hideSmallCounts } = require('../analytics/small-counts');
 const { createServiceAuth, CAPS } = require('../auth');
-const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS, contractBody } = require('../analytics/ai-usage');
+const { GROUPS: AI_USAGE_GROUPS, PERSON_GROUPS, contractBody, UNRESOLVED_HEADER, unresolvedHeader, UNPRICED_HEADER, unpricedHeader } = require('../analytics/ai-usage');
 const { contractDocument } = require('../me-stats');
 const { PERFORMANCE_GROUPS, PUBLIC_GROUPS, FILTERS: PERFORMANCE_FILTERS, PUBLIC_FILTERS, PUBLIC_CALL_FLOOR } = require('../analytics/ai-performance');
 const GROUPS = Object.keys(AI_USAGE_GROUPS);
@@ -653,12 +653,15 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
     // ── The AI meter (plan L40 and L41) ─────────────────────────────────────────────
     //
     // The public totals: the tokens, the cache's share, the own-key share and the spend by week. No person, no
-    // site and no key is in it.
+    // site and no key is in it. The OpenVibe-Unresolved header says what the totals may leave out (every day, as the
+    // totals are summed): the body is the closed report.ai-usage-open-result@1. A failed read of it is a 500, never
+    // a total sent as complete.
     r.get('/ai/usage/open', async (req, res) => {
         if (!aiUsage) return problem(req, res, 503, 'report.no_database', 'Report has no database in this process.');
         try {
             const body = await aiUsage.openTotals({ from: req.query.from || null, to: req.query.to || null });
-            return res.json(body);
+            const unresolved = await aiUsage.unresolved({});
+            return res.set(UNRESOLVED_HEADER, unresolvedHeader(unresolved)).set('Access-Control-Expose-Headers', UNRESOLVED_HEADER).json(body);
         } catch (err) {
             log.error('[OpenVibe.Report] the open AI totals failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.ai_usage_failed', 'The AI totals could not be read.');
@@ -676,8 +679,14 @@ function createApi({ network, live, bench = null, aiCatalogue = null, analytics 
         const group = String(req.query.group || 'day');
         if (!GROUPS.includes(group)) return problem(req, res, 422, 'ai.invalid', 'group must be one of ' + GROUPS.join(', '));
         try {
-            const rows = await aiUsage.usage({ from: req.query.from || null, to: req.query.to || null, group, subject: req.query.subject || null });
-            return res.set('Cache-Control', 'no-store').json({ group, usage: rows, totals: aiUsage.totalsOf(rows) });
+            const window = { from: req.query.from || null, to: req.query.to || null, subject: req.query.subject || null };
+            const { rows, unpriced } = await aiUsage.usageWithEvidence({ ...window, group });
+            // Beside the closed report.ai-usage-result body, never in it: what the totals may leave out, for the same
+            // window and person, and on the effort group the rungs whose cost per call is only a floor or not known.
+            const unresolved = await aiUsage.unresolved(window);
+            res.set('Cache-Control', 'no-store').set(UNRESOLVED_HEADER, unresolvedHeader(unresolved));
+            if (group === 'effort') res.set(UNPRICED_HEADER, unpricedHeader(unpriced));
+            return res.json({ group, usage: rows, totals: aiUsage.totalsOf(rows) });
         } catch (err) {
             log.error('[OpenVibe.Report] the AI usage rows failed:', err && err.message ? String(err.message).slice(0, 200) : err);
             return problem(req, res, 500, 'report.ai_usage_failed', 'The AI usage rows could not be read.');
