@@ -225,20 +225,47 @@ async function rollupDayIn(t, day) {
     return n;
 }
 
-/** Claim, reconcile legacy candidates, and add new calls in one transaction, even on concurrent passes. */
-async function rollupDay(store, day) {
-    return store.tx((t) => rollupDayIn(t, day));
+/**
+ * The lock every transaction that rewrites a day takes (rollupDay, prune), across every process on the database: two
+ * processes overlap at a deploy, and the row claims alone only keep them from counting a call twice. A transaction
+ * lock, so it never outlives its transaction behind PgBouncer. A direct call waits for it; the job's pass
+ * (wait: false) finds it held, stops and leaves the rest to the next pass.
+ */
+const ROLLUP_LOCK = 52033222;
+async function takeRollupLock(t, wait) {
+    if (wait) { await t.prepare('SELECT pg_advisory_xact_lock(?::bigint)').get(ROLLUP_LOCK); return true; }
+    const r = await t.prepare('SELECT pg_try_advisory_xact_lock(?::bigint) AS ok').get(ROLLUP_LOCK);
+    return Boolean(r && r.ok);
 }
 
-/** Every pending day is due, regardless of age. Unresolved legacy rows wait for independent evidence. */
-async function rollup(store, { days = 14 } = {}) {
+/**
+ * Claim, reconcile legacy candidates, and add new calls in one transaction, even on concurrent passes. With
+ * wait: false, null when another transaction holds ROLLUP_LOCK.
+ */
+async function rollupDay(store, day, { wait = true } = {}) {
+    return store.tx(async (t) => (await takeRollupLock(t, wait) ? rollupDayIn(t, day) : null));
+}
+
+/**
+ * Every pending day is due, regardless of age. Unresolved legacy rows wait for independent evidence. shouldStop() is
+ * asked before each day, so a stopping process leaves after the day in hand; busy: true says another pass held the
+ * lock (the pass never waits for it).
+ */
+async function rollup(store, { days = 14, shouldStop = () => false } = {}) {
     const recent = new Set((await store.db.prepare(
         'SELECT DISTINCT day::text AS day FROM report_ai_usage ORDER BY day DESC LIMIT ?').all(Math.max(1, days))).map((r) => r.day));
     const due = await store.db.prepare(
         'SELECT DISTINCT day::text AS day FROM report_ai_usage WHERE rollup_state < 2 ORDER BY day').all();
     let n = 0;
-    for (const { day } of due) n += await rollupDay(store, day);
-    return { days: due.length, rows: n, backfilled_days: due.filter((r) => !recent.has(r.day)).length };
+    let busy = false;
+    for (const { day } of due) {
+        if (shouldStop()) break;
+        const rows = await rollupDay(store, day, { wait: false });
+        if (rows === null) { busy = true; break; }
+        n += rows;
+    }
+    const out = { days: due.length, rows: n, backfilled_days: due.filter((r) => !recent.has(r.day)).length };
+    return busy ? { ...out, busy } : out;
 }
 
 // An unresolved legacy receipt (state 3) leaves at the cutoff like any record, but what it says stays on the saved
@@ -288,10 +315,11 @@ async function foldUnresolved(t, floor) {
  * said in its unresolved_* columns (foldUnresolved), so a read can say the total may be short. If that roll-up fails,
  * nothing is deleted and the next pass retries.
  */
-async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS } = {}) {
+async function prune(store, { now = Date.now(), days = RAW_RETENTION_DAYS, wait = true } = {}) {
     const floor = rawFloor(now, days);
     const run = typeof store.tx === 'function' ? (fn) => store.tx(fn) : (fn) => fn(store.db);
     return await run(async (t) => {
+        if (!await takeRollupLock(t, wait)) return { raw: 0, events: 0, floor, rolled: 0, unresolved: 0, busy: true };
         const due = await t.prepare(
             'SELECT DISTINCT day::text AS day FROM report_ai_usage WHERE day < ?::date AND rollup_state < 2 ORDER BY day').all(floor);
         let rolled = 0;
@@ -1005,6 +1033,6 @@ function createAiUsage({ store, now = () => Date.now(), retentionDays = RAW_RETE
 }
 module.exports = {
     GROUPS, PERSON_GROUPS, RAW_RETENTION_DAYS, DEFAULT_RANGE_DAYS, MAX_RANGE_DAYS, PEOPLE_FLOOR,
-    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, usage, usageWithEvidence, unpricedHeader, UNPRICED_HEADER, unresolvedUsage, unresolvedHeader, UNRESOLVED_HEADER, exportRecord, costPerCall, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
+    recordKey, rawFloor, recordUsage, rollup, rollupDay, prune, ROLLUP_LOCK, usage, usageWithEvidence, unpricedHeader, UNPRICED_HEADER, unresolvedUsage, unresolvedHeader, UNRESOLVED_HEADER, exportRecord, costPerCall, personUsage, personAccounts, personLargest, personRange, contractBody, totalsOf, daily, openTotals,
     performance, exportFor, eraseFor, createAiUsage, weekOf, dayOf, money, usdText, usdExact, periodText, personInsights,
 };
