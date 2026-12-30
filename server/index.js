@@ -47,8 +47,10 @@ function combineJobs(jobs, ...others) {
 
 /**
  * What Report asks OpenVibe.Events for, by the address that takes it: the two account topics, and each finished stream
- * (channel analytics and the daily open dataset). Nobody had asked for the streams before 2026-12-26, so both stayed
- * empty while the code that counts them waited for its first event.
+ * (channel analytics and the daily open dataset), and each AI call (the AI meter, server/analytics/ai-usage.js). Nobody had
+ * asked for the streams before 2026-12-26, nor for the AI calls before 2026-12-30, so all of these stayed empty while the
+ * code that counts them waited for its first event. A topic this list names must be one the intake counts, and the other
+ * way round (test/subscriptions.test.js).
  */
 function subscriptionsOf(config) {
     const common = {
@@ -58,7 +60,7 @@ function subscriptionsOf(config) {
     const at = (path) => `http://127.0.0.1:${config.port}${path}`;
     return [
         { ...common, endpoint: at('/internal/account-events') },
-        { ...common, endpoint: at('/internal/events'), topics: ['live.stream.ended'] },
+        { ...common, endpoint: at('/internal/events'), topics: ['live.stream.ended', 'ai.call.recorded'] },
     ];
 }
 

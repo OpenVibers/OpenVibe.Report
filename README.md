@@ -178,6 +178,8 @@ nginx refuses `/internal/` from outside; the app also checks the socket is loopb
 - `live.stream.ended` (Report subscribes to it at boot, `subscriptionsOf` in [server/index.js](server/index.js)) → one `report_streams` row (same fields as Network's `creator_streams`) and the channel/day
   counts. A redelivered event id is a no-op; a corrected copy with a new event id replaces the stream and does not
   count it twice.
+- `ai.call.recorded` (asked for in the same list) → one `report_ai_usage` row, kept 90 days and rolled up by day: the AI
+  meter. Its public totals (`GET /api/v1/ai/usage/open`) name no person, site or key.
 - An account deletion erases the creator's `report_streams` rows, the raw `live.stream.*` copies in `report_events`
   that name them or their streams, and their public dataset rows (`report_public_live_streams`, keyed by a hash of the
   id). The creator's streams are found through any of the three, so a stream known only from a `live.stream.started`
