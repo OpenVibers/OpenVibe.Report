@@ -261,6 +261,7 @@ function layout({ title, description, canonical = null, path = null, robots = 'i
     };
     const footer = { service: 'report', variant: 'full', mount: '#ov-footer', brandName: NAME };
     return shell.page({
+        firstPaint: true,
         name: NAME,
         lang: 'en',
         title: title || `${NAME}: ${ROOM.line}`,
