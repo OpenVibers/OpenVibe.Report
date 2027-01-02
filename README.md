@@ -314,7 +314,7 @@ HMAC. See [SECURITY.md](SECURITY.md).
 - openvibe-contracts: v0.529.0
 - openvibe-sdk: v0.275.0
 - openvibe-shared: v4.613.0
-- openvibe-publishing: v1.20.0
+- openvibe-publishing: v1.23.0
 <!-- versions:end -->
 
 ### AI market data and provenance
