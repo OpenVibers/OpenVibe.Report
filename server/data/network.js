@@ -7,7 +7,7 @@
  * (after one short log line), never an exception: a page renders "not available", never a made-up zero.
  */
 const { createCache } = require('./cache');
-const { trim, requestJson, normaliseDays, TIMEOUT_MS } = require('./source');
+const { trim, requestJson, requestJsonMeta, normaliseDays, TIMEOUT_MS } = require('./source');
 
 const STATS_TTL_MS = 5 * 60_000;
 // Past its time, an answer under this age is served at once while one refresh runs behind the page (2026-11-19:
@@ -43,6 +43,24 @@ function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         const first = load(window).finally(() => refreshing.delete(window));
         refreshing.set(window, first);
         return first;
+    }
+
+    /** Network-wide public people counts, for this minute/UTC day only; never reuse an old answer. */
+    async function frameToday() {
+        const started = now();
+        const { data, cacheControl } = await requestJsonMeta(`${baseUrl}/api/v1/frame/today`, {
+            fetchImpl, log, timeoutMs: Math.min(timeoutMs, 2000), label: 'network people today',
+        });
+        const readAt = now();
+        const minuteEnd = Math.floor(started / 60_000) * 60_000 + 60_000;
+        if (!data || readAt >= minuteEnd || data.day !== new Date(readAt).toISOString().slice(0,10)) return null;
+        const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+        const hereNow = count(data.people_here_now), today = count(data.people_today);
+        if (hereNow === null && today === null) return null;
+        const maxAge = /(?:^|,)\s*max-age=(\d+)\b/i.exec(cacheControl || '');
+        const noStore = /\bno-store\b/i.test(cacheControl || '') || !maxAge;
+        const cacheUntil = noStore ? readAt : Math.min(minuteEnd, started + Number(maxAge[1]) * 1000);
+        return { hereNow, today, readAt: new Date(readAt).toISOString(), minuteEnd, cacheUntil, noStore };
     }
 
     /**
@@ -100,7 +118,7 @@ function createNetworkClient({ config = {}, fetchImpl = globalThis.fetch, log = 
         return { ...data, read_at: new Date(now()).toISOString() };
     }
 
-    return { stats, history, feed, resolveName, resolveSubjects, transparency, cache, baseUrl, ttlMs: STATS_TTL_MS };
+    return { stats, frameToday, history, feed, resolveName, resolveSubjects, transparency, cache, baseUrl, ttlMs: STATS_TTL_MS };
 }
 
 module.exports = { createNetworkClient, STATS_TTL_MS };

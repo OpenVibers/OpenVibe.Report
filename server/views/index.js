@@ -624,7 +624,7 @@ function statsSiteTable(sites, mediaSites, days, observedAt, range = null, trend
     });
     if (!rows.length) return '';
     const payload = JSON.stringify(rows).replace(/</g, '\\u003c');
-    const fields = [['views','Page views'],['people','People'],...(rows.some(row=>row.change!=null) ? [['change','Change']] : []),
+    const fields = [['views','Page views'],['people','Visitors'],...(rows.some(row=>row.change!=null) ? [['change','Change']] : []),
         ['trend',range?'30-day curve':'Daily opens'],...(rows.some(row=>row.engaged!=null)?[['engaged','Engaged']]:[])];
     const reason=(row,key)=>key==='change'&&row.periodGap?'Counting gap on Dec 26; comparison unavailable':key==='change'?'No comparable published count':'No published count for this measure and period';
     const cell=(row,key)=>key==='trend'?(dailyChart(row.curve)?spark(row.curve,{preserve:true,label:`${row.name}: daily opens`}):'<span title="No published daily series">—</span>')
@@ -758,7 +758,17 @@ function analyticsScript() { return `<script src="${esc(asset('js/stats-overview
 function analyticsHow(range, note, sourceAt, extra = '') {
     return analyticsFold('How these are counted', `<p>${esc(range.from)} to ${esc(range.to)} UTC${sourceAt ? ` · Network read ${esc(dayTime(sourceAt))}` : ''}. People are the published daily distinct site counts, not distinct people across days or sites. Page views use Network's browser counter; bot requests, paths, sources, server errors and mean answer time use Report's aggregate server logs. Requests are not people. Account counts leave out anons and banned accounts. "At least" means published days were summed but a small or missing day was excluded. A missing measure is left out, not zero; a table dash has no published count. The hollow Dec 26 column marks an incomplete page counter day; the measured total is kept and exact comparisons spanning that gap are unavailable. The dashed current day is on pace; its tooltip gives actual counts. Mean response time is not projected. Counts only, never about a person. ${esc(note || '')}</p>${extra}`);
 }
-function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, speedDay, overview: o }) {
+function networkPeople(people) {
+    if (!people) return '';
+    const cards = [['Here now', people.hereNow], ['People today', people.today]]
+        .filter(([, value]) => Number.isSafeInteger(value) && value >= 0)
+        .map(([label, value]) => tile(label, exact(value))).join('');
+    if (!cards) return '';
+    return `<section id="rp-network-people" aria-labelledby="rp-network-people-h"><h2 id="rp-network-people-h">People across OpenVibe</h2>
+<p class="rp-fine">${people.hereNow == null ? '' : 'Here now counts distinct people in the last 30 minutes. '}${people.today == null ? '' : 'People today counts distinct people today (UTC). '}These numbers are across the network, separate from each site's Visitors. Read ${whenTag(people.readAt)}.</p>
+<div class="rp-tiles">${cards}</div></section>`;
+}
+function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, speedDay, peopleNow, overview: o }) {
     const { range, network: net, traffic, trafficPrevious: before, trends } = o;
     const pace = {chartNow,observedAt:d.generated_at};
     const query = new URLSearchParams({period:range.period,compare:range.compare?'1':'0'});
@@ -774,6 +784,7 @@ function statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, s
     const extras = [chatSection(chatViews, chartNow, Number(days),{compact:true,compare:range.compare}), viewsSection(v,true), speedSection(speed,speedDay,true)].filter(Boolean).join('');
     const body = `<div class="rp-analytics">${header}${analyticsMetrics(metrics,range,pace)}
 ${pairedLists(analyticsList('Where requests came from',namedSources(traffic?.sources),'source'),analyticsList('Addresses asked for most',traffic?.pages,r=>`${r.host||''}${r.path||''}`),ASKED)}
+${networkPeople(peopleNow)}
 ${statsSiteTable(net?.sites, v?.sites?.rows, range.days, d.generated_at, range, trends)}
 <section class="rp-analytics-live-row"><h2>Live requests</h2><a class="rp-btn" href="/stats/live">Requests arriving now →</a></section>
 ${analyticsFold('Chat, media and visitor speed',extras)}
@@ -825,8 +836,8 @@ ${analyticsFold('How these are counted','<p>A request is not a person. Page requ
     return layout({title:'Live request activity',description:'Recent site page requests.',body,active:'/stats',path:'/stats/live',numbers:true});
 }
 
-function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null, overview = null } = {}) {
-    if (overview) return statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, speedDay, overview });
+function stats({ chartNow = Date.now(), stats: d, days = 30, views: v = null, chatViews = null, speed = null, speedDay = null, peopleNow = null, overview = null } = {}) {
+    if (overview) return statsOverview({ chartNow, stats: d, days, views: v, chatViews, speed, speedDay, peopleNow, overview });
     const T = d.totals || {}, L = d.live, C = d.coins, A = d.accounts;
     // 12-13 (the owner: openvibe.network/stats and openvibe.report/stats "should not these just be unified?"): this is the
     // one page; Network's /stats sends people here. What only Network's page had came along: the Accounts and OpenCoins
@@ -852,6 +863,7 @@ ${C ? tile('OpenCoins earned', fmt(C.earned), C.earned_window != null ? `+${fmt(
 ${viewsSection(v)}
 ${chatSection(chatViews, chartNow, Number(days))}
 ${viewDays.length > 1 ? `<section aria-labelledby="rp-pv-h"><h2 id="rp-pv-h">Page views a day</h2>${bars(viewDays, 'Page views a day', { pace })}</section>` : ''}
+${networkPeople(peopleNow)}
 ${statsSiteTable(d.sites, v && v.sites && v.sites.rows, d.window_days || days, d.generated_at)}
 ${L ? `<section aria-labelledby="rp-live-h"><h2 id="rp-live-h">OpenVibe.Live</h2><div class="rp-minis">${[['Streamers', L.streamers], ['Streams', L.streams], ['Hours watched', L.hours_watched], ['Chat messages', L.messages], ['Recordings', L.vods], ['Clips', L.clips], ['AI moments', L.ai_moments]].filter(([, v]) => n(v)).map(([l, v]) => `<div><b>${fmt(v)}</b><span>${esc(l)}</span></div>`).join('')}</div></section>` : ''}
 ${speedSection(speed, speedDay)}

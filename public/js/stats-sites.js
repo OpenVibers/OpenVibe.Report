@@ -17,7 +17,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const columns = [
         { key: 'name', label: 'Site', format: (value, site) => { drawn.push(site); return value == null ? '' : String(value); } },
         { key: 'views', label: 'Page views', numeric: true, format: (v,site) => count(v,site.viewsPartial) },
-        { key: 'people', label: 'People', numeric: true, format: (v,site) => count(v,site.peoplePartial) },
+        { key: 'people', label: 'Visitors', numeric: true, format: (v,site) => count(v,site.peoplePartial) },
         ...(sites.some(site=>site.change!=null) ? [{ key: 'change', label: 'Change', numeric: true, format: v => v==null?'—':`${v>0?'+':''}${v}%` }] : []),
         { key: 'trend', label: sites[0]?.trendLabel || '30-day curve', format: () => '—' },
         ...(sites.some(site=>site.engaged!=null)?[{ key:'engaged',label:'Engaged',numeric:true,format:v=>count(v) }]:[]),
