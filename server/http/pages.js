@@ -43,10 +43,10 @@ const overviewData = require('../analytics/overview');
 const CACHE = 'public, max-age=120';
 // Do not cache a chart past the start or first quarter of its UTC hour. This also
 // covers the day start and 06:00 cutoff; the normal HTML TTL otherwise stays two minutes.
-function chartCache(now) {
+function chartCache(now, maxAge = 120) {
     const elapsed = now % 3600000;
     const changedIn = (elapsed < 900000 ? 900000 : 3600000) - elapsed;
-    return `public, max-age=${Math.max(0, Math.min(120, Math.floor(changedIn / 1000)))}`;
+    return `public, max-age=${Math.max(0, Math.min(120, maxAge, Math.floor(changedIn / 1000)))}`;
 }
 /** Where the AI model comparison lives since 2026-11-13. */
 const COMPARE = 'https://openvibe.compare';
@@ -67,13 +67,14 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         const overviewRange = input && typeof input === 'object' ? overviewData.periodOf(input, now()) : null;
         const days = overviewRange ? overviewRange.sourceDays : input;
         // The counting source answers 7, 30 or 90 days; networkOf reads the period out of the window it answered.
-        const [data, viewData, speed, speedDay, trafficData, trafficPrevious, trendData] = await Promise.all([numbers(overviewRange ? overviewRange.networkDays : days),
+        const [data, viewData, speed, speedDay, trafficData, trafficPrevious, trendData, people] = await Promise.all([numbers(overviewRange ? overviewRange.networkDays : days),
             viewsData && (!overviewRange || overviewRange.period !== 'custom') && days <= 90 ? viewsData.top(days) : null,
             live && typeof live.speed === 'function' ? Promise.resolve(live.speed()).catch(() => null) : null,
             live && typeof live.speedDay === 'function' ? Promise.resolve(live.speedDay()).catch(() => null) : null,
             overviewRange ? overviewData.trafficOf(store, overviewRange) : null,
             overviewRange && overviewRange.compare ? overviewData.trafficOf(store, { ...overviewRange.previous, days: overviewRange.days }) : null,
-            overviewRange && overviewRange.networkDays < 30 ? numbers(30) : null]);
+            overviewRange && overviewRange.networkDays < 30 ? numbers(30) : null,
+            typeof network.frameToday === 'function' ? Promise.resolve().then(() => network.frameToday()).catch(() => null) : null]);
         // Chat's window split and days in one look (12-16): Media's network people for service=chat (the
         // service token, real only) plus the by-day rows. Either answer missing leaves its part out.
         const chartTime = now();
@@ -94,8 +95,11 @@ function createPublicPages({ config, sessionReports, network, live, bench, aiCat
         const overview = overviewRange ? { range: overviewRange,
             network: data ? overviewData.networkOf(data, overviewRange) : null,
             traffic: trafficData, trafficPrevious, trends: (trendData || data)?.sites || [] } : null;
-        return data ? { chartTime, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay,
-            overview, chartNow: chartTime }) } : null;
+        const renderedAt = now();
+        const peopleNow = people && renderedAt < people.minuteEnd ? people : null;
+        const maxAge = peopleNow ? Math.max(0, Math.floor((peopleNow.cacheUntil - renderedAt) / 1000)) : 120;
+        return data ? { chartTime, maxAge, noStore: !!peopleNow?.noStore, html: views.stats({ stats: data, days, views: viewData, chatViews, speed, speedDay,
+            peopleNow, overview, chartNow: chartTime }) } : null;
     }
 
     async function statsSite(id, input) {
@@ -376,7 +380,7 @@ function createPageRoutes(ctx) {
             ? normaliseDays(req.query.days) : req.query); }
         catch (err) { if (err instanceof RangeError) return res.status(400).type('text').send(err.message); throw err; }
         if (!page) return notFound(req, res);
-        return send(req, res, page.html, 200, chartCache(page.chartTime ?? chartNow()));
+        return send(req, res, page.html, 200, page.noStore ? 'no-store' : chartCache(page.chartTime ?? chartNow(), page.maxAge));
     });
 
     r.get('/stats/sites/:id', async (req, res) => {
